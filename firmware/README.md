@@ -64,7 +64,7 @@ ESP32 は deep sleep が常態で、次の4要因で起床し、処理後に再�
 
 すべて `door_lock.ino` 先頭のパラメータブロックで変更します。再コンパイルで反映されます。
 
-1. **サーボ角度（最重要）**：機構に仮組みし、サーボテスター等でサムターンが「待機位置→施錠完了位置」まで回る角度を実測し、`LOCK_SERVO_PARK_ANGLE` / `LOCK_SERVO_LOCK_ANGLE` に設定する。あわせて MG946R 個体のパルス幅範囲（`LOCK_SERVO_MIN_US` / `MAX_US`）も実測する。照明側は `LIGHT_SERVO_REST_ANGLE` / `PUSH_ANGLE`（押し切ってスイッチが入る角度＋少しの余裕）
+1. **サーボ角度（最重要）**：機構に仮組みし、サーボテスター等でサムターンが「待機位置→施錠完了位置」まで回る角度を実測し、`LOCK_SERVO_PARK_ANGLE` / `LOCK_SERVO_LOCK_ANGLE` に設定する。あわせて MG946R 個体のパルス幅範囲（`LOCK_SERVO_MIN_US` / `MAX_US`）も実測する。照明側は `LIGHT_SERVO_REST_ANGLE`（中央90度）/ `LIGHT_PRESS_DELTA_DEG`（押し込みの振り角。ベンチで11〜15度に調整）/ `LIGHT_UPPER_PRESS_SIGN`（上側を押す回転方向。ホーンの取付向きで決まるためベンチで確認）
 2. **電池電圧の換算**：テスターで電池電圧を測りながらシリアル出力の読み値と比べ、`DIVIDER_RATIO` と `ADC_CAL` を補正する（ESP32 の ADC は個体差が大きい）
 3. **消費電荷の仮値**：施錠1回の消費を実測（電流計を直列に、または電源の積算機能で）し、`MAH_PER_LOCK_CYCLE` 等に反映する
 4. **放電曲線テーブル**：初号機で「無負荷電圧のログ」と「実際に電池切れになるまでの日数・施錠回数」を取り、`CURVE_ALKALINE` / `CURVE_NIMH` と容量値を実態に寄せる

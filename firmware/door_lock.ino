@@ -67,9 +67,13 @@ static const int LOCK_SWEEP_STEP_MS    = 12;    // 1度ごとの待ち時間（�
 static const uint32_t LOCK_TIMEOUT_MS  = 3000;  // 回し切り検出のタイムアウト
 
 // ---- 照明スイッチ用9Gの角度［度］：実測で決めること ----
-static const int LIGHT_SERVO_REST_ANGLE = 20;   // 待機位置
-static const int LIGHT_SERVO_PUSH_ANGLE = 75;   // スイッチを押し切る位置
+// 設計v1（docs/LIGHT_SWITCH.md）：シーソー型ロッカーを2本スポークのアームで押す。
+// 中央で待機し、作動のたびに上側／下側を交互に押して中央へ戻る。
+static const int LIGHT_SERVO_REST_ANGLE = 90;   // 待機位置（中央。両パッドがロッカーから離れる）
+static const int LIGHT_PRESS_DELTA_DEG  = 12;   // 押し込み時の振り角（公称値。ベンチで調整、範囲11〜15度）
+static const int LIGHT_UPPER_PRESS_SIGN = 1;    // 上側を押す回転方向（+1/-1。ホーンの取付向き次第なのでベンチで確認）
 static const uint32_t LIGHT_PUSH_HOLD_MS = 300; // 押し続ける時間
+static const int LIGHT_SWEEP_STEP_MS    = 12;   // 1度ごとの待ち時間
 
 // ---- タイマー起床 ----
 // 定期点検の間隔。電池残量チェックと「ドア閉＋未施錠なら自動施錠（施錠忘れ防止）」を行う。
@@ -128,6 +132,7 @@ RTC_DATA_ATTR static uint32_t g_lockCycleCount = 0;    // 施錠回数（積算�
 RTC_DATA_ATTR static float    g_consumedMah    = 0.0f; // 推定消費電荷の積算
 RTC_DATA_ATTR static float    g_lastBatteryPct = 100.0f;
 RTC_DATA_ATTR static uint32_t g_bootCount      = 0;
+RTC_DATA_ATTR static bool     g_lightNextUpper = true; // 次の照明操作で上側を押すか（初期値は上側）
 
 // =====================================================================
 // サーボ電源（FET）
@@ -331,20 +336,36 @@ static bool runLockSequence() {
 // =====================================================================
 static Servo g_lightServo;
 
+// fromDeg から toDeg まで1度ずつ動かす。
+static void sweepLightServo(int fromDeg, int toDeg) {
+  int step = (toDeg > fromDeg) ? 1 : -1;
+  for (int angle = fromDeg; angle != toDeg; ) {
+    angle += step;
+    g_lightServo.write(angle);
+    delay(LIGHT_SWEEP_STEP_MS);
+  }
+}
+
 static void pushLightSwitch() {
+  const bool upper = g_lightNextUpper;
+  const int sign = upper ? LIGHT_UPPER_PRESS_SIGN : -LIGHT_UPPER_PRESS_SIGN;
+  const int pressAngle = LIGHT_SERVO_REST_ANGLE + sign * LIGHT_PRESS_DELTA_DEG;
+
   servoPower(true);
   g_lightServo.setPeriodHertz(50);
   g_lightServo.attach(PIN_LIGHT_SERVO, 500, 2400);  // 9Gの一般的な範囲（実測で調整）
   g_lightServo.write(LIGHT_SERVO_REST_ANGLE);
   delay(200);
-  g_lightServo.write(LIGHT_SERVO_PUSH_ANGLE);
+  sweepLightServo(LIGHT_SERVO_REST_ANGLE, pressAngle);
   delay(LIGHT_PUSH_HOLD_MS);
-  g_lightServo.write(LIGHT_SERVO_REST_ANGLE);
+  sweepLightServo(pressAngle, LIGHT_SERVO_REST_ANGLE);
   delay(200);
   g_lightServo.detach();
   servoPower(false);
+  g_lightNextUpper = !upper;  // 次回は反対側
   g_consumedMah += MAH_PER_LIGHT_PUSH;
-  DBGLN("[light] 照明スイッチを押しました");
+  DBG("[light] 照明スイッチを押しました：");
+  DBGLN(upper ? "上側" : "下側");
 }
 
 // =====================================================================
