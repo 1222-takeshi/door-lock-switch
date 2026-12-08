@@ -1,0 +1,46 @@
+# U6 record sheet - light-switch pusher tuning (design v1)
+
+Fill in during bench unit U6 (see ASSEMBLY.md section 5). One sheet
+per servo/arm combination. Pass line (fixed in advance): 20/20
+consecutive toggles on the dummy rocker, rest clearance positive on
+both sides, no double toggles.
+
+## Setup
+
+- Date / operator:
+- Servo model and source (owned / cart item):
+- Horn used (disc / cross / single) and screw fixing:
+- Felt thickness on pads (mm):
+- Rig layout check: shaft 37 mm from the dummy face plane, pads over
+  X = 10..21 mm right of centre: OK / adjusted (note)
+
+## Direction check
+
+- Bench sketch direction A presses: upper / lower (circle one)
+- => `LIGHT_UPPER_PRESS_SIGN` for the firmware: +1 / -1
+
+## Tuning runs (per direction)
+
+| Run | Direction | Swing (deg) | Toggles OK / tries | Pad drag at rest? | Notes |
+|---|---|---|---|---|---|
+| 1 | upper |  |  |  |  |
+| 2 | lower |  |  |  |  |
+| 3 | upper |  |  |  |  |
+| 4 | lower |  |  |  |  |
+
+## Final values
+
+- Tuned swing, upper (deg) / lower (deg):
+- Rest clearance at the tuned setup: upper side (mm) / lower side (mm):
+- Tip force on the kitchen scale (N), upper / lower:
+- 20 consecutive auto-cycle toggles: __ / 20, double toggles: __
+- Servo supply during the runs (USB / separate 5 V), any ESP32 reset
+  or brown-out seen: yes / no (if yes, note the supply and the log)
+- Boot log captured during a press: yes / no (attach or paste)
+
+## Outcome
+
+- Pass / fail against the lines above:
+- Values to reflect in the firmware: `LIGHT_PRESS_DELTA_DEG` = __,
+  `LIGHT_UPPER_PRESS_SIGN` = __
+- CAD or layout corrections needed before the wall trial:

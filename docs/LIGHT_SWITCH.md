@@ -163,3 +163,48 @@ servo shaft offset were missing from the budget - both are in now.)
   full travel.
 - Removal of the v1 mount leaves no trace.
 - No double toggles from a single press cycle.
+
+# Light-press state behaviour (design v1) - draft section for docs/LIGHT_SWITCH.md
+
+The pusher is open-loop: it cannot sense which half of the rocker is
+in. It therefore tracks the last side it pressed and alternates. This
+section fixes what happens when that memory and the real rocker can
+disagree, so the behaviour is specified rather than accidental.
+
+## State and rules
+
+- The next side to press is kept in RTC memory and survives deep
+  sleep. It flips only after a press completes.
+- After a full power loss (battery change, brown-out reset of RTC
+  memory), the state initialises to "upper". The first press after
+  power returns is always an upper press.
+- A press is a toggle only if the tracked side matches reality.
+  Where it does not, the press lands on the half that is already in:
+  nothing changes (no double toggle is possible - the pad cannot
+  push an in-half further in a harmful way, travel is about 1.75 mm
+  against the rocker's own stop), and the tracked state flips, so
+  the following press is correct again. Worst case is one missed
+  toggle, self-correcting on the next activation.
+
+## Cases
+
+| Situation | Next press | Result |
+|---|---|---|
+| Normal alternation | Opposite of last press | Toggles |
+| Someone toggled the light by hand | Tracked side (now wrong) | No change; state flips; next press toggles |
+| Power restored after battery change | Upper | Toggles if the lower half was in; otherwise no change once, then normal |
+| Press interrupted mid-travel (power cut) | Same side again (state flips only on completion) | Retries the intended toggle |
+
+## Bench tests (with U3/U6)
+
+1. From a known rocker state, run 4 activations: expect toggle,
+   toggle, toggle, toggle.
+2. Toggle by hand between activations: expect at most one no-change
+   press, then normal alternation resumes.
+3. Power-cycle the ESP32 between activations: expect the next press
+   to be an upper press, with at most one no-change press before
+   normal alternation resumes.
+
+No firmware change is implied by this draft: the Issue #26 firmware
+already implements these rules; this section documents them and adds
+the tests.
