@@ -110,8 +110,8 @@ static const float LEVEL_LOW_MIN = 15.0f;  // これ以上：低下／未満：�
 // 送信先はプレースホルダ。実運用では自分の環境の通知先（Webhook等）に差し替えること。
 // 繰り返し：WiFiは「送るだけ」。受信して何かを操作する機能は作らない（安全要件1）。
 static const bool  WIFI_NOTIFY_ENABLED = false;  // 送信先を設定するまで false
-static const char* WIFI_SSID           = "YOUR_SSID";  // TODO: 実環境に合わせて設定
-static const char* WIFI_PASSWORD       = "YOUR_PASSWORD";
+static const char* WIFI_SSID           = "YOUR_WIFI_SSID";  // TODO: 実環境に合わせて設定
+static const char* WIFI_PASSWORD       = "YOUR_WIFI_PASSWORD";
 static const char* NOTIFY_URL          = "";  // TODO: 通知先URL（空なら送信しない）
 static const uint32_t WIFI_TIMEOUT_MS  = 10000;
 

@@ -3,7 +3,7 @@
 This sketch targets ESP32 with the Arduino core. Run the build check below and
 verify operation on the bench before installing the hardware.
 
-計画書は `../PLAN.html` を参照。安全要件（遠隔は施錠のみ／手動が常に優先／故障・電池切れ時はフリー／施錠状態の検出）はコード構造にも反映されています。
+計画書は `../docs/PLAN.md` を参照。安全要件（遠隔は施錠のみ／手動が常に優先／故障・電池切れ時はフリー／施錠状態の検出）はコード構造にも反映されています。
 
 ## 前提環境
 
