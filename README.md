@@ -41,6 +41,7 @@ with host-side tests.
 - `firmware/door_lock.ino` - ESP32 firmware (Arduino core).
 - `firmware/battery_estimator.h` - battery estimation module (pure C++).
 - `firmware/tests/` - host tests for the estimator.
+- `docs/BENCH_QUICKSTART.md` - bench units U1-U6; `tools/bench.sh` - helper.
 - `docs/PLAN.md` - design plan. `ROADMAP.md` - development roadmap.
 - `CONTRIBUTING.md` - development process (roadmap -> issues -> TDD ->
   small PRs -> review -> merge).
