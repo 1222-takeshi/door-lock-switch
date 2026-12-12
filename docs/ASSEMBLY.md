@@ -67,7 +67,12 @@ The wall bracket doubles as the rig mount. On the bench board:
   preferred; share GND with the ESP32). Do not power the servo from
   the ESP32's 3.3 V pin.
 - Light button (bench): GPIO33 to a push button or a jumper tapped
-  to GND, only as a wake/trigger substitute while testing.
+  to 3.3 V (the firmware wakes on HIGH and enables the pin's internal
+  pull-down), only as a wake/trigger substitute while testing. Tap,
+  do not hold: a pin still HIGH at sleep wakes the board again.
+- Door pin GPIO35 needs an external 10 kOhm pull-down to GND and
+  lock-state pin GPIO36 an external 10 kOhm pull-up to 3.3 V (both are
+  input-only pins). Step-by-step bench sessions: `BENCH_QUICKSTART.md`.
 - Everything else (battery divider, lock servo, reed and micro
   switches) belongs to the bench units in the PM bench guide, not to
   this assembly.
