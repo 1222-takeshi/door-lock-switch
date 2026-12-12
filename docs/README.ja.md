@@ -1,10 +1,10 @@
 # door-lock-switch
 
+English: [../README.md](../README.md)
+
 玄関のサムターン錠を「施錠」方向に回す電池駆動の装置と、壁の照明
 スイッチを物理的に押す小さな装置です。ESP32 と3Dプリントの取付部品
 （FLASHFORGE Adventurer 3）で作ります。
-
-English README: [README.md](README.md)
 
 ## 安全設計（必須要件）
 
