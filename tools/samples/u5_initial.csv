@@ -1,0 +1,9 @@
+# SYNTHETIC example, not a measurement. First measurement with ADC_CAL=1.00.
+# columns: meter_pack_v,adc_pin_v,serial1,serial2,serial3
+meter_pack_v,adc_pin_v,serial1,serial2,serial3
+4.00,1.818,3.76,3.75,3.77
+4.50,2.045,4.23,4.24,4.22
+5.00,2.273,4.70,4.69,4.71
+5.50,2.500,5.17,5.18,5.16
+6.00,2.727,5.64,5.65,5.63
+6.60,3.000,6.20,6.21,6.19
