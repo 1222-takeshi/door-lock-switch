@@ -1,10 +1,10 @@
 # door-lock-switch
 
+Japanese: [docs/README.ja.md](docs/README.ja.md)
+
 A battery-powered device that turns a front-door thumb-turn lock to the
 LOCKED position, plus a small pusher that operates a wall light switch.
 Built around an ESP32 and 3D-printed mounts (FLASHFORGE Adventurer 3).
-
-Japanese README: [README.ja.md](README.ja.md)
 
 ## Safety design (non-negotiable)
 
