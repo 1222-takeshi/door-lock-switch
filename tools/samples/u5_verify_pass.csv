@@ -1,0 +1,8 @@
+# SYNTHETIC example, not a measurement. Remeasurement with the candidate ADC_CAL built.
+meter_pack_v,adc_pin_v,serial1,serial2,serial3
+4.00,1.818,4.03,4.02,4.04
+4.50,2.045,4.52,4.53,4.51
+5.00,2.273,4.98,4.99,4.97
+5.50,2.500,5.49,5.51,5.50
+6.00,2.727,5.97,5.98,5.96
+6.60,3.000,6.57,6.58,6.56
