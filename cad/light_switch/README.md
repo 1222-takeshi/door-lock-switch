@@ -23,10 +23,10 @@ Design rationale and acceptance criteria: `docs/LIGHT_SWITCH.md`.
 
 ## Printing
 
-- Adventurer 3, PLA or PETG, 0.2 mm layers, 3 walls, about 30% infill.
-- Bracket prints plate-down; the shelf and cradle need no supports at
-  the default dimensions if the overhangs are kept as modelled - check
-  the slicer preview.
+Print settings, orientation, supports and print order for set A (and the
+optional set B) are in `PRINTING.md`; Adventurer 3, FlashPrint, ordinary
+PLA, 0.2 mm layers. The wall bracket prints pad-down and needs supports.
+
 - Render status: verified with OpenSCAD 2021.01 (Issue #12). Both
   models render as single valid solids; exported bounding boxes match
   the design parameters (bracket 60.0 x 40.2 x 80.0 mm, arm
