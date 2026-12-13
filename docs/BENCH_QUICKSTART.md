@@ -1,5 +1,7 @@
 # Bench quickstart - units U1 to U6 (light-switch side)
 
+[Start here for the first USB connection and staged wiring](BENCH_WIRING.md).
+
 Short, self-contained sessions for the owner. Each one says what you need,
 what to run, what you must do by hand, the pass line, when to stop, and
 what to send back. Nothing here touches the door-lock (MG946R) side.

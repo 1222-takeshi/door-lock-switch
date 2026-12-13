@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+<rect x="0" y="0" width="1920" height="1080" rx="20" fill="#e9eff4"/>
+<text x="960" y="64" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="45" text-anchor="middle" fill="#15334a">Light switch   /   Electronics bench</text>
+<text x="960" y="115" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="28" text-anchor="middle" fill="#15334a">Match labels. Positions and line colours are schematic. Disconnect both power sources before wiring.</text>
+<rect x="40" y="150" width="640" height="750" rx="20" fill="white"/>
+<rect x="710" y="150" width="1170" height="750" rx="20" fill="white"/>
+<text x="360" y="215" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="38" text-anchor="middle" fill="#245ec2">A    Connect first   /   U2</text>
+<text x="1295" y="215" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="38" text-anchor="middle" fill="#00746b">B    After U2 and production restore</text>
+<rect x="150" y="270" width="420" height="86" rx="20" fill="#dceaff"/>
+<text x="360" y="325" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="34" text-anchor="middle" fill="#15334a">M1 Mac</text>
+<path d="M360 356V480" fill="none" stroke="#245ec2" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="502" y="429" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="26" text-anchor="middle" fill="#245ec2">USB data</text>
+<rect x="105" y="480" width="510" height="177" rx="20" fill="#15334a"/>
+<text x="360" y="536" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="35" text-anchor="middle" fill="white">ESP32</text>
+<text x="240" y="628" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="32" text-anchor="middle" fill="white">GPIO35</text>
+<text x="480" y="628" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="32" text-anchor="middle" fill="white">GND</text>
+<path d="M240 657V720H480V657" fill="none" stroke="#45566a" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="360" y="770" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="#15334a">Direct jumper</text>
+<text x="360" y="850" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="29" text-anchor="middle" fill="#b72631">No servo or external supply</text>
+<rect x="760" y="262" width="244" height="76" rx="20" fill="#dceaff"/>
+<text x="882" y="312" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="#15334a">M1 Mac</text>
+<path d="M882 338V405" fill="none" stroke="#245ec2" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="949" y="383" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="25" text-anchor="middle" fill="#245ec2">USB</text>
+<rect x="760" y="405" width="244" height="432" rx="20" fill="#15334a"/>
+<text x="882" y="458" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="34" text-anchor="middle" fill="white">ESP32</text>
+<text x="882" y="524" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="white">GPIO35</text>
+<text x="882" y="609" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="white">GPIO36</text>
+<text x="882" y="694" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="white">GPIO33</text>
+<text x="882" y="771" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="white">GPIO14</text>
+<text x="882" y="824" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="white">GND</text>
+<path d="M1004 514H1140l12 -15 24 30 24 -30 24 30 24 -30 12 15H1390" fill="none" stroke="#45566a" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1200" y="488" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="26" text-anchor="middle" fill="#45566a">10 kΩ</text>
+<rect x="1390" y="484" width="240" height="60" rx="20" fill="#edf4f5"/>
+<text x="1510" y="524" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="27" text-anchor="middle" fill="#15334a">ESP32 GND</text>
+<path d="M1004 599H1140l12 -15 24 30 24 -30 24 30 24 -30 12 15H1390" fill="none" stroke="#00746b" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1200" y="573" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="26" text-anchor="middle" fill="#00746b">10 kΩ</text>
+<rect x="1390" y="569" width="240" height="60" rx="20" fill="#edf4f5"/>
+<text x="1510" y="609" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="27" text-anchor="middle" fill="#15334a">ESP32 3.3 V</text>
+<path d="M1004 684H1150L1245 653 M1250 684H1390" fill="none" stroke="#00746b" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1150" cy="684" r="9" fill="#45566a"/>
+<circle cx="1250" cy="684" r="9" fill="#45566a"/>
+<text x="1140" y="649" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="25" text-anchor="middle" fill="#00746b">Tap</text>
+<rect x="1390" y="654" width="240" height="60" rx="20" fill="#edf4f5"/>
+<text x="1510" y="694" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="27" text-anchor="middle" fill="#15334a">ESP32 3.3 V</text>
+<rect x="1240" y="725" width="278" height="117" rx="20" fill="#eee9fc"/>
+<path d="M1004 761H1240" fill="none" stroke="#7542b5" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1304" y="771" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="25" text-anchor="middle" fill="#15334a">Signal</text>
+<text x="1304" y="824" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="25" text-anchor="middle" fill="#15334a">GND</text>
+<text x="1445" y="771" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="24" text-anchor="middle" fill="#15334a">9 g servo</text>
+<text x="1445" y="824" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="25" text-anchor="middle" fill="#b72631">V+</text>
+<rect x="1660" y="550" width="184" height="292" rx="20" fill="#ffe9e5"/>
+<text x="1752" y="600" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="26" text-anchor="middle" fill="#b72631">Regulated</text>
+<text x="1752" y="652" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="37" text-anchor="middle" fill="#b72631">5 V</text>
+<text x="1752" y="705" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="36" text-anchor="middle" fill="#b72631">OFF</text>
+<text x="1752" y="773" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="25" text-anchor="middle" fill="#b72631">+ 5 V</text>
+<text x="1752" y="824" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="25" text-anchor="middle" fill="#15334a">GND</text>
+<path d="M1518 814H1590V763H1660" fill="none" stroke="#b72631" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1004 814H1240 M1110 814V871H1630V814H1660" fill="none" stroke="#45566a" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1110" cy="814" r="9" fill="#45566a"/>
+<text x="1365" y="332" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="30" text-anchor="middle" fill="#00746b">Replace the A jumper with 10 kΩ.</text>
+<text x="1430" y="392" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="29" text-anchor="middle" fill="#15334a">Plain horn only. Keep the swing clear.</text>
+<rect x="40" y="922" width="1840" height="134" rx="20" fill="#ffede9"/>
+<text x="960" y="975" font-family="Noto Sans CJK JP, sans-serif" font-weight="700" font-size="33" text-anchor="middle" fill="#b72631">USB powers ESP32. Keep external 5 V OFF until reviewed and instructed.</text>
+<text x="960" y="1028" font-family="Noto Sans CJK JP, sans-serif" font-weight="500" font-size="30" text-anchor="middle" fill="#b72631">Never connect external 5 V to ESP32 5V / VIN / 3V3. Never power the servo from 3.3 V.</text>
+</svg>
