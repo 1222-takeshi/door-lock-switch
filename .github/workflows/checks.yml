@@ -51,6 +51,11 @@ jobs:
       - name: Synthetic servo dimension tests
         run: python3 tools/test_servo_dims.py
 
+      - name: Synthetic doc consistency tests and current-doc check
+        run: |
+          python3 tools/test_doc_consistency.py
+          python3 tools/doc_consistency.py
+
       - name: Install OpenSCAD (unpinned distro package)
         run: |
           sudo apt-get update
