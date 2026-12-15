@@ -310,6 +310,19 @@ Send back: both CSVs, both `u5-calc` outputs, the candidate and any ratio
 used, the measured R_TOP and R_BOT, the meter and supply models, and a photo
 of the wiring.
 
+Optional packet: `python3 tools/u5_packet.py meta.json round1.csv round2.csv`
+reruns `u5-calc` on both rounds and prints one Markdown packet (inputs and
+outputs with SHA-256, exit codes). `meta.json` holds exactly `schema`
+(`u5-packet/1`), `synthetic`, `r_top_ohm`, `r_bot_ohm`, `meter_model`,
+`supply_model`, `wiring_photo` (a name; the photo is not opened),
+`initial_adc_cal`, `initial_divider_ratio`, `verify_adc_cal`,
+`verify_divider_ratio`, and optionally `initial_csv_sha256`/`verify_csv_sha256`.
+The round-2 build must be the round-1 candidate (or the matching candidate for
+the measured ratio), else the rounds are reported out of order. The pass line
+is `u5-calc --verify` unchanged. Exit 0 real pass (a proposed constant diff is
+printed; firmware is not edited), 2 invalid, 3 fail or stop, 4 synthetic
+(never a pass). Tests: `python3 tools/test_u5_packet.py` (synthetic, hosted CI).
+
 ## U6 - printed rig, direction, swing, force, 20/20 (assembly about 30 min + measurement about 30 min)
 
 Needs: printed set A, assembly per `docs/ASSEMBLY.md` sections 1-4 (felt on
