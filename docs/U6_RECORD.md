@@ -44,3 +44,23 @@ both sides, no double toggles.
 - Values to reflect in the firmware: `LIGHT_PRESS_DELTA_DEG` = __,
   `LIGHT_UPPER_PRESS_SIGN` = __
 - CAD or layout corrections needed before the wall trial:
+
+## Validate a saved record
+
+Run `python3 tools/u6_record.py record.json` (`-` reads standard input). Example UTF-8 JSON:
+
+```json
+{
+  "direction_a": "upper", "upper_press_sign": 1, "swing_deg": [13, 13],
+  "trials": 20, "toggles_ok": 20, "double_toggles": 0, "manual_ok": true,
+  "pad_drag": false, "clearance_mm": [0.8, 0.7], "force_n": [3.2, 3],
+  "supply": "separate 5 V", "reset_seen": false, "boot_log_captured": true, "boot_log": "press-serial.txt"
+}
+```
+
+Pairs are upper/lower. Count exactly one toggle per successful cycle in a consecutive run.
+`manual_ok` means normal effort and full travel at rest. Supply is `USB` or `separate 5 V`.
+`reset_seen` includes brown-outs. `boot_log` records the press log text or its attachment name.
+
+Exits 0 on a complete bench pass, 2 for incomplete or invalid records, and 3 for an established fail or stop in a complete record.
+A passing record with a common whole-degree swing in the firmware tuning range (11–15 deg) yields a proposal.
