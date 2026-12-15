@@ -9,9 +9,12 @@ Exit 0: no mismatch. Exit 1: mismatch (file:line reported). Exit 2: setup error
 exclusion). Nothing is edited. Details: firmware/README.md "Doc consistency".
 
 Coverage (explicit phrases only, no prose inference):
-  docs: README.md, docs/BENCH_WIRING.md, docs/BENCH_QUICKSTART.md
-  pins: every PIN_* int; claims are the role phrases in PIN_CLAIMS plus the
-        quickstart "Common facts" table rows. Other GPIO<n> mentions are listed
+  docs: README.md, docs/BENCH_WIRING.md, docs/BENCH_QUICKSTART.md,
+        firmware/README.md (pin table and wake table)
+  pins: every PIN_* int in the firmware must be registered in PIN_CLAIMS and
+        every registered pin must exist in the firmware and be claimed by at
+        least one current doc line (else setup error). Claims are the role
+        phrases in PIN_CLAIMS plus the pin table rows. Other GPIO<n> mentions are listed
         as "unchecked" and only required to be a real firmware pin.
   consts: LIGHT_SERVO_REST_ANGLE, LIGHT_PRESS_DELTA_DEG, LIGHT_PUSH_HOLD_MS,
         LIGHT_UPPER_PRESS_SIGN, TIMER_WAKEUP_US (hours), bench pressDelta.
@@ -30,22 +33,29 @@ import re
 import sys
 
 FW, BENCH = "firmware/door_lock.ino", "tools/light_servo_bench/light_servo_bench.ino"
-DOCS = ("README.md", "docs/BENCH_WIRING.md", "docs/BENCH_QUICKSTART.md")
+DOCS = ("README.md", "docs/BENCH_WIRING.md", "docs/BENCH_QUICKSTART.md", "firmware/README.md")
 SVG = "docs/assets/bench-wiring.svg"
 EXCLUDED = (("docs/BENCH_QUICKSTART.md", r"used to say GPIO\d+", "history of a fixed ASSEMBLY.md error"),)
 
 # pin constant -> regexes whose group 1 is the GPIO number (table rows: no GPIO prefix).
 PIN_CLAIMS = {
-    "PIN_LIGHT_SERVO": (r"servo signal to GPIO(\d+)", r"Connect GPIO(\d+) to servo signal", r"^\| (\d+) \| 9 g servo signal"),
-    "PIN_LIGHT_BUTTON": (r"GPIO(\d+) button", r"button between GPIO(\d+) and", r"GPIO(\d+) and$", r"^\| (\d+) \| light button"),
-    "PIN_LOCK_BUTTON": (r"^GPIO(\d+) have no button", r"^\| (\d+) \| lock button"),
+    # PIN_LOCK_SERVO: lock work is on hold; only the firmware/README.md pin table row states it.
+    "PIN_LOCK_SERVO": (r"^\| (\d+) \| MG946R の信号線",),
+    "PIN_LIGHT_SERVO": (r"servo signal to GPIO(\d+)", r"Connect GPIO(\d+) to servo signal", r"^\| (\d+) \| 9 g servo signal",
+                        r"^\| (\d+) \| 9G の信号線"),
+    # "...pull-up to 3.3 V; GPIO33 and" ends a wrapped line (next line: "GPIO32 have no button pressed").
+    "PIN_LIGHT_BUTTON": (r"GPIO(\d+) button", r"button between GPIO(\d+) and", r"pull-up to 3\.3 V; GPIO(\d+) and$",
+                         r"^\| (\d+) \| light button", r"^\| (\d+) \| 照明ボタン", r"照明ボタン（GPIO(\d+)）"),
+    "PIN_LOCK_BUTTON": (r"^GPIO(\d+) have no button", r"^\| (\d+) \| lock button", r"^\| (\d+) \| 施錠ボタン", r"施錠ボタン（GPIO(\d+)）"),
     "PIN_DOOR_SENSOR": (r"jumper GPIO(\d+) (?:directly|straight)", r"GPIO(\d+) (?:\(door sensor\)|10 kOhm to GND|to GND \(so|stays tied)",
-                        r"kΩ from GPIO(\d+) to GND", r"see GPIO(\d+) below", r"^\| (\d+) \| door sensor"),
-    "PIN_LOCK_STATE": (r"from GPIO(\d+) to ESP32 3\.3 V", r"GPIO(\d+) 10 kOhm to 3\.3 V", r"GPIO(\d+) keeps its", r"^\| (\d+) \| lock-state"),
+                        r"kΩ from GPIO(\d+) to GND", r"see GPIO(\d+) below", r"^\| (\d+) \| door sensor",
+                        r"^\| (\d+) \| リードスイッチ", r"ドアセンサ（GPIO(\d+)、"),
+    "PIN_LOCK_STATE": (r"from GPIO(\d+) to ESP32 3\.3 V", r"GPIO(\d+) 10 kOhm to 3\.3 V", r"GPIO(\d+) keeps its", r"^\| (\d+) \| lock-state", r"^\| (\d+) \| 回し切り検出マイクロスイッチ"),
     "PIN_BATTERY_ADC": (r"\(GPIO(\d+) floats\)", r"GPIO(\d+) is left floating", r"GPIO(\d+) battery divider", r"R_TOP from supply\+ to GPIO(\d+)",
-                        r"R_BOT from GPIO(\d+) to GND", r"GPIO(\d+) pin \(to GND\)", r"^\| (\d+) \| battery divider"),
-    "PIN_SERVO_POWER_EN": (r"GPIO(\d+) FET", r"^\| (\d+) \| servo-power FET"),
-    "PIN_STATUS_LED": (r"^\| (\d+) \| status LED",),
+                        r"R_BOT from GPIO(\d+) to GND", r"GPIO(\d+) pin \(to GND\)", r"^\| (\d+) \| battery divider",
+                        r"^\| (\d+) \| 電池電圧の分圧出力", r"→ GPIO(\d+) → R_BOT"),
+    "PIN_SERVO_POWER_EN": (r"GPIO(\d+) FET", r"^\| (\d+) \| servo-power FET", r"^\| (\d+) \| サーボ電源FETのゲート"),
+    "PIN_STATUS_LED": (r"^\| (\d+) \| status LED", r"^\| (\d+) \| 状態表示LED"),
 }
 # (label, regex with group 1 = number, firmware value key)
 CONST_CLAIMS = (
@@ -85,6 +95,11 @@ def read(root, rel):
 def firmware(root):
     src = re.sub(r"//[^\n]*", "", read(root, FW))
     consts = dict(re.findall(r"static const \w+ (\w+)\s*=\s*([^;]+);", src))
+    firmware_pins = {n for n in consts if n.startswith("PIN_")}
+    unregistered, stale = sorted(firmware_pins - set(PIN_CLAIMS)), sorted(set(PIN_CLAIMS) - firmware_pins)
+    if unregistered or stale:
+        raise Setup(f"{FW}: PIN_* constants and PIN_CLAIMS differ; no claims registered for: {', '.join(unregistered) or '-'}; "
+                    f"registered but not in firmware: {', '.join(stale) or '-'} (update PIN_CLAIMS)")
     vals = {}
     for name in [*PIN_CLAIMS, "LIGHT_SERVO_REST_ANGLE", "LIGHT_PRESS_DELTA_DEG", "LIGHT_PUSH_HOLD_MS", "LIGHT_UPPER_PRESS_SIGN", "TIMER_WAKEUP_US"]:
         if name not in consts:
@@ -103,7 +118,7 @@ def check(root):
     vals = firmware(root)
     pins = {int(vals[n]): n for n in PIN_CLAIMS}
     errors, notes, found = [], [], set()
-    wiring_pins = set()
+    wiring_pins, claimed_pins = set(), set()
     for rel in DOCS:
         excl = [re.compile(p) for f, p, _ in EXCLUDED if f == rel]
         hit = set()
@@ -118,6 +133,7 @@ def check(root):
                 for rx in regexes:
                     for m in re.finditer(rx, line):
                         claims += 1
+                        claimed_pins.add(pin)
                         covered.add(m.start(1))
                         if int(m.group(1)) != vals[pin]:
                             errors.append(f"{where}: GPIO{m.group(1)} claimed for {pin}, firmware has {vals[pin]}")
@@ -140,6 +156,9 @@ def check(root):
                 raise Setup(f"{rel}: exclusion {p!r} matches no line (stale)")
         if rel != DOCS[0] and not claims:
             raise Setup(f"{rel}: no pin claim recognised (update PIN_CLAIMS?)")
+    unclaimed = [n for n in PIN_CLAIMS if n not in claimed_pins]
+    if unclaimed:
+        raise Setup("no current doc line claims: " + ", ".join(unclaimed) + " (update PIN_CLAIMS or the docs)")
     missing = [f"{label}: {rx}" for label, rx, _ in CONST_CLAIMS if rx not in found]
     if missing:
         raise Setup("expected constant claim not found in docs (update CONST_CLAIMS?): " + "; ".join(missing))

@@ -8,7 +8,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 FILES = ("README.md", "docs/BENCH_WIRING.md", "docs/BENCH_QUICKSTART.md", "docs/assets/bench-wiring.svg",
-         "firmware/door_lock.ino", "tools/light_servo_bench/light_servo_bench.ino")
+         "firmware/README.md", "firmware/door_lock.ino", "tools/light_servo_bench/light_servo_bench.ino")
 
 
 class DocConsistencyTest(unittest.TestCase):
@@ -48,6 +48,29 @@ class DocConsistencyTest(unittest.TestCase):
         self.run_copy([(q, "GPIO27 FET", "GPIO26 FET")], 1, "PIN_SERVO_POWER_EN")
         self.run_copy([(q, "GPIO36 10 kOhm", "GPIO99 10 kOhm")], 1, "GPIO99 claimed for PIN_LOCK_STATE, firmware has 36")
         self.run_copy([(q, "so tap, do not hold.", "so tap GPIO99, do not hold.")], 1, "GPIO99 is not a firmware pin")
+
+    def test_lock_servo_claim(self):
+        f = "firmware/README.md"
+        self.run_copy([(f, "| 13 | MG946R の信号線", "| 12 | MG946R の信号線")], 1, f"{f}:", "GPIO12 claimed for PIN_LOCK_SERVO, firmware has 13")
+        self.run_copy([("firmware/door_lock.ino", "PIN_LOCK_SERVO     = 13", "PIN_LOCK_SERVO     = 25")], 1,
+                      "claimed for PIN_LOCK_SERVO, firmware has 25")
+        # The claim vanishing from the docs is an error, not a silent loss of coverage.
+        self.run_copy([(f, "| 13 | MG946R の信号線", "| 13 | MG946R signal")], 2, "no current doc line claims: PIN_LOCK_SERVO")
+
+    def test_pin_registry_matches_firmware(self):
+        fw = "firmware/door_lock.ino"
+        # A new firmware pin without registered claims, and a registered pin gone from the firmware, both fail setup.
+        self.run_copy([(fw, "static const int PIN_STATUS_LED", "static const int PIN_SPARE = 4;\nstatic const int PIN_STATUS_LED")], 2,
+                      "no claims registered for: PIN_SPARE")
+        self.run_copy([(fw, "static const int PIN_LOCK_SERVO ", "static const int PIN_LOCK_SERVO_X ")], 2,
+                      "no claims registered for: PIN_LOCK_SERVO_X", "registered but not in firmware: PIN_LOCK_SERVO")
+
+    def test_light_button_end_of_line_is_specific(self):
+        q = "docs/BENCH_QUICKSTART.md"
+        # An unrelated line ending in "GPIOn and" must not be taken as a light button claim.
+        self.run_copy([(q, "so tap, do not hold.", "so tap, do not hold. Unrelated GPIO34 and\nmore.")], 0, "OK: 0 mismatch", "GPIO34 unchecked")
+        # The intended wrapped-line claim is still checked.
+        self.run_copy([(q, "3.3 V; GPIO33 and", "3.3 V; GPIO32 and")], 1, "GPIO32 claimed for PIN_LIGHT_BUTTON")
 
     def test_firmware_is_source_of_truth(self):
         self.run_copy([("firmware/door_lock.ino", "PIN_LIGHT_SERVO    = 14", "PIN_LIGHT_SERVO    = 25")], 1,

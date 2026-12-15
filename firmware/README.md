@@ -103,11 +103,14 @@ CI cannot check hardware behaviour; the bench checklist below still applies.
 
 `python3 tools/doc_consistency.py` (tests: `python3 tools/test_doc_consistency.py`,
 also run in CI) treats the firmware as the source of truth and compares explicit
-claims in `README.md`, `docs/BENCH_WIRING.md` and `docs/BENCH_QUICKSTART.md`:
+claims in `README.md`, `docs/BENCH_WIRING.md`, `docs/BENCH_QUICKSTART.md` and this file:
 
-- **GPIO roles**: the quickstart "Common facts" table rows and fixed role phrases
-  (for example "servo signal to GPIO14", "GPIO35 (door sensor)") against the
-  `PIN_*` constants. Other `GPIO<n>` mentions are listed as `unchecked` and only
+- **GPIO roles**: the quickstart "Common facts" table rows, this file's pin table
+  and fixed role phrases (for example "servo signal to GPIO14",
+  "GPIO35 (door sensor)") against the `PIN_*` constants. Every firmware `PIN_*`
+  (including `PIN_LOCK_SERVO`, whose lock work is on hold) must be registered in
+  `PIN_CLAIMS` and claimed by at least one current doc line, else setup error.
+  Other `GPIO<n>` mentions are listed as `unchecked` and only
   must be a real pin. The SVG's `GPIO<n>` labels must be pins BENCH_WIRING.md
   uses; its layout (which label sits on which wire) is not parsed.
 - **Constants**: light rest angle, swing, hold time, upper-press sign, the 6 h
