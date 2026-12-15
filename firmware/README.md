@@ -88,6 +88,17 @@ From the repository root, run `./tools/build_check.sh`. It compiles the sketch
 for ESP32 Dev Module (`esp32:esp32:esp32`), then builds and runs the host battery
 tests. The script exits nonzero and names the failed stage if a check fails.
 
+## CI
+
+`.github/workflows/checks.yml` runs on GitHub-hosted `ubuntu-24.04` runners with
+`contents: read` only, no secrets, and no uploads. It runs shell syntax checks,
+`tools/test_u5_calc.sh`, `tools/check_cad.sh` (OpenSCAD), `tools/build_check.sh`
+(production sketch compile plus host battery tests), and a compile of
+`tools/light_servo_bench`. Arduino CLI 1.6.0 (SHA-256 checked), esp32 core 4.0.0
+and ESP32Servo 3.2.1 are pinned. OpenSCAD comes from the unpinned Ubuntu package,
+so a CAD failure after a runner image update may be an OpenSCAD version change.
+CI cannot check hardware behaviour; the bench checklist below still applies.
+
 ## Module layout / host tests (battery estimation)
 
 The battery state-of-charge estimation logic has been extracted from
