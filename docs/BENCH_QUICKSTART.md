@@ -236,6 +236,25 @@ configuration; separately, the optional timer peak and duration with the
 configuration it was measured in (or "not measurable"/"skipped"), and
 confirmation that `flash-main` was run afterwards.
 
+### Analyze a saved U4 record
+
+Run `python3 tools/u4_current.py record.json` (`-` for stdin) with UTF-8 JSON.
+
+```json
+{"wiring":"Board alone","photo":"a.jpg","supply_path":"VIN via diode","supply_v":5,
+ "meter":"Bench DMM","meter_range":"20 mA","steady_ma":0.2,"readings_ma":[0.2,0.2,0.2,0.2,0.2]}
+```
+
+Include the supply pin and any regulator or diode in `supply_path`. Use `[low,
+high]` for a reported steady range, and fill in `led` and `ldo` when readable.
+Include `a`, `b` and `c` entries. Use `"c":"not built"` when applicable. The highest
+steady value sets the band. Exit codes are 0 pass, 1 conditional, 2 missing/invalid, 3 fail.
+Optional `timer` is `"skipped"`, `"not measurable"`, or an object with
+`configuration`, `peak_ma`, `duration_s` and `flash_main_restored` (true).
+Sensitivity treats the steady extremes as pack drain and uses firmware capacities.
+Set both `light_presses_per_day` and `notifications_per_day` in `usage` to include
+event placeholders and four timer wakes/day from [the power budget](POWER_BUDGET.md).
+
 ## U5 - battery ADC calibration (about 30-45 min)
 
 Needs: adjustable supply, multimeter, the actual divider resistors fitted
