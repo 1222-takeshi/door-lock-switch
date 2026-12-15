@@ -51,6 +51,9 @@ jobs:
       - name: Synthetic evidence index tests
         run: python3 tools/test_evidence_index.py
 
+      - name: Synthetic U5 acceptance packet tests
+        run: python3 tools/test_u5_packet.py
+
       - name: Synthetic servo dimension tests
         run: python3 tools/test_servo_dims.py
 
