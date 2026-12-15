@@ -125,6 +125,26 @@ Send back: the monitor text of all five taps, a photo of the wiring, a short
 video of two taps with the horn visible, which way the first press turned
 (clockwise or anticlockwise seen from the horn side), and the supply used.
 
+### Analyze a saved U2 or U3 serial log
+
+Run `python3 tools/bench_log.py u2 capture.txt` (or `u3`). Use `-` for stdin.
+Python 3.8+ is sufficient. Save one UTF-8 run per file, through the final
+`[sleep]`. For U3, keep the `[boot]` and `[sleep]` after the USB power cycle.
+The initial U3 boot/sleep is optional if the capture starts at the first tap.
+
+- `0` (`COMPLETE`) means the expected serial sequence is present in order.
+- `1` (`INCOMPLETE`) identifies the first missing, out-of-order, or extra step.
+- `2` means invalid arguments or a log read error.
+- `3` (`STOP`) flags an unexpected lock message, repeated boots without sleep,
+  or reset evidence such as an unexpected `[boot]`, ROM reset, or brownout.
+  Normal ESP32 deep-sleep wake banners and planned power-ons are allowed.
+
+Unknown or malformed lines are counted and skipped. Supported host prefixes
+are `[YYYY-MM-DD HH:MM:SS]` (Arduino CLI `monitor --timestamp`) and
+`HH:MM:SS` with optional fractional seconds and `->`. Timer-to-timer intervals
+are descriptive and require comparable, nondecreasing timestamps. Verify LED
+activity, servo motion, and physical stop signs separately by observation.
+
 ## U4 - deep-sleep current (about 30-45 min)
 
 Needs: a multimeter on a current range that resolves 0.01 mA (a min/max or
