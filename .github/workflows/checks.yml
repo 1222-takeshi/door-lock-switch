@@ -42,6 +42,9 @@ jobs:
       - name: Synthetic U2/U3 log tests
         run: python3 tools/test_bench_log.py
 
+      - name: Synthetic U4 current tests
+        run: python3 tools/test_u4_current.py
+
       - name: Install OpenSCAD (unpinned distro package)
         run: |
           sudo apt-get update
