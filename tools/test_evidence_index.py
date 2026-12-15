@@ -90,7 +90,7 @@ class EvidenceIndexTest(unittest.TestCase):
         index["units"]["U5"]["artifacts"][0]["synthetic"] = False
         self.check(index, 2, "real artifact inside a synthetic index")
         index = self.mutate(lambda u: u["U2"]["artifacts"][0].update(synthetic=True))
-        self.check(index, 2, "U2: pass needs 1 real log artifact")
+        self.check(index, 2, "U2: pass needs at least 1 real log file(s) indexed")
         self.check(make(), 2, "labelled real", extra={"u2.log": "# SYNTHETIC\n" + FILES["u2.log"]})
 
     def test_artifact_files(self):
@@ -115,7 +115,18 @@ class EvidenceIndexTest(unittest.TestCase):
         self.check(self.mutate(lambda u: u["U2"].update(status="passed")), 2, "unknown status 'passed'")
         self.check(self.mutate(lambda u: u["U2"].update(status="not_run")), 2, "not_run must not list")
 
-    def test_pass_needs_documented_artifacts(self):
+    def test_non_object_artifacts_are_invalid(self):
+        for bad in ("u2.jpg", 5, None, ["photo", "u2.jpg"], True, 1.5):
+            with self.subTest(bad=bad):
+                index = self.mutate(lambda u: u["U2"]["artifacts"].append(bad))
+                self.check(index, 2, "INVALID", "U2 artifact")
+        # also when the required files are present and in not_run/incomplete units
+        index = self.mutate(lambda u: u.update(U4=dict(status="incomplete", artifacts=["x"])))
+        self.check(index, 2, "needs kind, path, synthetic")
+        index = self.mutate(lambda u: u["U2"]["artifacts"].insert(0, None))
+        self.check(index, 2, "needs kind, path, synthetic")
+
+    def test_pass_needs_minimum_indexed_files(self):
         for unit, drop in (("U2", 0), ("U2", 1), ("U3", 2), ("U5", 1), ("U6", 3)):
             with self.subTest(unit=unit, drop=drop):
                 index = self.mutate(lambda u: u[unit]["artifacts"].pop(drop))

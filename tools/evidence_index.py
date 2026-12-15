@@ -9,8 +9,10 @@ import sys
 
 STATUSES = ("not_run", "incomplete", "conditional", "fail", "pass")
 KINDS = ("log", "record", "csv", "photo", "video")
-# Documented "Send back" artifacts. Every non-pass result needs the first
-# kind of its unit; a pass needs all kinds, with at least this many of each.
+# Minimum indexed files per unit, derived from the documented "Send back"
+# lists. This is a file-kind/count floor, NOT a check of every Send back item
+# (see "Not enforced" in docs/EVIDENCE_INDEX.md). A fail/conditional result
+# needs the first kind of its unit; a pass needs all kinds, at least this many of each.
 EVIDENCE = {"U2": {"log": 1, "photo": 1}, "U3": {"log": 1, "photo": 1, "video": 1},
             "U4": {"record": 1, "photo": 1}, "U5": {"csv": 2, "photo": 1},
             "U6": {"record": 1, "photo": 1, "video": 1, "log": 1}}
@@ -102,15 +104,18 @@ def validate(index, base):
             errors.append(f"{unit}: conditional is not documented for this unit")
         if status == "not_run" and arts:
             errors.append(f"{unit}: not_run must not list artifacts")
-        found = [(a.get("kind"), a.get("synthetic"), check_artifact(unit, a, base, synthetic, seen, errors))
-                 for a in arts if isinstance(a, dict)]
+        # Every entry is validated; a non-object entry is reported, never skipped.
+        found = [(a.get("kind") if isinstance(a, dict) else None,
+                  a.get("synthetic") if isinstance(a, dict) else None,
+                  check_artifact(unit, a, base, synthetic, seen, errors))
+                 for a in arts]
         # A synthetic artifact counts only inside a synthetic (format-demo) index.
         counted = [(k, p) for k, syn, p in found if p and (synthetic or syn is False)]
         need = {} if status in ("not_run", "incomplete") else (
             EVIDENCE[unit] if status == "pass" else {PRIMARY[unit]: 1})
         for kind, count in need.items():
             if [k for k, _ in counted].count(kind) < count:
-                errors.append(f"{unit}: {status} needs {count} {'' if synthetic else 'real '}{kind} artifact(s)")
+                errors.append(f"{unit}: {status} needs at least {count} {'' if synthetic else 'real '}{kind} file(s) indexed")
         for kind, path in counted:
             if (unit, kind) in ANALYZERS and status != "not_run":
                 got = analyze(unit, kind, path)
