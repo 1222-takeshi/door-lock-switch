@@ -1,0 +1,84 @@
+# Hosted checks only: standard GitHub runners, read-only token, no secrets,
+# no hardware, no uploads, no deployment. Details: firmware/README.md "CI".
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ARDUINO_CLI_VERSION: 1.6.0
+  # SHA-256 of arduino-cli_1.6.0_Linux_64bit.tar.gz from the GitHub release.
+  ARDUINO_CLI_SHA256: 321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250
+  ESP32_CORE_VERSION: 4.0.0
+  ESP32_SERVO_VERSION: 3.2.1
+
+jobs:
+  scripts-and-cad:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Shell syntax
+        run: |
+          for f in tools/*.sh; do bash -n "$f"; done
+          sh -n tools/bench.sh
+          sh -n tools/test_u5_calc.sh
+
+      - name: Synthetic U5 tests
+        run: ./tools/test_u5_calc.sh
+
+      - name: Install OpenSCAD (unpinned distro package)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openscad
+          openscad --version
+
+      # check_cad.sh exits 2 (SKIP) when OpenSCAD is missing; that fails the job.
+      - name: CAD regression
+        run: ./tools/check_cad.sh
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Arduino CLI, ESP32 core and ESP32Servo
+        run: |
+          set -eu
+          archive="arduino-cli_${ARDUINO_CLI_VERSION}_Linux_64bit.tar.gz"
+          cli_dir="$RUNNER_TEMP/arduino-cli"
+          mkdir -p "$cli_dir"
+          curl -fsSL -o "$cli_dir/$archive" \
+            "https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/${archive}"
+          echo "${ARDUINO_CLI_SHA256}  $cli_dir/$archive" | sha256sum -c -
+          tar -xzf "$cli_dir/$archive" -C "$cli_dir" arduino-cli
+          echo "$cli_dir" >> "$GITHUB_PATH"
+          export PATH="$cli_dir:$PATH"
+          esp32_index=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$esp32_index"
+          arduino-cli core install "esp32:esp32@${ESP32_CORE_VERSION}" --additional-urls "$esp32_index"
+          arduino-cli lib install "ESP32Servo@${ESP32_SERVO_VERSION}"
+          arduino-cli version
+          arduino-cli core list
+          arduino-cli lib list
+
+      - name: Production firmware compile and host battery tests
+        run: ./tools/build_check.sh
+
+      - name: Compile light servo bench sketch
+        run: arduino-cli compile --fqbn esp32:esp32:esp32 --build-path "$RUNNER_TEMP/bench-build" tools/light_servo_bench
