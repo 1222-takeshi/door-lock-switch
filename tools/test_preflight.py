@@ -1,6 +1,9 @@
-"""Synthetic tests for tools/preflight.py: logging git shim, temporary repos."""
+"""Synthetic tests for tools/preflight.py: logging git shim, temporary repos,
+a fake /dev, and an audit hook that records every file open and process start
+the tool makes."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +16,23 @@ TOOL = Path(__file__).resolve().parent / "preflight.py"
 REAL_GIT = shutil.which("git")
 FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "tools/bench.sh",
          "tools/light_servo_bench/light_servo_bench.ino")
+# Runs the tool under an audit hook; the log file is opened before the hook.
+AUDIT = """import json, os, runpy, sys
+log, ev = open(os.environ["AUDIT_LOG"], "w"), []
+def hook(name, args):
+    if name == "open":
+        ev.append([name, str(args[0]), str(args[1]), args[2] if isinstance(args[2], int) else 0])
+    elif name.startswith(("subprocess.", "os.exec", "os.spawn", "os.posix_spawn", "os.system", "os.fork", "pty.")):
+        ev.append([name, repr(args)])
+sys.addaudithook(hook)
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    json.dump(ev, log)
+    log.close()
+"""
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
 def snapshot(top, skip):
@@ -20,7 +40,7 @@ def snapshot(top, skip):
     for d, _, names in os.walk(top):
         for n in names:
             p = os.path.join(d, n)
-            if p == str(skip):
+            if p in skip:
                 continue
             st = os.lstat(p)
             data = Path(p).read_bytes() if os.path.isfile(p) and not os.path.islink(p) else b""
@@ -33,8 +53,9 @@ class PreflightTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         self.repo, self.home = self.tmp / "repo", self.tmp / "home"
-        self.bin, self.log = self.tmp / "bin", self.tmp / "calls.log"
-        for d in (self.repo, self.home, self.bin):
+        self.bin, self.log, self.dev = self.tmp / "bin", self.tmp / "calls.log", self.tmp / "dev"
+        self.audit = self.tmp / "audit.json"
+        for d in (self.repo, self.home, self.bin, self.dev):
             d.mkdir()
         (self.bin / "git").write_text(f'#!/bin/sh\nprintf "git %s\\n" "$*" >>"$MOCK_LOG"\nexec "{REAL_GIT}" "$@"\n')
         (self.bin / "git").chmod(0o755)
@@ -56,14 +77,27 @@ class PreflightTest(unittest.TestCase):
 
     def run_tool(self, os_name="linux", **extra):
         self.log.write_text("")
-        before = snapshot(self.tmp, self.log)
-        r = subprocess.run([sys.executable, "-I", str(TOOL), "--root", str(self.repo), "--os", os_name],
-                           env=self.env(**extra), capture_output=True, text=True, timeout=30)
-        self.assertEqual(before, snapshot(self.tmp, self.log), "files changed under the test tree")
+        self.audit.write_text("[]")
+        skip = (str(self.log), str(self.audit))
+        before = snapshot(self.tmp, skip)
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", AUDIT, str(TOOL), "--root", str(self.repo),
+                            "--os", os_name, "--dev", str(self.dev)],
+                           env=self.env(AUDIT_LOG=str(self.audit), **extra), capture_output=True, text=True, timeout=30)
+        self.assertEqual(before, snapshot(self.tmp, skip), "files changed under the test tree")
         allowed = {f"git -C {self.repo} --no-optional-locks -c core.fsmonitor=false {c}"
                    for c in ("rev-parse HEAD", "status --porcelain")}
         for call in self.log.read_text().splitlines():
             self.assertIn(call, allowed)
+        self.events = json.loads(self.audit.read_text())
+        for ev in self.events:
+            if ev[0] == "open":
+                self.assertFalse(ev[1].startswith(str(self.dev)), f"opened under fake /dev: {ev}")
+                if ev[1] != os.devnull:  # subprocess.DEVNULL for git's stdin
+                    self.assertIn(ev[2], ("r", "rb", "None"), ev)
+                    self.assertEqual(ev[3] & WRITE_FLAGS, 0, ev)
+            else:
+                self.assertEqual(ev[0], "subprocess.Popen", ev)
+                self.assertRegex(ev[1], r"^\('git', \['git', ", ev)
         return r.returncode, r.stdout + r.stderr
 
     def test_complete_clean(self):
@@ -94,6 +128,29 @@ class PreflightTest(unittest.TestCase):
         src = TOOL.read_text()
         for word in ("termios", "fcntl", "serial.", "os.open", "socket"):
             self.assertNotIn(word, src)
+
+    def test_ports_zero_one_many_listed_never_opened(self):
+        rc, out = self.run_tool()
+        self.assertIn("ports      : 0 candidate name(s)", out)
+        os.mkfifo(self.dev / "ttyUSB0")  # opening a FIFO would block until the timeout
+        rc, out = self.run_tool()
+        self.assertIn("ports      : 1 candidate name(s)", out)
+        self.assertIn(f"candidate  : {self.dev}/ttyUSB0", out)
+        for n in ("ttyACM1", "ttyS0", "cu.usbserial-0001", "cu.usbmodem14101", "tty.usbserial-0001", "cu.Bluetooth"):
+            os.mkfifo(self.dev / n)
+        (self.dev / "serial/by-id").mkdir(parents=True)
+        os.symlink("../../ttyUSB0", self.dev / "serial/by-id/usb-Silicon_Labs_CP2102-if00-port0")
+        rc, out = self.run_tool()
+        self.assertIn("ports      : 2 candidate name(s)", out)
+        self.assertIn("by-id      : usb-Silicon_Labs_CP2102-if00-port0 -> ttyUSB0", out)
+        self.assertNotIn("ttyS0", out)
+        rc, out = self.run_tool("darwin")
+        self.assertIn("ports      : 2 candidate name(s)", out)
+        for n in ("cu.usbserial-0001", "cu.usbmodem14101"):
+            self.assertIn(f"candidate  : {self.dev}/{n}", out)
+        self.assertNotIn("tty.usbserial", out)
+        self.assertNotIn("by-id", out)
+        self.assertEqual(rc, 0, out)
 
 
 if __name__ == "__main__":
