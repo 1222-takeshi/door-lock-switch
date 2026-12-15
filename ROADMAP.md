@@ -20,6 +20,7 @@ notify-only.
 
 - [ ] Compile and flash; confirm wake sources (button / door sensor /
   timer) on the bench (Issue #1)
+- [x] Add a serial-log analyzer for the U2/U3 bench checks (Issue #45)
 - [ ] Measure deep-sleep current of the dev board (this decides battery
   life); if it is too high, plan a bare-module or power-path change
   (Issue #2)

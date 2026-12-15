@@ -39,6 +39,9 @@ jobs:
       - name: Synthetic U5 tests
         run: ./tools/test_u5_calc.sh
 
+      - name: Synthetic U2/U3 log tests
+        run: python3 tools/test_bench_log.py
+
       - name: Install OpenSCAD (unpinned distro package)
         run: |
           sudo apt-get update
