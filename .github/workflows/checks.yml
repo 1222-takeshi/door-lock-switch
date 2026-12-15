@@ -48,6 +48,9 @@ jobs:
       - name: Synthetic U6 record tests
         run: python3 tools/test_u6_record.py
 
+      - name: Synthetic servo dimension tests
+        run: python3 tools/test_servo_dims.py
+
       - name: Install OpenSCAD (unpinned distro package)
         run: |
           sudo apt-get update

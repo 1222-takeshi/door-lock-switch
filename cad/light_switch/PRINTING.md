@@ -161,6 +161,12 @@ If any measurement differs by more than about 1 mm, report the numbers
 before printing A1 instead of printing it. This is a visual/model check;
 no threshold is defined elsewhere in the repository.
 
+To compare the readings with the SCAD nominals (read from `wall_bracket.scad`)
+and see the proposed parameter diff (nothing is edited), run
+`python3 tools/servo_dims.py --length L --width W --thickness T --shaft-offset S`
+(mm). It exits 3 with WARN above that 1 mm boundary; it is not an
+acceptance criterion.
+
 ### Quick post-print checks
 
 These are sanity checks, not acceptance criteria.
