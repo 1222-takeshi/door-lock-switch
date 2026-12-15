@@ -99,6 +99,29 @@ and ESP32Servo 3.2.1 are pinned. OpenSCAD comes from the unpinned Ubuntu package
 so a CAD failure after a runner image update may be an OpenSCAD version change.
 CI cannot check hardware behaviour; the bench checklist below still applies.
 
+## Doc consistency
+
+`python3 tools/doc_consistency.py` (tests: `python3 tools/test_doc_consistency.py`,
+also run in CI) treats the firmware as the source of truth and compares explicit
+claims in `README.md`, `docs/BENCH_WIRING.md` and `docs/BENCH_QUICKSTART.md`:
+
+- **GPIO roles**: the quickstart "Common facts" table rows and fixed role phrases
+  (for example "servo signal to GPIO14", "GPIO35 (door sensor)") against the
+  `PIN_*` constants. Other `GPIO<n>` mentions are listed as `unchecked` and only
+  must be a real pin. The SVG's `GPIO<n>` labels must be pins BENCH_WIRING.md
+  uses; its layout (which label sits on which wire) is not parsed.
+- **Constants**: light rest angle, swing, hold time, upper-press sign, the 6 h
+  timer and the bench sketch's default swing, from their stated phrases.
+- **Not covered**: prose without a registered phrase, the temporary 60 s build
+  (a `tools/bench.sh` override), and `LIGHT_SWITCH.md`, `THUMB_TURN_STUDY.md`,
+  `PLAN.md`, `ASSEMBLY.md`, `POWER_BUDGET.md`, `README.ja.md` (design studies,
+  provisional values, other scope). Excluded history lines are listed in
+  `EXCLUDED`; an exclusion or required phrase that no longer matches is an
+  error, so coverage cannot be lost silently. If a doc is reworded, update the
+  phrase list in the checker, never the firmware to satisfy a doc.
+
+Exit codes: 0 consistent, 1 mismatch (`file:line` printed), 2 setup error.
+
 ## Module layout / host tests (battery estimation)
 
 The battery state-of-charge estimation logic has been extracted from
