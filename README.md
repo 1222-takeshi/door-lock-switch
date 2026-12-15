@@ -42,6 +42,7 @@ with host-side tests.
 - `firmware/battery_estimator.h` - battery estimation module (pure C++).
 - `firmware/tests/` - host tests for the estimator.
 - `docs/BENCH_QUICKSTART.md` - bench units U1-U6; `tools/bench.sh` - helper.
+- `docs/EVIDENCE_INDEX.md` - validate an index of bench evidence (`tools/evidence_index.py`).
 - `docs/PLAN.md` - design plan. `ROADMAP.md` - development roadmap.
 - `CONTRIBUTING.md` - development process (roadmap -> issues -> TDD ->
   small PRs -> review -> merge).
