@@ -316,6 +316,10 @@ cmd_u5_calc() {
       else if (over) print "WARNING: pin voltage above 3.0 V on some point (design target is about 3.0 V at 6.6 V)"
       if (verify) {
         printf "max |error| %.3f V over the six remeasured points (pass line 0.10 V)\n", maxe
+        print "residual = median reading - meter, per point; within/outside is against the existing +/-0.10 V line only."
+        print "Assumptions: the meter value is taken as true, three serial values per point, no meter uncertainty added."
+        print "Descriptive arithmetic only; it changes no criterion, and synthetic data never establishes a physical result."
+        for (i = 1; i <= n; i++) printf "  %.3f V: residual %+.3f V (%s)\n", m[i], r[i] - m[i], (abs(r[i] - m[i]) <= 0.10 + 1e-9 ? "within" : "outside")
         ok = (maxe <= 0.10 + 1e-9 && !high)
         print (ok ? "RESULT: PASS (every remeasured point within 0.10 V)" : "RESULT: FAIL (a remeasured point is outside 0.10 V, or the pin is above 3.3 V; report the table)")
         exit (ok ? 0 : 3)

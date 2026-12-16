@@ -319,6 +319,10 @@ calculator; if used, record both numbers (the build prints them).
 
 Pass: in round 2, every remeasured point's error (median reading minus
 meter) is within 0.10 V (`RESULT: PASS`). Round-1 errors never count.
+`--verify` also lists each point's residual (median reading minus meter) as
+within/outside that same line, with its assumptions (meter taken as true, no meter
+uncertainty added). It is descriptive only, changes no criterion, and synthetic data
+never establishes a physical result.
 The constants themselves are changed by the PM, not by you. Re-flash the real
 build afterwards (`flash-main`). `tools/test_u5_calc.sh` runs the calculator
 on synthetic data (pass and fail cases).
