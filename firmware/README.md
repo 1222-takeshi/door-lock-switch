@@ -133,7 +133,7 @@ CI cannot check hardware behaviour; the bench checklist below still applies.
 
 ### Synthetic tool tests outside hosted CI
 
-The thirteen test files in the command below are outside the hosted checks in
+The fourteen test files in the command below are outside the hosted checks in
 [`checks.yml`](../.github/workflows/checks.yml). Run them from the repository
 root with Python 3.
 
@@ -145,6 +145,7 @@ PATH=/usr/bin:/bin PYTHONPATH=tools python3 -m unittest \
   tools/test_firmware_safety.py \
   tools/test_stage_a_checklist.py \
   tools/test_stage_b_checklist.py \
+  tools/test_serial_capture.py \
   tools/test_servo_packet.py \
   tools/test_synthetic_bundle_e2e.py \
   tools/test_u2_packet.py \
