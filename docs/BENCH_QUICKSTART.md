@@ -268,6 +268,8 @@ Include `a`, `b` and `c` entries. Use `"c":"not built"` when applicable. The hig
 steady value sets the band. Exit codes are 0 pass, 1 conditional, 2 missing/invalid, 3 fail.
 Optional `timer` is `"skipped"`, `"not measurable"`, or an object with
 `configuration`, `peak_ma`, `duration_s` and `flash_main_restored` (true).
+`configuration` is the last one measured (`"c"`, or `"b"` when `"c":"not built"`),
+`peak_ma` is in mA and `duration_s` in seconds (both above 0), for the 60 s timer wake.
 Sensitivity treats the steady extremes as pack drain and uses firmware capacities.
 Set both `light_presses_per_day` and `notifications_per_day` in `usage` to include
 event placeholders and four timer wakes/day from [the power budget](POWER_BUDGET.md).
