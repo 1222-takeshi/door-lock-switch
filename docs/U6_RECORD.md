@@ -67,3 +67,22 @@ The validator also prints each measured tip force as a ratio to the documented e
 (legacy servo figure about 5.5 N, whose derivation is unreconciled in `docs/LIGHT_SWITCH.md`, and 2-4 N rocker, both unverified). This is descriptive only: it adds no
 threshold or criterion, and synthetic data never establishes a physical result.
 A passing record with a common whole-degree swing in the firmware tuning range (11–15 deg) yields a proposal.
+
+## Reading the kitchen-scale force
+
+The "Tip force" field is a descriptive bench reading, not a criterion:
+
+- A scale reads only the load normal to its platform (grams; N = g x
+  0.00981). With the pad pressed flat on the platform that is the contact
+  normal, and the servo's tangential force at the pad is a different
+  quantity (see `docs/LIGHT_SWITCH.md`).
+- Friction between the felt and the platform (and later the rocker face)
+  is not recorded in the repo, so a reading is not converted back to servo
+  torque or to a rocker margin here. The platform is also stiffer and
+  flatter than a tilting rocker.
+- The legacy 5.5 N figure is unreconciled: it is not a derived normal
+  force and not a target. The 2-4 N rocker figure is unverified. The
+  validator's ratios to both are descriptive only and add no pass or fail
+  line; the toggle count on the dummy rocker remains the pass line above.
+- Record the reading as taken (state which side, and the swing used) so it
+  can be compared later; do not adjust it toward 5.5 N.
