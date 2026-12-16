@@ -77,6 +77,7 @@ struct Servo {
 static std::string scenario;
 static const int stopAngle = LOCK_SERVO_PARK_ANGLE + 5;
 static bool stalled, settled;
+static uint32_t buttonReleaseMs;  // lock button reads HIGH until this time
 
 void delay(uint32_t ms) {
   nowMs += ms;
@@ -90,6 +91,7 @@ void delay(uint32_t ms) {
 }
 
 int digitalRead(int pin) {
+  if (pin == PIN_LOCK_BUTTON) return nowMs < buttonReleaseMs ? HIGH : LOW;
   if (pin == PIN_DOOR_SENSOR) return scenario == "open" ? LOW : HIGH;
   assert(pin == PIN_LOCK_STATE);
   if (scenario == "already") return LOW;
@@ -113,6 +115,16 @@ int main(int argc, char** argv) {
   if (scenario == "notify") {
     notifyBatteryIfNeeded(battery::Level::Replace, 0);
     assert(!everPowered);
+  } else if (scenario == "reset_short" || scenario == "reset_long") {
+    g_consumedMah = 50.0f;
+    g_lastBatteryPct = 10.0f;
+    buttonReleaseMs = scenario == "reset_short" ? 5000 : 8000;
+    bool reset = checkBatteryResetGesture();
+    assert(reset == (scenario == "reset_long"));
+    assert(g_consumedMah == (reset ? 0.0f : 50.0f));
+    assert(g_lastBatteryPct == (reset ? 100.0f : 10.0f));
+    // A still-held button would wake ext1 again as soon as we sleep.
+    assert(!reset || digitalRead(PIN_LOCK_BUTTON) == LOW);
   } else if (scenario == "light") {
     pushLightSwitch();
     assert(!angles.empty() && angles.back() == LIGHT_SERVO_REST_ANGLE);
