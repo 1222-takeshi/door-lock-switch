@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -45,15 +46,28 @@ def relative_path(value):
     return rel
 
 
+def parse_time(value):
+    """Timezone-aware ISO 8601 timestamp, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return None
+    return when if when.utcoffset() is not None else None
+
+
 def check_artifact(unit, art, base, index_synthetic, seen, errors):
     where = f"{unit} artifact {art.get('path') if isinstance(art, dict) else art!r}"
-    if not isinstance(art, dict) or set(art) - {"kind", "path", "sha256", "synthetic"} \
+    if not isinstance(art, dict) or set(art) - {"kind", "path", "sha256", "synthetic", "recorded_at"} \
             or not {"kind", "path", "synthetic"} <= set(art):
-        errors.append(f"{where}: needs kind, path, synthetic (optional sha256) only")
+        errors.append(f"{where}: needs kind, path, synthetic (optional sha256, recorded_at) only")
         return None, None
     if art["kind"] not in KINDS or not isinstance(art["synthetic"], bool) or not isinstance(art["path"], str):
         errors.append(f"{where}: invalid kind, path or synthetic")
         return None, None
+    if "recorded_at" in art and parse_time(art["recorded_at"]) is None:
+        errors.append(f"{where}: recorded_at must be an ISO 8601 timestamp with a UTC offset or Z")
     if index_synthetic and not art["synthetic"]:
         errors.append(f"{where}: real artifact inside a synthetic index")
     rel = relative_path(art["path"])
@@ -123,6 +137,7 @@ def validate(index, base, *, u5_meta=None):
         raise ValueError("index needs exactly schema 'bench-evidence-index/1', synthetic (bool), units (object)")
     synthetic, units, seen = index["synthetic"], index["units"], {}
     statuses = {}
+    times = {}
     packet_artifacts = []
     for unit in units:
         if unit not in EVIDENCE:
@@ -148,6 +163,9 @@ def validate(index, base, *, u5_meta=None):
         counted = []
         for art in arts:
             path, digest = check_artifact(unit, art, base, synthetic, seen, errors)
+            when = parse_time(art.get("recorded_at")) if isinstance(art, dict) else None
+            if when is not None:
+                times.setdefault(unit, []).append(when)
             # A synthetic artifact counts only inside a synthetic (format-demo) index.
             if path is not None and (synthetic or art["synthetic"] is False):
                 counted.append((art["kind"], path))
@@ -168,6 +186,10 @@ def validate(index, base, *, u5_meta=None):
             required = units.get(prereq)
             if not isinstance(required, dict) or required.get("status") != "pass":
                 errors.append(f"{unit}: documented prerequisite {prereq} is not pass")
+            # Order audit, only where both units carry timestamps: U3 evidence
+            # must not predate the earliest U2 evidence ("Only after U2 passes").
+            if times.get(unit) and times.get(prereq) and min(times[unit]) < min(times[prereq]):
+                errors.append(f"{unit}: has evidence recorded before the earliest {prereq} evidence")
     if not errors and u5_meta is not None:
         errors.extend(check_packet_references(u5_meta, synthetic, packet_artifacts))
     return errors, statuses

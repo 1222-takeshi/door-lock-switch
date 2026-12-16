@@ -46,6 +46,16 @@ invalid. `kind` is `log`, `record`, `csv`, `photo` or `video`.
   artifact never counts toward `fail`, `conditional` or `pass`. A file whose
   first KiB contains `SYNTHETIC` (as `tools/samples/` do) cannot be labelled real.
 
+## Timestamps and order
+
+An artifact may carry an optional `recorded_at`: ISO 8601 with a UTC offset or
+`Z` (e.g. `2026-01-05T10:00:00Z`). A malformed or offset-less value is invalid.
+It is never required and is an operator claim, not proof of when a file was
+made. The only ordering audited is the documented prerequisite: if both U2 and
+U3 artifacts carry `recorded_at`, no U3 timestamp may be earlier than the
+earliest U2 timestamp. Nothing else is ordered, and no age or future-date
+limit is applied.
+
 ## Not enforced
 
 The index checks files by kind and count only. These "Send back" items
