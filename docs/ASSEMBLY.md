@@ -89,9 +89,10 @@ The wall bracket doubles as the rig mount. On the bench board:
 3. Tip force: press the pad against a kitchen scale at the tuned
    swing and note the reading (design estimate about 5.5 N normal to
    the face; the rocker needs roughly 2-4 N).
-4. Record the tuned swing and the direction-A result - both go into
-   the firmware constants (`LIGHT_PRESS_DELTA_DEG`,
-   `LIGHT_UPPER_PRESS_SIGN`) afterwards.
+4. Record the tuned swing on each side and the direction-A result. For a
+   passing bench record, the [U6 validator](U6_RECORD.md#validate-a-saved-record)
+   proposes `LIGHT_PRESS_DELTA_DEG` and `LIGHT_UPPER_PRESS_SIGN` only when
+   both sides used the same whole-degree swing in the tuning range.
 
 ## 6. Wall trial
 
