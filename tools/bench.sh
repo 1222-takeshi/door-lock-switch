@@ -346,18 +346,25 @@ cmd_monitor() {
   exec "$CLI" monitor -p "$1" -c baudrate=115200
 }
 
+# max_args N ARGS...: refuse stray arguments (e.g. 'u2 PORT --cal 1.0', where
+# --cal would otherwise be silently ignored) before anything is built.
+max_args() {
+  n=$1; shift
+  [ $# -le "$n" ] || die "$cmd takes $n argument(s), got $#: $*"
+}
+
 cmd=${1:-help}
 [ $# -eq 0 ] || shift
 case $cmd in
-  doctor) cmd_doctor;;
-  u1) cmd_u1;;
-  ports) need_cli; "$CLI" board list;;
-  u2) cmd_u2 "$@";;
-  flash-main) cmd_flash_main "$@";;
+  doctor) max_args 0 "$@"; cmd_doctor;;
+  u1) max_args 0 "$@"; cmd_u1;;
+  ports) max_args 0 "$@"; need_cli; "$CLI" board list;;
+  u2) max_args 1 "$@"; cmd_u2 "$@";;
+  flash-main) max_args 1 "$@"; cmd_flash_main "$@";;
   u5) cmd_u5 "$@";;
   u5-calc) cmd_u5_calc "$@";;
-  monitor) cmd_monitor "$@";;
-  u6) cmd_u6 "$@";;
+  monitor) max_args 1 "$@"; cmd_monitor "$@";;
+  u6) max_args 1 "$@"; cmd_u6 "$@";;
   help|-h|--help) usage;;
   *) usage >&2; die "unknown command: $cmd";;
 esac

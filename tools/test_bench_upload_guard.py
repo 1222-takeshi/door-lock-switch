@@ -168,6 +168,16 @@ class BenchUploadGuardTest(unittest.TestCase):
                 self.assertEqual((rc, calls), (1, []), out)
                 self.assertNotIn("dry run:", out)
 
+    def test_stray_arguments_refused_before_build(self):
+        for args in (("u2", NO_PORT, "--cal", "1.0"), ("flash-main", NO_PORT, "/dev/other"),
+                     ("u6", NO_PORT, "x"), ("monitor", NO_PORT, "x"), ("u1", "x"), ("doctor", "x"),
+                     ("ports", "x")):
+            with self.subTest(args=args):
+                rc, out, calls = self.bench(*args, answer="UPLOAD\n", dry="1")
+                self.assertEqual((rc, calls), (1, []), out)
+                self.assertIn("argument(s)", out)
+                self.assertNotIn("dry run:", out)
+
 
 if __name__ == "__main__":
     unittest.main()
