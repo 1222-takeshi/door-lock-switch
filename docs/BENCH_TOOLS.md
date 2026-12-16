@@ -100,7 +100,9 @@ from.
 - Packet tools check for the literal `SYNTHETIC` in the first 1 KiB of the
   saved U2/U3 capture, U4 record, either U5 CSV or the U6 record. The
   evidence index checks each artifact the same way. A marker paired with a
-  real label is invalid. The marker and labels depend on honest reporting.
+  real label is invalid. U6 also rejects a top-level `"synthetic": true`
+  in the record when the metadata says `"synthetic": false`. The marker
+  and labels depend on honest reporting.
 - Exit `4` from a packet or evidence tool identifies a format example,
   including when its underlying analyzer reports a pass. A physical bench
   result requires observations from a real run. Invalid inputs can still

@@ -241,10 +241,23 @@ confirmation that `flash-main` was run afterwards.
 ### Analyze a saved U4 record
 
 Run `python3 tools/u4_current.py record.json` (`-` for stdin) with UTF-8 JSON.
+The following synthetic example also works with `python3 tools/u4_packet.py record.json`.
 
 ```json
-{"wiring":"Board alone","photo":"a.jpg","supply_path":"VIN via diode","supply_v":5,
- "meter":"Bench DMM","meter_range":"20 mA","steady_ma":0.2,"readings_ma":[0.2,0.2,0.2,0.2,0.2]}
+{
+  "synthetic": true,
+  "a": {
+    "wiring": "Board alone", "photo": "a.jpg", "supply_path": "VIN via diode", "supply_v": 5,
+    "meter": "Bench DMM", "meter_range": "20 mA", "steady_ma": 0.2,
+    "readings_ma": [0.2, 0.2, 0.2, 0.2, 0.2]
+  },
+  "b": {
+    "wiring": "Divider restored", "photo": "b.jpg", "supply_path": "VIN via diode", "supply_v": 5,
+    "meter": "Bench DMM", "meter_range": "20 mA", "steady_ma": 0.2,
+    "readings_ma": [0.2, 0.2, 0.2, 0.2, 0.2]
+  },
+  "c": "not built"
+}
 ```
 
 Include the supply pin and any regulator or diode in `supply_path`. Use `[low,
