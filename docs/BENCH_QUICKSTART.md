@@ -1,6 +1,8 @@
 # Bench quickstart - units U1 to U6 (light-switch side)
 
 [Start here for the first USB connection and staged wiring](BENCH_WIRING.md).
+See the [bench tools index](BENCH_TOOLS.md) for preflight, checklists, record
+packets, evidence checks and their exit codes.
 
 Short, self-contained sessions for the owner. Each one says what you need,
 what to run, what you must do by hand, the pass line, when to stop, and
