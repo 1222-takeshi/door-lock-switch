@@ -97,6 +97,10 @@ tests. The script exits nonzero and names the failed stage if a check fails.
 `tools/light_servo_bench`. Arduino CLI 1.6.0 (SHA-256 checked), esp32 core 4.0.0
 and ESP32Servo 3.2.1 are pinned. OpenSCAD comes from the unpinned Ubuntu package,
 so a CAD failure after a runner image update may be an OpenSCAD version change.
+`tools/test_bench_upload_guard.py` runs `tools/bench.sh` u2, flash-main, u5 and
+u6 against a stub arduino-cli (no real CLI, serial port or board): an upload
+needs an existing port and a typed `UPLOAD`, and `BENCH_DRY_RUN=1` only prints
+the upload command.
 CI cannot check hardware behaviour; the bench checklist below still applies.
 
 ## Doc consistency
