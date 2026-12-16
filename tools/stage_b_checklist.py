@@ -7,6 +7,11 @@ the tool cannot know the physical state of the bench.
 import argparse
 import sys
 
+RESUME_NOTE = (
+    "Confirmations are per run: after any interruption (power loss, USB replug, port change,\n"
+    "session restart) re-inspect the bench and pass every flag again; earlier runs do not carry over."
+)
+
 ITEMS = (
     ("u2-pass", "Stage A (U2) passed"),
     ("production-restored", "Production firmware restored; boot and sleep verified"),
@@ -32,6 +37,7 @@ def main():
         else:
             pending += 1
             print(f"PENDING: --{flag}: {text}")
+    print(RESUME_NOTE)
     print("Never connect external 5 V to ESP32 5V/VIN/3V3 or feed the servo from 3.3 V.")
     if pending:
         print(f"NOT READY: {pending} confirmation(s) missing. Do not proceed.")

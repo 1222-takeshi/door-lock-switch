@@ -41,6 +41,12 @@ class StageBChecklistTest(unittest.TestCase):
         self.assertIn("explicit instructions", out)
         self.assertNotIn("NOT READY", out)
 
+    def test_resume_note_always_printed(self):
+        for flags in ((), tuple(f"--{f}" for f in FLAGS)):
+            _, out = run(*flags)
+            self.assertIn("Confirmations are per run", out)
+            self.assertIn("earlier runs do not carry over", out)
+
     def test_unknown_argument_rejected(self):
         code, _ = run("--servo-power-on")
         self.assertEqual(code, 2)

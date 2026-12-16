@@ -60,6 +60,13 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("RESULT: READY", out)
 
+    def test_resume_note_printed_even_when_ready(self):
+        self.toolchain()
+        for extra in (ALL, ()):
+            _, out = self.run_tool(*extra)
+            self.assertIn("Resumed after an interruption", out)
+            self.assertIn("earlier runs do not carry over", out)
+
     def test_each_missing_confirmation_blocks(self):
         self.toolchain()
         for k in ("photo", "board", "gpio35-gnd", "no-servo"):

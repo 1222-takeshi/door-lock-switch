@@ -88,6 +88,7 @@ def main(argv=None):
         print(f"[{'x' if k in given else ' '}] {k}: {text}")
     print(f"[{'x' if port else ' '}] port: " + (f"{port} (named by you; not opened or verified)" if port
                                               else (f"not named ({bad_port} given); " if bad_port else "not named; ") + "pass --port NAME for each upload"))
+    print("\nResumed after an interruption (power loss, USB replug, port change, session restart)? Re-inspect the bench and pass every\nconfirmation and --port again; earlier runs do not carry over.")
     ready = not findings and not missing
     if ready:
         print("\nRESULT: READY for U2 per docs/BENCH_WIRING.md (all confirmations given, no findings; not an acceptance)")
