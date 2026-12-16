@@ -1,0 +1,85 @@
+# Bench tools index (U2–U6)
+
+Run the commands from the repository root. Each Python tool has `--help`.
+These tools report host findings, operator confirmations or results from
+saved files. For bench procedure, pass and stop criteria, and what to send
+back, see the [bench quickstart](BENCH_QUICKSTART.md) and [staged wiring guide](BENCH_WIRING.md).
+
+## Preflight and wiring checklists
+
+| Command | Inputs and report | Exit codes |
+|---|---|---|
+| `python3 tools/preflight.py` | Reports checkout state, bench files, toolchain information from PATH and installed files, and candidate serial device names on Linux or macOS. Overrides are `--root DIR`, `--os linux` or `--os darwin`, and `--dev DIR` (default `/dev`). | `0` no findings, `1` findings, `2` usage error or unsupported OS. |
+| `python3 tools/stage_a_checklist.py` | Reuses preflight with the same overrides. Repeat `--confirm` for each of `photo`, `board`, `gpio35-gnd` and `no-servo` as confirmed. `--port NAME` records the operator's explicit port name as text. | `0` all confirmations supplied and no preflight findings, `1` findings or missing confirmations, `2` usage error or unsupported OS. |
+| `python3 tools/stage_b_checklist.py` | Each flag records a human confirmation. The flags are `--u2-pass`, `--production-restored`, `--power-off-rewiring`, `--resistors`, `--button`, `--servo-leads`, `--common-ground`, `--external-5v-off` and `--photo-review`. With no flags, it lists the pending items. | `0` all confirmations supplied, `2` pending confirmations or usage error. |
+
+Preflight and the checklists open no serial port. Preflight may report
+unconfirmed details even with exit `0`. Checklist confirmations are operator
+reports. Stage B's exit `0` still carries the wiring guide's instruction to
+keep servo power off and wait for explicit instructions before U3.
+
+## Saved records and packets
+
+| Unit and command | Saved inputs and report | Exit codes |
+|---|---|---|
+| U2 and U3 · `python3 tools/bench_log.py u2 capture.txt` (or `u3`) | One UTF-8 serial capture per run. Use `-` or omit the file for stdin. See the [serial log notes](BENCH_QUICKSTART.md#analyze-a-saved-u2-or-u3-serial-log) for capture boundaries and timestamps. | `0` complete serial sequence, `1` incomplete, `2` invalid arguments or unreadable log, `3` serial STOP. |
+| U2 · `python3 tools/u2_packet.py meta.json capture.txt` | UTF-8 metadata JSON and saved U2 capture. Prints the references and the U2 log analysis. | `0` complete serial sequence, `1` incomplete, `2` invalid input, `3` serial STOP, `4` synthetic example. |
+| U3 · `python3 tools/u3_packet.py meta.json capture.txt` | UTF-8 metadata JSON and saved U3 capture. Prints the references, reported observations and U3 log analysis. | `0` complete serial sequence, `1` incomplete, `2` invalid input, `3` serial STOP, `4` synthetic example. |
+| U4 · `python3 tools/u4_current.py record.json` | UTF-8 JSON file or `-` for stdin. The [U4 record format](BENCH_QUICKSTART.md#analyze-a-saved-u4-record) covers configurations `a`, `b` and `c` (or `"c": "not built"`), five readings per measured configuration, and optional timer and usage data. This is the U4 record analyzer. | `0` pass, `1` conditional, `2` missing or invalid input, `3` fail. |
+| U5 · `tools/bench.sh u5-calc round.csv` | One [U5 CSV](BENCH_QUICKSTART.md#u5---battery-adc-calibration-about-30-45-min), with optional `--cal C`, `--ratio R` and measured resistances via `--rtop OHM --rbot OHM`. Add `--verify` for the remeasured round. | `0` candidate calculated or verification passed, depending on mode. `1` invalid input, `3` verification fail or voltage stop, `4` voltage stop in candidate mode. |
+| U5 · `python3 tools/u5_packet.py meta.json round1.csv round2.csv` | UTF-8 metadata JSON plus initial and remeasured CSVs, in that order. Runs the calculator on both rounds and prints Markdown with the input and output hashes and calculator exits. A real pass prints a proposed constants diff. | `0` real verification pass, `2` invalid or incomplete, `3` fail or stop, `4` synthetic example. |
+| U6 · `python3 tools/u6_record.py record.json` | UTF-8 JSON file or `-` for stdin. The [U6 record sheet](U6_RECORD.md#validate-a-saved-record) gives the fields, including the press boot log or its reference. | `0` recorded criteria met, `2` invalid or incomplete, `3` recorded fail or stop. |
+| U6 · `python3 tools/u6_packet.py meta.json record.json` | UTF-8 metadata JSON and saved U6 record. Prints the references and the U6 validator report. | `0` recorded criteria met, `2` invalid or incomplete, `3` recorded fail or stop, `4` synthetic example. |
+
+Packet metadata is a JSON object with a required boolean `synthetic`. The
+following text fields are nonblank strings.
+
+- **U2** requires `commit`, `board`, `port`, `photo` and
+  `production_restore_log`.
+- **U3** requires the U2 fields plus `u2_record`, `stage_b_checklist`, `video`,
+  `first_press_direction` (viewed from the horn side) and `supply`.
+- **U5** requires `schema` set to `u5-packet/1`, the text fields `meter_model`,
+  `supply_model` and `wiring_photo`, the measured `r_top_ohm` and `r_bot_ohm`,
+  and the build values `initial_adc_cal`, `initial_divider_ratio`,
+  `verify_adc_cal` and `verify_divider_ratio`. `initial_csv_sha256` and
+  `verify_csv_sha256` are optional for the packet itself. The packet checks
+  that the verification build matches the candidate from the initial round.
+- **U6** accepts optional `photo` and `video` references. The press boot log
+  or its reference belongs in the record JSON.
+
+Packet references are operator-supplied. Review the referenced photos,
+videos and restore logs separately. A complete U2 or U3 serial sequence
+establishes the order of the log events. LED activity, horn motion and the
+other physical observations still need the operator's confirmation.
+
+## Evidence checks
+
+| Command | Inputs and check | Exit codes |
+|---|---|---|
+| `python3 tools/evidence_index.py index.json` | UTF-8 `bench-evidence-index/1` JSON with a boolean `synthetic`, explicit statuses for U2–U6 and artifact entries whose paths are relative to the index directory. Checks the files, optional SHA-256 pins, minimum artifact kinds and counts, and the U2, U3, U4 and U6 analyzer results. | `0` valid real index with every unit recorded (which can include fail or conditional), `1` valid real index with units marked `not_run` or `incomplete`, `2` invalid or inconsistent input, `4` valid synthetic index. |
+| `python3 tools/evidence_index.py index.json --u5-meta meta.json` | Adds a U5 bundle reference check. The metadata schema and synthetic flag must match the U5 packet format and index respectively. Each round hash must identify exactly one eligible indexed U5 CSV, the rounds must identify distinct files, and `wiring_photo` must match an eligible indexed U5 photo path. | Uses the index exit codes. A reference mismatch returns `2`. |
+| `python3 tools/u5_crosscheck.py index.json meta.json` | Validates the index and matches the two U5 CSVs by the required round hashes in the metadata, then runs the U5 packet to check the recorded U5 outcome. The synthetic flags must agree when the packet is checked. | `0` real U5 pass agrees, `1` U5 `not_run` or `incomplete` (packet skipped), `2` invalid or disagreeing inputs, `3` real U5 fail agrees with packet fail or stop, `4` synthetic example. |
+
+See the [evidence index reference](EVIDENCE_INDEX.md) for artifact requirements
+and what still needs human review. Bundle inspection checks references.
+The U5 cross-check runs the calculator through the packet and compares the
+outcome. A file's presence or hash confirms availability or byte identity,
+respectively. The operator attests to what the file shows and where it came
+from.
+
+## Synthetic limits
+
+- Label sample inputs with `synthetic: true` in packet metadata and in
+  synthetic evidence indexes. Every artifact entry in a synthetic index
+  must also carry `synthetic: true`. Synthetic artifacts in a real index
+  cannot satisfy its evidence requirements for `pass`, `fail` or `conditional`.
+- Packet tools check for the literal `SYNTHETIC` in the first 1 KiB of the
+  saved U2/U3 capture, either U5 CSV or the U6 record, as applicable. The
+  evidence index checks each artifact the same way. A marker paired with a
+  real label is invalid. The marker and labels depend on honest reporting.
+- Exit `4` from a packet or evidence tool identifies a format example,
+  including when its underlying analyzer reports a pass. A physical bench
+  result requires observations from a real run. Invalid inputs can still
+  return `2`. The standalone log and record analyzers and raw `u5-calc` can
+  report ordinary results on samples. In raw `u5-calc` candidate mode, exit
+  `4` means a voltage stop.
