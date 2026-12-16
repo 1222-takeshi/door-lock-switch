@@ -25,7 +25,15 @@ EXPECTED_COMMANDS = {
     "tools/u6_packet.py",
     "tools/evidence_index.py",
     "tools/u5_crosscheck.py",
+    "tools/cad_manifest_check.py",
+    "tools/test_synthetic_bundle_e2e.py",
+    "tools/test_firmware_safety.py",
+    "tools/test_cad_manifest_check.py",
 }
+
+# Host tests that hosted CI does not run; the index must not claim otherwise.
+WORKFLOW = ROOT / ".github/workflows/checks.yml"
+HOST_ONLY = ("test_synthetic_bundle_e2e.py", "test_firmware_safety.py", "test_cad_manifest_check.py")
 
 
 class BenchToolsIndexTest(unittest.TestCase):
@@ -55,6 +63,19 @@ class BenchToolsIndexTest(unittest.TestCase):
             with self.subTest(link=link):
                 path = ROOT / link[1:] if link.startswith("/") else INDEX.parent / link
                 self.assertTrue(path.is_file(), f"docs/BENCH_TOOLS.md links to missing file: {link}")
+
+    def test_host_only_tests_are_not_in_hosted_ci(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        for name in HOST_ONLY:
+            with self.subTest(name=name):
+                self.assertNotIn(name, workflow)
+                self.assertIn(name, self.index)
+        self.assertIn("does not run them", self.index)
+
+    def test_workflow_stays_read_only(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read\n")
+        self.assertNotRegex(workflow, r"(?m)^\s*(secrets|id-token|contents: write)")
 
 
 if __name__ == "__main__":
