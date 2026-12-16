@@ -411,6 +411,12 @@ static bool checkBatteryResetGesture() {
         digitalWrite(PIN_STATUS_LED, HIGH); delay(60);
         digitalWrite(PIN_STATUS_LED, LOW);  delay(60);
       }
+      // 押しっぱなしのまま sleep すると ext1 で即起床し、リセットを繰り返す。
+      // 離すまで待つ（押しっぱなし故障でも電池を使い切らないよう上限あり）。
+      uint32_t releaseStart = millis();
+      while (digitalRead(PIN_LOCK_BUTTON) == HIGH && millis() - releaseStart < 10000) {
+        delay(20);
+      }
       return true;
     }
     delay(20);
