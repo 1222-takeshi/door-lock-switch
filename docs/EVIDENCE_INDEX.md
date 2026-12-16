@@ -69,6 +69,26 @@ are only checked where an analyzer reads the file:
 A `pass` here means "the minimum indexed files exist and agree with the
 analyzers", not "every Send back item was delivered".
 
+## Bundle consistency
+
+Run `python3 tools/evidence_index.py index.json --u5-meta meta.json` to inspect
+bundle consistency. The regular index checks run first, including file
+existence, any SHA-256 pins in the index, and the existing analyzers.
+
+For the packet reference check, use `u5-packet/1` metadata with a `synthetic`
+flag matching the index. Each of `initial_csv_sha256` and `verify_csv_sha256`
+must identify exactly one indexed U5 CSV by its actual contents, and the two
+must identify different files. These hashes are required for this check even
+if the index itself omits the CSV hashes. Set `wiring_photo` to the indexed U5
+photo path relative to the index directory. In a real index, only real-labelled
+files can match the packet references.
+
+The command writes its report to stdout and uses the index exit codes below.
+A reference mismatch returns 2. An agreeing synthetic bundle returns 4.
+Use the U5 cross-check below to compare the recorded U5 outcome with the
+calculator. The bundle check verifies references and leaves the files intact.
+Tests: `python3 tools/test_evidence_bundle.py`.
+
 ## U5 cross-check with the packet
 
 `python3 tools/u5_crosscheck.py index.json meta.json` runs this validator and
