@@ -92,6 +92,26 @@ class BenchUploadGuardTest(unittest.TestCase):
                     self.assertIn("nothing uploaded", out)
                     self.assertNotIn("dry run:", out)
 
+    def test_dry_run_monitor_prints_command_only(self):
+        rc, out, calls = self.bench("monitor", NO_PORT, dry="1")
+        self.assertEqual((rc, calls), (0, []), out)
+        self.assertEqual(out, f"dry run: {self.cli} monitor -p {NO_PORT} -c baudrate=115200\n")
+
+    def test_real_monitor_still_needs_existing_port_and_runs_cli(self):
+        for dry in (None, "0", "yes", "1 "):
+            with self.subTest(dry=dry):
+                self.log.unlink(missing_ok=True)
+                env = dict(self.env, **({} if dry is None else {"BENCH_DRY_RUN": dry}))
+                run = subprocess.run(["sh", str(BENCH), "monitor", NO_PORT], env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("port not found", run.stdout + run.stderr)
+                self.assertFalse(self.log.exists())
+        port = self.tmp / "ttyFAKE0"
+        port.write_bytes(b"")
+        run = subprocess.run(["sh", str(BENCH), "monitor", str(port)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 97)  # the stub CLI was really invoked and refused
+        self.assertEqual(self.log.read_text(), f"monitor -p {port} -c baudrate=115200\n")
+
     def test_real_mode_needs_existing_port_before_any_cli_call(self):
         for dry in (None, "", "0", "yes", "true", "1 "):
             for cmd, extra, _ in COMMANDS:

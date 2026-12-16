@@ -5,7 +5,7 @@
 # uploads without an explicit port and a typed confirmation.
 #
 # Environment: FQBN (default esp32:esp32:esp32), BENCH_DRY_RUN=1 (build, ask,
-# but print the upload command instead of running it).
+# but print the upload/monitor command instead of running it).
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,7 +43,8 @@ usage: tools/bench.sh <command> [args]
   u6 PORT             build and upload tools/light_servo_bench (AUTO-CYCLES the servo)
   help                this text
 
-Env: FQBN=<board> (default esp32:esp32:esp32), BENCH_DRY_RUN=1 (never upload).
+Env: FQBN=<board> (default esp32:esp32:esp32), BENCH_DRY_RUN=1 (never upload;
+monitor only prints its command).
 Uploads need the port named explicitly and the word UPLOAD typed in.
 USAGE
 }
@@ -319,6 +320,19 @@ cmd_u5_calc() {
     }' "$csv"
 }
 
+# monitor PORT: under BENCH_DRY_RUN=1 only print the command (the CLI is not
+# run and the port is not opened); the port argument is still required.
+cmd_monitor() {
+  need_port "${1:-}"
+  if [ "${BENCH_DRY_RUN:-}" = 1 ]; then
+    find_cli
+    printf 'dry run: %s monitor -p %s -c baudrate=115200\n' "${CLI:-arduino-cli}" "$1"
+    return 0
+  fi
+  need_cli
+  exec "$CLI" monitor -p "$1" -c baudrate=115200
+}
+
 cmd=${1:-help}
 [ $# -eq 0 ] || shift
 case $cmd in
@@ -329,7 +343,7 @@ case $cmd in
   flash-main) cmd_flash_main "$@";;
   u5) cmd_u5 "$@";;
   u5-calc) cmd_u5_calc "$@";;
-  monitor) need_port "${1:-}"; need_cli; exec "$CLI" monitor -p "$1" -c baudrate=115200;;
+  monitor) cmd_monitor "$@";;
   u6) cmd_u6 "$@";;
   help|-h|--help) usage;;
   *) usage >&2; die "unknown command: $cmd";;
