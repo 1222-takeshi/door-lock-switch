@@ -1,6 +1,13 @@
 # Stage A runner - design (Issue #170)
 
-**Design only. No such tool exists yet.** This page proposes
+**Mostly design. Only the runner core exists** (Issue #174): `tools/stage_a_run.py`
+refuses without a TTY, creates the new run directory, takes `run.lock`,
+appends and `fsync`s `journal.jsonl`, asks the four typed confirmations and
+validates a typed existing port, then always ends unfinished (exit `1`, or `2`
+for a refusal). It starts no child process: no preflight, build, upload,
+capture, analysis, observation, resume, `--restore-only` or `--dry-run`, and it
+does not yet journal the commit. Everything below beyond the core is still a
+proposal. This page proposes
 `tools/stage_a_run.py`, a script that walks the owner through
 [Stage A (U2)](BENCH_WIRING.md#a--connect-first-u2) by calling the tools that
 already exist. It adds no pass criterion, changes no firmware, workflow or

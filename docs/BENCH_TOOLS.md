@@ -14,7 +14,7 @@ and [staged wiring guide](BENCH_WIRING.md).
 | `python3 tools/stage_a_checklist.py` | Reuses preflight with the same overrides. Repeat `--confirm` for each of `photo`, `board`, `gpio35-gnd` and `no-servo` as confirmed. `--port NAME` records the operator's explicit port name as text. | `0` all confirmations supplied and no preflight findings, `1` findings or missing confirmations, `2` usage error or unsupported OS. |
 | `python3 tools/stage_b_checklist.py` | Each flag records a human confirmation. The flags are `--u2-pass`, `--production-restored`, `--power-off-rewiring`, `--resistors`, `--button`, `--servo-leads`, `--common-ground`, `--external-5v-off` and `--photo-review`. With no flags, it lists the pending items. | `0` all confirmations supplied, `2` pending confirmations or usage error. |
 
-A script-led Stage A runner built on these tools is proposed in the [Stage A runner design](STAGE_A_RUNNER.md); it is not implemented.
+A script-led Stage A runner built on these tools is proposed in the [Stage A runner design](STAGE_A_RUNNER.md). Only its core, `python3 tools/stage_a_run.py --run-dir NEW`, exists: it needs a terminal, creates the new run directory and journal, asks the four typed confirmations and a typed existing port, then stops as unfinished (exit `1`, or `2` for a refusal, `130` interrupted). It runs no checklist, build, upload or capture, so it cannot complete Stage A or establish any result.
 
 Both checklists print a resume note: confirmations apply to one run only. After any interruption (power loss, USB replug, port change, session restart) re-inspect the bench and pass every flag again; earlier runs' confirmations do not carry over. Valid recorded evidence (for example U2) remains evidence but must be rechecked, not discarded.
 
@@ -136,6 +136,7 @@ They open no serial port, flash nothing and touch no hardware. Hosted CI
 | `python3 tools/test_restore_log.py` | The restore log analyzer on made-up captures, including the stop cases and isolated-mode loading. | Tests tool behavior on made-up logs. It does not show that any board was restored. |
 | `python3 tools/test_cad_manifest_check.py` | The CAD manifest check on edited copies of its inputs. | Checks table consistency only, not part fit. |
 | `python3 tools/test_serial_capture.py` | `serial_capture.py` against a stub `arduino-cli` and a plain file as the port: arguments, timestamps, the time bound, no overwrite and no shell. | Opens no serial port; says nothing about a real board or monitor. |
+| `python3 tools/test_stage_a_run.py` | The unfinished runner core on a pseudo-terminal with a stub `arduino-cli` and a plain file or FIFO as the port: TTY refusal, new run directory, exclusive lock, journal `fsync`, typed confirmations, port refusals and interrupts. | Tests the core on made-up input. It starts no child, uploads nothing and says nothing about a board or port. |
 | `python3 tools/test_evidence_hash.py` | `evidence_hash.py` on made-up indexes: only missing hashes added, existing pins and all other fields unchanged, wrong or null pins and invalid indexes refused, no overwrite. | Tests tool behavior on made-up files. It does not show that any evidence is genuine. |
 
 CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware
