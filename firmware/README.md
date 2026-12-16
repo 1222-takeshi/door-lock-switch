@@ -57,7 +57,7 @@ ESP32 は deep sleep が常態で、次の4要因で起床し、処理後に再�
 
 ### 機構側の前提
 
-- サムターンの押し子には**一方向クラッチまたは退避機構**が必須。ファームウェアの退避動作（`retreatServo()`）は、クラッチによりサムターンが解錠方向へ駆動されないことを前提に、押し子を待機位置へ戻すだけのもの
+- サムターンの押し子には**一方向クラッチまたは退避機構**が必須。`runLockSequence()` 内の退避動作は、クラッチによりサムターンが解錠方向へ駆動されないことを前提に、押し子を待機位置へ戻すだけのもの
 - 回し切り検出マイクロスイッチは「施錠し切った位置」でのみ押される場所に取り付ける
 
 ## パラメータ調整手順
@@ -68,7 +68,27 @@ ESP32 は deep sleep が常態で、次の4要因で起床し、処理後に再�
 2. **電池電圧の換算**：テスターで電池電圧を測りながらシリアル出力の読み値と比べ、`DIVIDER_RATIO` と `ADC_CAL` を補正する（ESP32 の ADC は個体差が大きい）
 3. **消費電荷の仮値**：施錠1回の消費を実測（電流計を直列に、または電源の積算機能で）し、`MAH_PER_LOCK_CYCLE` 等に反映する
 4. **放電曲線テーブル**：初号機で「無負荷電圧のログ」と「実際に電池切れになるまでの日数・施錠回数」を取り、`CURVE_ALKALINE` / `CURVE_NIMH` と容量値を実態に寄せる
-5. **通知の有効化**：通知先（Webhook等）を決め、`WIFI_SSID` / `WIFI_PASSWORD` / `NOTIFY_URL` を設定し、`WIFI_NOTIFY_ENABLED` を true にして、notify スタブ内の送信処理を実装する。**受信系（操作コマンドの受け付け）は実装しないこと**
+5. **通知の有効化**：通知先（Webhook等）を決め、`WIFI_SSID` / `WIFI_PASSWORD` / `NOTIFY_URL` を設定し、`WIFI_NOTIFY_ENABLED` を true にすると、`notifyBatteryIfNeeded()` が電池低下時に HTTP POST で通知する。**受信系（操作コマンドの受け付け）は実装しないこと**
+
+## Static safety audit (#103)
+
+- WiFi is disabled by default. Only `notifyBatteryIfNeeded()` uses it. The
+  sketch logs the POST result code and accepts no commands or remote unlock
+  requests. The separate serial bench sketch drives only the light servo.
+- `runLockSequence()` skips drive on an open door or an already active lock
+  switch. Only an active-low switch reading confirms completion. The sweep
+  and final check share the same detection timeout.
+- After a full or interrupted sweep, the sketch commands retreat from the
+  last angle it sent. Both servo sequences detach and request rail power
+  off before sleep. The lock sequence does this before battery notification.
+- The timeout bounds detection for one attempt. The closed-door input
+  stays HIGH and `enterDeepSleep()` enables ANY_HIGH wake. A sustained
+  HIGH can wake the board again and retry if the switch still reads unlocked.
+
+Run `python3 tools/test_firmware_safety.py` with host `g++` to exercise the
+sketch with simulated inputs. These checks cannot verify switch placement,
+one-way travel or manual operation during power loss or a power stage fault.
+See the [mechanical assumptions and fault cases](../docs/THUMB_TURN_STUDY.md).
 
 ## Firmware build check
 

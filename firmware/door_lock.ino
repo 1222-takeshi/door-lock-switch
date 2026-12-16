@@ -11,7 +11,7 @@
  *    コマンド解析など）は一切持ちません。
  * 2. 手動操作が常に優先。サーボは動作時以外デタッチ＋電源遮断され、無通電時は
  *    サムターンがフリーになります（機構側に一方向クラッチ／退避機構が前提。
- *    retreatServo() はクラッチを前提に押し子を退避位置へ戻すだけで、
+ *    runLockSequence() 内の退避はクラッチを前提に押し子を退避位置へ戻すだけで、
  *    サムターンを解錠方向へ駆動する処理ではありません）。
  * 3. 故障・電池切れ・通信断でも締め出しにならない（無通電＝フリーに倒れる）。
  * 4. 施錠の回し切りはマイクロスイッチで検出します。
@@ -283,19 +283,21 @@ static bool runLockSequence() {
   float loadedVolts = -1.0f;
   uint32_t start = millis();
   bool reached = false;
+  int lastAngle = LOCK_SERVO_PARK_ANGLE;
   for (int angle = LOCK_SERVO_PARK_ANGLE; angle <= LOCK_SERVO_LOCK_ANGLE; angle++) {
+    if (millis() - start >= LOCK_TIMEOUT_MS) break;
+    if (isLocked()) { reached = true; break; }
     g_lockServo.write(angle);
+    lastAngle = angle;
     if (angle == (LOCK_SERVO_PARK_ANGLE + LOCK_SERVO_LOCK_ANGLE) / 2) {
       loadedVolts = readBatteryVolts();  // 動作中（負荷あり）の電圧
     }
-    if (isLocked()) { reached = true; break; }
-    if (millis() - start > LOCK_TIMEOUT_MS) break;
     delay(LOCK_SWEEP_STEP_MS);
   }
   // 角度を回し切ってもスイッチが入らない場合は、最終位置で少し待って再確認
-  if (!reached) {
+  if (!reached && lastAngle == LOCK_SERVO_LOCK_ANGLE) {
     uint32_t waitStart = millis();
-    while (millis() - waitStart < 500) {
+    while (millis() - waitStart < 500 && millis() - start < LOCK_TIMEOUT_MS) {
       if (isLocked()) { reached = true; break; }
       delay(20);
     }
@@ -313,7 +315,8 @@ static bool runLockSequence() {
 
   // 退避：クラッチ（一方向）機構を前提に、押し子を待機位置へ戻す。
   // サムターンはクラッチにより解錠方向へは駆動されない。解錠動作ではない。
-  for (int angle = LOCK_SERVO_LOCK_ANGLE; angle >= LOCK_SERVO_PARK_ANGLE; angle--) {
+  // 検出・タイムアウト後にさらに押し込まないよう、最後の指令角度から退避する。
+  for (int angle = lastAngle; angle >= LOCK_SERVO_PARK_ANGLE; angle--) {
     g_lockServo.write(angle);
     delay(LOCK_SWEEP_STEP_MS);
   }
