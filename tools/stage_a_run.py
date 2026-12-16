@@ -1,17 +1,16 @@
-"""Unfinished Stage A runner through s0 and s1 (docs/STAGE_A_RUNNER.md, Issue #176).
+"""Interactive Stage A runner (docs/STAGE_A_RUNNER.md, Issue #178).
 
   python3 tools/stage_a_run.py --run-dir NEW
 
-Requires a terminal, a new run directory, four typed confirmations and a typed existing port.
-Runs the read-only checklist, then bench.sh doctor and u1. The port is checked by name only.
-Each child command and result is journaled. Upload, capture and later stages are future work.
-
-Exit 1: unfinished or unconfirmed. Exit 2: refused or invalid.
-Exit 3: checklist findings, failed build check or lost port. Exit 130: interrupted.
+Runs the checklist, build checks, temporary and production uploads,
+bounded captures, analysis and operator observations in one terminal.
+Exit 0: complete (serial evidence only). Exit 1: unfinished or unknown upload.
+Exit 2: refused or invalid. Exit 3: stopped. Exit 130: interrupted.
 Tests: python3 tools/test_stage_a_run.py (synthetic, pseudo-terminal).
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -22,12 +21,17 @@ import subprocess
 import sys
 import time
 
+TOOLS = Path(__file__).resolve().parent
+BENCH = str(TOOLS / "bench.sh")
+U2_SECONDS, RESTORE_SECONDS, MAX_SECONDS = 180, 30, 600
+MAX_ATTEMPTS = 3
+SHUTDOWN = "switch off any servo power, unplug USB, disconnect external power and report."
 JOURNAL, LOCK = "journal.jsonl", "run.lock"
 
 
 def load_confirmations():
     """CONFIRMATIONS of stage_a_checklist.py, loaded by file path so the wording stays single-source."""
-    spec = importlib.util.spec_from_file_location("stage_a_checklist", Path(__file__).resolve().with_name("stage_a_checklist.py"))
+    spec = importlib.util.spec_from_file_location("stage_a_checklist", TOOLS / "stage_a_checklist.py")
     previous = sys.dont_write_bytecode
     try:
         sys.dont_write_bytecode = True
@@ -148,55 +152,194 @@ def stop_child(child, received):
         print(f"stage_a_run: child PID {child.pid} has not exited after SIGKILL", file=sys.stderr)
 
 
-def run_child(journal, step, argv, interruption):
-    interruption.check()
-    print(f"{step}: {shlex.join(argv)}", flush=True)
-    journal.append(step, "child_started", argv=argv)
-    interruption.check()
-    try:
-        child = subprocess.Popen(argv, start_new_session=True)
-    except OSError as error:
-        journal.append(step, "child_launch_failed", error=str(error))
-        print(f"stage_a_run: cannot start {argv[0]}: {error.strerror}", file=sys.stderr)
+class Halt(Exception):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+
+
+class Stages:
+    """One forward-only run. Only an incomplete analysis can lead to another capture."""
+
+    def __init__(self, journal, interruption, args):
+        self.journal = journal
+        self.interruption = interruption
+        self.args = args
+        self.restore_pending = False
+        self.unknown_upload = False
+        self.completed = []
+        self.captures = {}
+
+    def check_port(self, step):
+        self.interruption.check()
+        if not os.path.exists(self.port):
+            self.journal.append(step, "port_lost", port=self.port)
+            raise Halt(3, f"Port {self.port} disappeared.")
+
+    def done(self, step):
+        self.check_port(step)
+        # The only route to s5 completion is through a recorded s4 upload.
+        pending = self.restore_pending and step != "s5"
+        self.journal.append(step, "step_done", restore_pending=pending)
+        self.restore_pending = pending
+        self.completed.append(step)
+
+    def child(self, step, argv, *, capture=False):
+        self.check_port(step)
+        journal, interruption = self.journal, self.interruption
+        print(f"{step}: {shlex.join(argv)}", flush=True)
+        journal.append(step, "child_started", argv=argv)
         interruption.check()
-        return None
-    while interruption.signum is None and child.poll() is None:
-        time.sleep(0.05)
-    if interruption.signum is not None:
-        stop_child(child, interruption.signum)
-    journal.append(step, "child_done", returncode=child.returncode)
-    interruption.check()
-    return child.returncode
+        try:
+            # Inherit the terminal directly. The runner stays in the foreground to
+            # receive Ctrl-C and can signal the entire isolated child group.
+            child = subprocess.Popen(argv, start_new_session=True)
+        except OSError as error:
+            journal.append(step, "child_launch_failed", error=str(error))
+            interruption.check()
+            raise Halt(2, f"Cannot start {argv[0]}: {error.strerror}") from error
+        while interruption.signum is None and child.poll() is None:
+            time.sleep(0.05)
+        if interruption.signum is not None:
+            # Let serial_capture flush buffered lines in finally. Default TERM bypasses it.
+            stop_child(child, signal.SIGINT if capture else interruption.signum)
+        journal.append(step, "child_done", returncode=child.returncode)
+        interruption.check()
+        if signal_group(child.pid, 0):
+            stop_child(child, signal.SIGTERM)
+            raise Halt(3, "Child left processes running. Check the port before reuse.")
+        return child.returncode
+
+    def upload(self, step, command, build):
+        self.check_port(step)
+        argv = [BENCH, command, self.port]
+        fqbn = os.environ.get("FQBN") or "esp32:esp32:esp32"
+        print(f"{build} (FQBN={fqbn})\n{shlex.join(argv)}")
+        typed = self.interruption.ask(f"{step}: Retype the full port name to proceed: ")
+        self.check_port(step)
+        if typed != self.port:
+            self.journal.append(step, "port_refused", reason="port mismatch")
+            raise Halt(2, "Port does not match the original name.")
+
+        self.journal.append(step, "upload_started", argv=argv, fqbn=fqbn, restore_pending=True)
+        self.restore_pending = True
+        self.unknown_upload = True
+        status = self.child(step, argv)
+        self.journal.append(step, "upload_done", returncode=status, restore_pending=True,
+                            outcome="unknown" if status else "completed")
+        if status:
+            raise Halt(1, "Upload outcome unknown.")
+        self.unknown_upload = False
+        self.done(step)
+
+    def observe(self, step, path):
+        questions = [("heat_or_smell", "Any heat or smell"), ("buzzing", "Any buzzing"),
+                     ("motion", "Anything moving"), ("led", "Did the LED blink 1-3 times")]
+        for item, question in questions:
+            answer = self.interruption.ask(f"{question}? (yes/no): ")
+            self.journal.append(step, "observation", path=path, item=item, answer=answer)
+            if item != "led" and answer == "yes":
+                raise Halt(3, question + "? yes")
+            self.check_port(step)
+            if answer not in ("yes", "no"):
+                raise Halt(1, "Observation requires yes or no.")
+        if step == "s3":
+            answer = self.interruption.ask("Measured timer interval (Enter if not timed): ")
+            self.journal.append(step, "observation", path=path, item="interval", answer=answer)
+            self.check_port(step)
+            if answer is None:
+                raise Halt(1, "Observation interrupted by end of input.")
+
+    def hash_capture(self, path):
+        if not os.path.isfile(path) or os.path.islink(path):
+            return None
+        sha = hashlib.sha256()
+        with open(path, "rb") as data:
+            for chunk in iter(lambda: data.read(65536), b""):
+                sha.update(chunk)
+        self.captures[path] = sha.hexdigest()
+        return self.captures[path]
+
+    def capture_once(self, step, path, attempt, seconds):
+        self.check_port(step)
+        if os.path.lexists(path):
+            raise Halt(3, f"Capture path already exists: {path}")
+        if step == "s3":
+            print("If needed, press EN/reset once after capture starts.")
+        argv = [sys.executable, str(TOOLS / "serial_capture.py"), "--port", self.port,
+                "--out", path, "--seconds", str(seconds)]
+        self.journal.append(step, "capture_started", path=path, attempt=attempt, seconds=seconds,
+                            restore_pending=self.restore_pending)
+        try:
+            status = self.child(step, argv, capture=True)
+        except KeyboardInterrupt:
+            self.journal.append(step, "capture_interrupted", path=path, sha256=self.hash_capture(path))
+            raise
+        digest = self.hash_capture(path) if status in (0, 1) else None
+        self.journal.append(step, "capture_done", path=path, returncode=status, sha256=digest)
+        if digest is None or not os.path.getsize(path):
+            raise Halt(3, "Capture failed or produced no output.")
+
+    def capture(self, step, name, seconds, analyzer):
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            path = str(Path(self.args.run_dir).absolute() / f"{name}-capture-{attempt:02}.txt")
+            self.capture_once(step, path, attempt, seconds)
+            # Early EOF can still leave a complete sequence or evidence of a STOP.
+            result = self.child(step, [sys.executable, "-B", *analyzer, path])
+            self.journal.append(step, "analysis_done", path=path, returncode=result)
+            if result == 2:
+                raise Halt(2, "Analyzer usage or input error.")
+            if result not in (0, 1):
+                raise Halt(3, "Analyzer stopped.")
+            if result == 1 and attempt == MAX_ATTEMPTS:
+                raise Halt(3, "Three incomplete captures.")
+            self.check_port(step)
+            self.observe(step, path)
+            if result == 0:
+                self.done(step)
+                return path
+            retry = self.interruption.ask(f"Retry {name} capture? (yes/no): ")
+            self.journal.append(step, "retry", path=path, answer=retry)
+            self.check_port(step)
+            if retry != "yes":
+                raise Halt(1, "Incomplete analysis.")
+
+    def execute(self, confirmations, port):
+        self.port = port
+        checklist = [sys.executable, str(TOOLS / "stage_a_checklist.py")]
+        for name in confirmations:
+            checklist.extend(["--confirm", name])
+        status = self.child("s0", checklist + ["--port", port])
+        if status:
+            raise Halt(2 if status == 2 else 3, "Checklist did not complete successfully.")
+        self.done("s0")
+        for command in ("doctor", "u1"):
+            if self.child("s1", [BENCH, command]):
+                raise Halt(3, f"Failed {command} check.")
+        self.done("s1")
+        self.upload("s2", "u2", "Temporary 60 s build")
+        u2 = self.capture("s3", "u2", self.args.u2_seconds, [str(TOOLS / "bench_log.py"), "u2"])
+        self.upload("s4", "flash-main", "Tracked production build (6 h timer)")
+        restore = self.capture("s5", "restore", self.args.restore_seconds, [str(TOOLS / "restore_log.py")])
+        print("Serial evidence only. Prepare metadata separately and wait for review before Stage B.")
+        print(shlex.join(["python3", "tools/u2_packet.py", "meta.json", u2, restore]))
+
+    def summary(self):
+        if self.restore_pending:
+            print("BOARD MAY STILL CARRY THE 60 s BUILD")
+        if self.completed:
+            print("Steps done:", ", ".join(self.completed))
+        for path, digest in self.captures.items():
+            print(f"{digest}  {path}")
 
 
-def run_checks(journal, confirmations, port, interruption):
-    tools = Path(__file__).resolve().parent
-    checklist = [sys.executable, str(tools / "stage_a_checklist.py")]
-    for name in confirmations:
-        checklist.extend(["--confirm", name])
-    checklist.extend(["--port", port])
-    bench = str(tools / "bench.sh")
-    for step, commands in (("s0", [checklist]), ("s1", [[bench, "doctor"], [bench, "u1"]])):
-        for argv in commands:
-            status = run_child(journal, step, argv, interruption)
-            if status is None or (step == "s0" and status == 2):
-                return 2
-            if status != 0:
-                return 3
-            if not os.path.exists(port):
-                journal.append(step, "port_lost", port=port)
-                print(f"Port {port} disappeared.")
-                return 3
-        journal.append(step, "step_done")
-    return 1
-
-
-def run(run_dir, confirmations, interruption):
-    journal = Journal(run_dir)
+def run(args, confirmations, interruption):
+    journal = Journal(args.run_dir)
+    stages = Stages(journal, interruption, args)
     try:
         journal.append("core", "run_start")
         interruption.check()
-        print("Stage A runner: this version ends after the checklist and build checks.\n")
+        print("Stage A includes real uploads. Close other serial monitors before starting.\n")
         for name, text in confirmations.items():
             print(f"{name}: {text}")
             answer = interruption.ask(f"Type '{name}' to confirm (anything else leaves it unconfirmed): ")
@@ -218,28 +361,44 @@ def run(run_dir, confirmations, interruption):
             return 2
         journal.append("core", "port_accepted", port=port)
         print(f"\nPort {port} exists (not opened, not verified as a board).")
-        status = run_checks(journal, confirmations, port, interruption)
+        try:
+            stages.execute(confirmations, port)
+            status, outcome = 0, "complete"
+        except Halt as error:
+            status = error.status
+            outcome = {1: "unfinished", 2: "refused", 3: "stopped"}[status]
+            if status == 1 and stages.unknown_upload:
+                outcome = "unknown_upload"
+            print(f"{outcome.upper().replace('_', ' ')}: {error}")
+            if status == 3 or stages.unknown_upload:
+                print(SHUTDOWN)
         interruption.check()
-        journal.append("core", "run_end", outcome={1: "unfinished", 2: "refused", 3: "stopped"}[status])
-        if status == 1:
-            print("UNFINISHED: s0 and s1 complete. Nothing was uploaded or captured.")
-        elif status == 2:
-            print("REFUSED: checklist usage error or command could not start.")
-        else:
-            print("STOPPED: switch off any servo power, unplug USB, disconnect external power and report.")
+        journal.append("core", "run_end", outcome=outcome, restore_pending=stages.restore_pending)
         return status
     except KeyboardInterrupt:
-        journal.append("core", "interrupted")
-        print("\nInterrupted. Nothing was uploaded or captured.")
+        journal.append("core", "interrupted", restore_pending=stages.restore_pending)
+        print("\nInterrupted.")
+        if stages.unknown_upload:
+            print("Upload outcome unknown.", SHUTDOWN)
         return 130
+    except OSError as error:
+        print(f"STOPPED: {error}", SHUTDOWN, file=sys.stderr)
+        return 3
     finally:
+        stages.summary()
         journal.close()
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Unfinished Stage A runner through the checklist and build checks.")
+    ap = argparse.ArgumentParser(description="Interactive Stage A runner with real uploads.")
     ap.add_argument("--run-dir", required=True, help="NEW directory for this run; an existing one is refused")
+    ap.add_argument("--u2-seconds", type=int, default=U2_SECONDS, help=f"U2 capture length (1-{U2_SECONDS})")
+    ap.add_argument("--restore-seconds", type=int, default=RESTORE_SECONDS,
+                    help=f"restore capture length (1-{RESTORE_SECONDS})")
     args = ap.parse_args(argv)
+    if not (1 <= args.u2_seconds <= min(U2_SECONDS, MAX_SECONDS)
+            and 1 <= args.restore_seconds <= min(RESTORE_SECONDS, MAX_SECONDS)):
+        ap.error("capture durations must be positive and cannot exceed their defaults")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("stage_a_run: stdin and stdout must be a terminal; nothing was created or run.", file=sys.stderr)
         return 2
@@ -265,7 +424,7 @@ def main(argv=None):
             print(f"stage_a_run: cannot take {LOCK} in {args.run_dir}: {e.strerror}", file=sys.stderr)
             return 2
         try:
-            return run(args.run_dir, confirmations, interruption)
+            return run(args, confirmations, interruption)
         finally:
             os.unlink(os.path.join(args.run_dir, LOCK))
     finally:
