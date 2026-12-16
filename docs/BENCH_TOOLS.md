@@ -48,6 +48,7 @@ the upload command. Follow the quickstart for when to use each sketch.
 | Unit and command | Saved inputs and report | Exit codes |
 |---|---|---|
 | U2 and U3 · `python3 tools/bench_log.py u2 capture.txt` (or `u3`) | One UTF-8 serial capture per run. Use `-` or omit the file for stdin. See the [serial log notes](BENCH_QUICKSTART.md#analyze-a-saved-u2-or-u3-serial-log) for capture boundaries and timestamps. | `0` complete serial sequence, `1` incomplete, `2` invalid arguments or unreadable log, `3` serial STOP. |
+| Restore · `python3 tools/restore_log.py restore.txt` | One UTF-8 serial capture taken after `tools/bench.sh flash-main`, a file or `-` (or no file) for stdin. Applies the `bench_log.py` boot, sleep and reset rules, and expects at most one planned power-on banner, then `[boot]`, then `[sleep]` and nothing else. See the [restore log notes](BENCH_QUICKSTART.md#analyze-a-saved-restore-log). | `0` boot then sleep, `1` incomplete, `2` invalid arguments or unreadable log, `3` STOP. |
 | U2 · `python3 tools/u2_packet.py meta.json capture.txt` | UTF-8 metadata JSON and saved U2 capture. Prints the references and the U2 log analysis. | `0` complete serial sequence, `1` incomplete, `2` invalid input, `3` serial STOP, `4` synthetic example. |
 | U3 · `python3 tools/u3_packet.py meta.json capture.txt` | UTF-8 metadata JSON and saved U3 capture. Prints the references, reported observations and U3 log analysis. | `0` complete serial sequence, `1` incomplete, `2` invalid input, `3` serial STOP, `4` synthetic example. |
 | U4 · `python3 tools/u4_current.py record.json` | UTF-8 JSON file or `-` for stdin. Analyzes steady current using the [U4 record format](BENCH_QUICKSTART.md#analyze-a-saved-u4-record), which covers configurations `a`, `b` and `c` (or `"c": "not built"`), five readings per measured configuration, and optional timer and usage data. | `0` pass, `1` conditional, `2` missing or invalid input, `3` fail. |
@@ -76,7 +77,8 @@ strings.
   or its reference belongs in the record JSON.
 
 Packet references and U4's `timer.flash_main_restored` confirmation are
-operator-supplied. Review the referenced photos, videos and restore logs
+operator-supplied. `restore_log.py` is the only tool that reads a restore log,
+and no packet or index runs it. Review the referenced photos, videos and restore logs
 separately. A complete U2 or U3 serial sequence establishes the order of the
 log events. LED activity, horn motion and the
 other physical observations still need the operator's confirmation.
@@ -127,6 +129,7 @@ They open no serial port, flash nothing and touch no hardware. Hosted CI
 |---|---|---|
 | `python3 tools/test_synthetic_bundle_e2e.py` | A generated synthetic U2–U6 bundle through every packet tool and the evidence index. Checks that it ends as a synthetic example (exit `4`), that relabelling it real is refused, and that a real artifact in a synthetic index is refused. | Tests tool behavior on made-up files. It does not show that any physical run passed. |
 | `python3 tools/test_firmware_safety.py` | Compiles the production sketch with `g++` against simulated inputs in `firmware/tests/test_safety.cpp`. See the [firmware notes](../firmware/README.md). | Does not check switch placement, one-way travel, manual operation during power loss or a power stage fault. |
+| `python3 tools/test_restore_log.py` | The restore log analyzer on made-up captures, including the stop cases and isolated-mode loading. | Tests tool behavior on made-up logs. It does not show that any board was restored. |
 | `python3 tools/test_cad_manifest_check.py` | The CAD manifest check on edited copies of its inputs. | Checks table consistency only, not part fit. |
 
 CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware

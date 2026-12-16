@@ -100,6 +100,24 @@ above.
 Send back: the monitor text from reset to the second `[timer]` line, the
 measured interval, a photo of the board and its wiring, the board marking.
 
+### Analyze a saved restore log
+
+After `tools/bench.sh flash-main PORT`, save the monitor text through `[sleep]`
+and run `python3 tools/restore_log.py restore.txt` (`-` for stdin). It uses the
+boot, sleep and reset rules above and expects at most one planned power-on
+banner, then `[boot]`, then `[sleep]`, and nothing else.
+
+- `0` means that sequence is present.
+- `1` means `[boot]` or `[sleep]` is missing or out of order.
+- `2` means invalid arguments or a log read error.
+- `3` (`STOP`) flags a second `[boot]`, a ROM reset other than the one planned
+  power-on, brownout, an unexpected `[lock]` line, a deep-sleep wake banner, or a
+  `[timer]` line, which suggests the 60 s build is still loaded.
+
+The 60 s build prints the same boot and sleep lines, so exit `0` cannot show
+which build is running. Confirm that `flash-main` was run and finished. The
+tool does not feed the Stage B flag, a packet or the evidence index.
+
 ## U3 - wiring, wake, light servo (about 30 min)
 
 Needs: the production firmware, the servo with the plain horn only (no arm,
