@@ -144,7 +144,9 @@ The initial U3 boot/sleep is optional if the capture starts at the first tap.
 Unknown or malformed lines are counted and skipped. Supported host prefixes
 are `[YYYY-MM-DD HH:MM:SS]` (Arduino CLI `monitor --timestamp`) and
 `HH:MM:SS` with optional fractional seconds and `->`. Timer-to-timer intervals
-are descriptive and require comparable, nondecreasing timestamps. Verify LED
+are descriptive and require comparable, nondecreasing timestamps; an
+interval from a timestamp without a fractional part is marked as having about
+1 s resolution. Verify LED
 activity, servo motion, and physical stop signs separately by observation.
 
 ## U4 - deep-sleep current (about 30-45 min)

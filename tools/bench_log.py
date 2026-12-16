@@ -33,7 +33,7 @@ def analyze(unit, lines):
             try:
                 # Pad fractions for Python versions that require six digits.
                 instant = datetime.fromisoformat(f"{day or '0001-01-01'} {clock}.{fraction or '':0<6}")
-                stamp = bool(day), instant
+                stamp = bool(day), instant, bool(fraction)
             except ValueError:
                 pass  # Keep the serial message if its host timestamp is invalid.
         if not message or message == "[notify] 通知は未設定のためスキップ（スタブ）":
@@ -79,6 +79,8 @@ def analyze(unit, lines):
                 elapsed = "unavailable (need comparable, nondecreasing host timestamps)"
                 if start and stamp and start[0] == stamp[0] and start[1] <= stamp[1]:
                     elapsed = f"{(stamp[1] - start[1]).total_seconds():.3f} s"
+                    if not (start[2] and stamp[2]):
+                        elapsed += " (whole-second host timestamp; resolution about 1 s)"
                 print(f"Timer interval (lines {previous_line}–{number}, host) {elapsed}")
             previous_timer = number, stamp
 

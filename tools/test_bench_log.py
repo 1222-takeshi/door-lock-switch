@@ -25,7 +25,7 @@ class BenchLogTest(unittest.TestCase):
     def test_synthetic_captures(self):
         cases = (
             ("U2 complete", "u2", U2, 0, "100.250 s"),
-            ("U2 dated timestamps", "u2", DATED_U2, 0, "60.000 s"),
+            ("U2 dated timestamps", "u2", DATED_U2, 0, "60.000 s (whole-second host timestamp; resolution about 1 s)"),
             ("U2 missing timestamp", "u2", [*U2[:7], TIMER, SKIP, SLEEP], 0, "unavailable"),
             ("U2 backward timestamp", "u2", [*U2[:7], "11:59:00 " + TIMER, SKIP, SLEEP], 0, "unavailable"),
             ("U2 invalid timestamp", "u2", [*U2[:7], "12:00:99 " + TIMER, SKIP, SLEEP], 0, "unavailable"),
