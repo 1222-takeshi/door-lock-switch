@@ -148,16 +148,26 @@ claims in `README.md`, `docs/BENCH_WIRING.md`, `docs/BENCH_QUICKSTART.md` and th
 
 Exit codes: 0 consistent, 1 mismatch (`file:line` printed), 2 setup error.
 
-## Module layout / host tests (battery estimation)
+## Host test coverage
 
-The battery state-of-charge estimation logic has been extracted from
-`door_lock.ino` into a pure C++ header so it can be tested on a host machine:
+[`battery_estimator.h`](battery_estimator.h) contains the standalone C++11
+logic. The `assert` cases in [`tests/test_battery.cpp`](tests/test_battery.cpp)
+cover the following behavior.
 
-| File | Role |
+| Pure logic | Host cases |
 |---|---|
-| `battery_estimator.h` | Header-only library (namespace `battery`, C++11, no Arduino dependencies). Discharge-curve tables for AA alkaline x4 and AA NiMH x5, linear interpolation, consumption (coulomb-count) estimate, hybrid estimate (takes the smaller of voltage-based and count-based, with an under-load voltage-collapse check), and 3-level classification (`Level::Ok / Low / Replace`). Profiles are provided by `battery::alkalineAaX4Profile()` and `battery::nimhAaX5Profile()`. |
-| `door_lock.ino` | Arduino glue only: ADC measurement (`readBatteryVolts`), the `g_consumedMah` accumulator persisted across deep sleep, profile selection via `BATTERY_TYPE`, and passing values into `battery::estimatePercent()` / `battery::levelFromPercent()`. Pin assignments, sequences, and externally visible behavior are unchanged. |
-| `tests/test_battery.cpp` | Host-side tests (plain `assert`, no framework). Covers curve endpoints and interior points, interpolation midpoints, monotonic decrease over the full voltage sweep, consumption-based decrease and clamping, hybrid min-selection, the under-load collapse rule, and the 3-level threshold boundaries. |
+| `alkalineAaX4Profile`, `nimhAaX5Profile`, `percentFromCellVolts`, `percentFromPackVolts` | `testAlkalineEndpoints`, `testAlkalineInterpolation`, `testNimhCurve` and `testMonotonicDecreasing` cover curve points, interpolation, clamping and monotonicity. `testAdjacentBoundaries` checks both sides of each curve point. `testPackVolts` checks both cell counts through pack conversion. `testNonfiniteInputs` covers invalid voltage readings. |
+| `percentFromConsumedMah` | `testConsumedMah` checks both capacities, depletion, clamping and invalid capacities. `testAdjacentBoundaries` checks negative consumption and values around capacity. `testNonfiniteInputs` covers invalid consumption and capacity. |
+| `estimatePercent` | `testHybridTakesSmaller` checks both limiting estimates and a tie with the load check skipped. `testLoadCollapse` and `testAdjacentBoundaries` check the skip sentinel and collapse boundary. `testHybridWithActiveLoad` checks a caller-supplied threshold and both limiting estimates under healthy load. `testNonfiniteInputs` covers invalid estimator inputs, including a nonfinite threshold with the load check active and skipped. |
+| `levelFromPercent` | `testLevels` and `testAdjacentLevelBoundaries` check all three levels with default and custom thresholds, including values at and immediately around each cutoff. `testNonfiniteInputs` checks invalid percentages and thresholds. |
+
+The host suite covers the profile factories and classifier directly. The
+sketch-local profile selection (`activeProfile`, `cellCount`), threshold
+forwarding (`batteryLevel`) and display labels (`batteryLevelName`) have no
+direct host cases. ADC sampling and scaling, RTC state and event accounting,
+wake dispatch and reset, servo sequencing and angle arithmetic, sensor/LED
+I/O, and WiFi notification run through the Arduino sketch. Use the ESP32
+build check and the hardware checklist below for the sketch.
 
 Run the host tests:
 
@@ -167,12 +177,10 @@ g++ -std=c++11 -Wall -Wextra -I . tests/test_battery.cpp -o /tmp/test_battery
 /tmp/test_battery   # prints "test_battery: all tests passed"
 ```
 
-The host tests exercise `battery_estimator.h`. Use the checklist below to
-verify `door_lock.ino` on real hardware. Calibration
-values (curve tables, capacity, per-event mAh costs, thresholds) are still
-provisional and must be fitted to measurements; the curve/capacity values now
-live in `battery_estimator.h`, while per-event costs and thresholds remain in
-the parameter block at the top of `door_lock.ino`.
+Calibration values (curve tables, capacity, per-event mAh costs, thresholds)
+are provisional and must be fitted to measurements. Curves and capacities live
+in `battery_estimator.h`. Per-event costs and thresholds are in the parameter
+block at the top of `door_lock.ino`.
 
 ## 実機で最初に確認すべきこと
 
