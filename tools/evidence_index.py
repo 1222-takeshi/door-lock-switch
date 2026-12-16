@@ -25,6 +25,11 @@ ANALYZERS = {("U2", "log"): ("bench_log.py", ["u2"], {0: "pass", 1: "incomplete"
              ("U3", "log"): ("bench_log.py", ["u3"], {0: "pass", 1: "incomplete", 3: "fail"}),
              ("U4", "record"): ("u4_current.py", [], {0: "pass", 1: "conditional", 2: "incomplete", 3: "fail"}),
              ("U6", "record"): ("u6_record.py", [], {0: "pass", 2: "incomplete", 3: "fail"})}
+# Extension audit for photo/video only: a name that is plainly the other media
+# type is a labelling mix-up. Unlisted extensions are accepted; media format and content are not decoded or checked.
+PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp"}
+OTHER_EXT = {"photo": VIDEO_EXT, "video": PHOTO_EXT}
 HERE = Path(__file__).resolve().parent
 
 
@@ -74,6 +79,8 @@ def check_artifact(unit, art, base, index_synthetic, seen, errors):
     if rel is None:
         errors.append(f"{where}: path must be relative and stay under the index directory")
         return None, None
+    if rel.suffix.lower() in OTHER_EXT.get(art["kind"], ()):
+        errors.append(f"{where}: kind {art['kind']} but the file extension {rel.suffix} is the other media type")
     path = (base / rel).resolve()
     if base not in path.parents:
         errors.append(f"{where}: path escapes the index directory")

@@ -46,6 +46,15 @@ invalid. `kind` is `log`, `record`, `csv`, `photo` or `video`.
   artifact never counts toward `fail`, `conditional` or `pass`. A file whose
   first KiB contains `SYNTHETIC` (as `tools/samples/` do) cannot be labelled real.
 
+## Photo/video labelling
+
+Only the file extension is audited: a `photo` named like a video (`.mp4`,
+`.mov`, `.webm`, ...) or a `video` named like a photo (`.jpg`, `.png`,
+`.heic`, ...) is invalid, because the kind counts toward `pass` and a
+mislabelled file would otherwise satisfy it. Other or missing extensions are
+accepted. The media format and content are not decoded or checked: its real format, resolution, length or
+subject are not checked, and a renamed file passes.
+
 ## Timestamps and order
 
 An artifact may carry an optional `recorded_at`: ISO 8601 with a UTC offset or

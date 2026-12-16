@@ -173,6 +173,16 @@ class EvidenceIndexTest(unittest.TestCase):
         index = self.mutate(lambda u: u["U2"].update(status="incomplete"))
         self.check(index, 2, "claims incomplete but analyzer reads log as pass")
 
+    def test_photo_video_extension_mixup(self):
+        # Demonstrated ambiguity: kind alone counted toward pass whatever the file was named.
+        index = self.mutate(lambda u: u["U3"]["artifacts"][1].update(path="u3.mp4"))
+        self.check(index, 2, "kind photo but the file extension .mp4")
+        index = self.mutate(lambda u: u["U3"]["artifacts"][2].update(path="u3.JPG"))
+        self.check(index, 2, "kind video but the file extension .JPG")
+        # Unlisted extensions are accepted; content is never inspected.
+        index = self.mutate(lambda u: u["U2"]["artifacts"][1].update(path="u2.dat"))
+        self.check(index, 0, extra={"u2.dat": "x"})
+
 
 if __name__ == "__main__":
     unittest.main()
