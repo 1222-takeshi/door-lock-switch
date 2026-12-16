@@ -26,6 +26,8 @@ expect 1 "off-nominal point rejected" "$b" u5-calc "$tmp/offpoint.csv" --verify
 expect 1 "short row rejected" "$b" u5-calc "$tmp/short.csv" --verify
 expect 3 "pin above 3.3 V fails verify" "$b" u5-calc "$tmp/pinhigh.csv" --verify
 expect 4 "pin above 3.3 V stops candidate" "$b" u5-calc "$tmp/pinhigh.csv"
+"$b" u5-calc "$s/u5_verify_fail.csv" --verify --cal 1.0638 2>&1 | grep -q '6.600 V: residual -0.130 V (outside)' && echo "ok   verify residual lines" || { echo "FAIL verify residual lines"; fails=$((fails+1)); }
+"$b" u5-calc "$s/u5_verify_pass.csv" --verify --cal 1.0638 2>&1 | grep -q 'no meter uncertainty added' && echo "ok   verify assumptions" || { echo "FAIL verify assumptions"; fails=$((fails+1)); }
 # the candidate must come out near 1.0638 for the synthetic data
 "$b" u5-calc "$s/u5_initial.csv" | grep -q 'candidate = .* = 1\.063[78]' && echo "ok   candidate value" || { echo "FAIL candidate value"; fails=$((fails+1)); }
 [ "$fails" -eq 0 ] && echo "all u5-calc checks passed" || { echo "$fails check(s) failed"; exit 1; }
