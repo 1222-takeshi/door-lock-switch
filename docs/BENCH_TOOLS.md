@@ -30,6 +30,7 @@ keep servo power off and wait for explicit instructions before U3.
 | `tools/bench.sh monitor PORT` | Opens the named serial port at 115200 baud. With `BENCH_DRY_RUN=1`, prints the command and leaves the port closed. | Returns the monitor CLI status, `0` for a successful dry run, `1` if a required port or CLI is missing. |
 | `tools/bench.sh u2 PORT`, `tools/bench.sh flash-main PORT`, `tools/bench.sh u5 PORT [--cal C] [--ratio R]` or `tools/bench.sh u6 PORT` | Builds and uploads the temporary 60 s timer firmware, production firmware, temporary battery-voltage firmware or auto-cycling light-servo bench sketch, respectively. | `0` upload or dry run completed, `1` for a rejected input, cancelled confirmation, or build or upload failure. |
 | `python3 tools/servo_dims.py --length MM --width MM --thickness MM --shaft-offset MM` | Compares caliper measurements with the A1 CAD dimensions and prints a proposed parameter diff. See the [A1 printing guide](../cad/light_switch/PRINTING.md). | `0` all differences within 1 mm, `2` missing or invalid input, `3` dimension warning. Physical fit still needs a bench check. |
+| `python3 tools/cad_manifest_check.py [--root DIR]` | Read-only. Compares the print set A table in the [A1 printing guide](../cad/light_switch/PRINTING.md) with `tools/cad_expected.json`, `tools/check_cad.sh`, the SCAD sources and the CAD README layer height. Edits nothing and renders nothing. It is a consistency check, not a print approval. | `0` consistent, `1` mismatch, `2` setup error. |
 
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
@@ -109,3 +110,20 @@ from.
   return `2`. The standalone log and record analyzers and raw `u5-calc` can
   report ordinary results on samples. In raw `u5-calc` candidate mode, exit
   `4` means a voltage stop.
+
+## Host-only synthetic tests
+
+These tests run on the host with Python 3 (the firmware test also needs `g++`).
+They open no serial port, flash nothing and touch no hardware. Hosted CI
+(`.github/workflows/checks.yml`, read-only token) does not run them.
+
+| Command | What it exercises | Limits |
+|---|---|---|
+| `python3 tools/test_synthetic_bundle_e2e.py` | A generated synthetic U2–U6 bundle through every packet tool and the evidence index. Checks that it ends as a synthetic example (exit `4`), that relabelling it real is refused, and that a real artifact in a synthetic index is refused. | Tests tool behavior on made-up files. It does not show that any physical run passed. |
+| `python3 tools/test_firmware_safety.py` | Compiles the production sketch with `g++` against simulated inputs in `firmware/tests/test_safety.cpp`. See the [firmware notes](../firmware/README.md). | Does not check switch placement, one-way travel, manual operation during power loss or a power stage fault. |
+| `python3 tools/test_cad_manifest_check.py` | The CAD manifest check on edited copies of its inputs. | Checks table consistency only, not part fit. |
+
+CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware
+compile and battery tests. The test files above, the packet, checklist and
+evidence-bundle tests and the index test are run locally; the firmware README
+lists the full command. Passing them changes no pass or stop criteria.
