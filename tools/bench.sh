@@ -15,6 +15,7 @@ VERIFIED_SERVO=3.2.1
 TMP=
 
 die() { printf 'bench: error: %s\n' "$*" >&2; exit 1; }
+need_source() { [ -f "$1" ] || die "expected a regular file: $1"; }
 cleanup() { [ -z "$TMP" ] || rm -rf "$TMP"; }
 mk_tmp() {
   [ -n "$TMP" ] && return 0
@@ -38,6 +39,7 @@ usage: tools/bench.sh <command> [args]
                       for the remeasurement (default: the tracked values)
   u5-calc CSV [--verify] [--cal C] [--ratio R] [--rtop OHM --rbot OHM]
                       U5 maths on a CSV (columns: see docs/BENCH_QUICKSTART.md);
+                      use - for piped CSV data
                       default = candidate ADC_CAL, --verify = pass/fail (no hardware)
   monitor PORT        open the serial monitor at 115200 baud
   u6 PORT             build and upload tools/light_servo_bench (AUTO-CYCLES the servo)
@@ -100,6 +102,8 @@ cmd_doctor() {
 # expression, EXPECT must appear in the result, else the source changed and
 # the variant is refused.
 stage_main() {
+  need_source "$repo/firmware/door_lock.ino"
+  need_source "$repo/firmware/battery_estimator.h"
   mk_tmp
   d="$TMP/$1/door_lock"; mkdir -p "$d"
   cp "$repo/firmware/battery_estimator.h" "$d/"
@@ -135,7 +139,7 @@ need_port() {
 upload() {
   printf '\nAbout to overwrite the firmware on the board at %s\n  what : %s\n  board: %s\n' "$2" "$3" "$FQBN"
   printf 'Type UPLOAD to continue (anything else cancels): '
-  read -r ans || die "no confirmation (stdin closed); nothing uploaded"
+  IFS= read -r ans || die "no confirmation (stdin closed); nothing uploaded"
   [ "$ans" = UPLOAD ] || die "not confirmed; nothing uploaded"
   if [ "${BENCH_DRY_RUN:-}" = 1 ]; then
     printf 'dry run: %s upload -p %s --fqbn %s --input-dir %s/build-%s\n' "$CLI" "$2" "$FQBN" "$TMP" "$1"
@@ -221,6 +225,7 @@ s/^\(static const float DIVIDER_RATIO *= *\)[0-9.]*f;/\1${uratio}f;/"
 
 cmd_u6() {
   need_port "${1:-}"; need_cli
+  need_source "$repo/tools/light_servo_bench/light_servo_bench.ino"
   cat <<'WARN'
 WARNING: this bench sketch AUTO-CYCLES. The servo goes to 90 deg at power-up and
 then presses (alternating A/B) every 4 s with no pause command. The only way to
@@ -243,9 +248,17 @@ WARN
 # --verify: PASS only if every remeasured |median reading - meter| <= 0.10 V.
 cmd_u5_calc() {
   csv=${1:-}; [ -n "$csv" ] || die "usage: u5-calc CSV [--verify] [--cal C] [--ratio R] [--rtop OHM --rbot OHM]"
-  [ -f "$csv" ] || die "no such file: $csv"
+  # The packet pipes the exact bytes it hashed. Keep filenames out of awk's
+  # arguments, where names like verify=0 would be variable assignments.
+  if [ "$csv" = - ]; then
+    [ -p /dev/stdin ] || die "expected piped CSV data"
+  else
+    [ -f "$csv" ] || die "no such file: $csv"
+    exec <"$csv"
+  fi
   shift
   src="$repo/firmware/door_lock.ino"
+  need_source "$src"
   cal=$(sed -n 's/^static const float ADC_CAL *= *\([0-9.]*\)f.*/\1/p' "$src")
   ratio=$(sed -n 's/^static const float DIVIDER_RATIO *= *\([0-9.]*\)f.*/\1/p' "$src")
   rtop=; rbot=; verify=0
@@ -317,7 +330,7 @@ cmd_u5_calc() {
       }
       print "NOT A PASS. Next: tools/bench.sh u5 PORT --cal " sprintf("%.4f", newcal) ", remeasure ALL six points, then u5-calc --verify."
       exit (high ? 4 : 0)
-    }' "$csv"
+    }'
 }
 
 # monitor PORT: under BENCH_DRY_RUN=1 only print the command (the CLI is not

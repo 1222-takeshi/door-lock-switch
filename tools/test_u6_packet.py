@@ -79,6 +79,7 @@ class U6PacketTest(unittest.TestCase):
 
     def test_invalid_inputs_and_optional_references(self):
         for record, meta, diagnostic in (
+            (dict(RECORD, synthetic=True), META, "synthetic"),
             (RECORD, {"synthetic": "false"}, "synthetic must be a boolean"),
             (RECORD, '{"synthetic": true, "synthetic": false}', "duplicate field synthetic"),
             ('{"trials": 20, "trials": 19}', dict(META, synthetic=True), "duplicate field trials"),

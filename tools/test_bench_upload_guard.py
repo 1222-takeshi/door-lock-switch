@@ -55,9 +55,9 @@ class BenchUploadGuardTest(unittest.TestCase):
         self.assertEqual(found, str(self.cli), "the stub must be the only arduino-cli bench.sh can find")
         self.before = digests()
 
-    def bench(self, *args, answer="", dry=None):
+    def bench(self, *args, answer="", dry=None, script=BENCH):
         env = dict(self.env, **({} if dry is None else {"BENCH_DRY_RUN": dry}))
-        run = subprocess.run(["sh", str(BENCH), *args], input=answer, env=env,
+        run = subprocess.run(["sh", str(script), *args], input=answer, env=env,
                              capture_output=True, text=True, timeout=60)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         self.assertFalse([c for c in calls if not c.startswith("compile ")], f"non-compile CLI call: {calls}")
@@ -85,7 +85,7 @@ class BenchUploadGuardTest(unittest.TestCase):
 
     def test_anything_but_upload_cancels(self):
         for cmd, extra, _ in COMMANDS:
-            for answer in ("", "\n", "no\n", "upload\n", "UPLOADX\n", "y\n"):
+            for answer in ("", "\n", "no\n", "upload\n", "UPLOADX\n", "y\n", " UPLOAD\n", "UPLOAD\t\n"):
                 with self.subTest(cmd=cmd, answer=answer):
                     rc, out, _ = self.bench(cmd, NO_PORT, *extra, answer=answer, dry="1")
                     self.assertEqual(rc, 1, out)
@@ -96,6 +96,28 @@ class BenchUploadGuardTest(unittest.TestCase):
         rc, out, calls = self.bench("monitor", NO_PORT, dry="1")
         self.assertEqual((rc, calls), (0, []), out)
         self.assertEqual(out, f"dry run: {self.cli} monitor -p {NO_PORT} -c baudrate=115200\n")
+
+    def test_dry_run_rejects_device_as_build_input(self):
+        script = self.tmp / "tools/bench.sh"
+        script.parent.mkdir()
+        shutil.copy(BENCH, script)
+        for source in TRACKED:
+            path = self.tmp / source.relative_to(HERE.parent)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source, path)
+        for source in TRACKED:
+            path = self.tmp / source.relative_to(HERE.parent)
+            path.unlink()
+            path.symlink_to(os.devnull)
+            commands = ("u6",) if source.parent.name == "light_servo_bench" else ("u2", "u5", "flash-main")
+            for cmd in commands:
+                with self.subTest(cmd=cmd, source=source.name):
+                    self.log.unlink(missing_ok=True)
+                    rc, out, calls = self.bench(cmd, NO_PORT, answer="UPLOAD\n", dry="1", script=script)
+                    self.assertEqual((rc, calls), (1, []), out)
+                    self.assertIn("regular file", out)
+            path.unlink()
+            shutil.copy(source, path)
 
     def test_real_monitor_still_needs_existing_port_and_runs_cli(self):
         for dry in (None, "0", "yes", "1 "):

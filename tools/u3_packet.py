@@ -30,10 +30,19 @@ OBSERVATIONS = ("first_press_direction", "supply")
 OUTCOME = {0: "COMPLETE serial sequence", 1: "INCOMPLETE serial sequence", 3: "STOP"}
 
 
+def unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate field {key}")
+        obj[key] = value
+    return obj
+
+
 def read_metadata(path):
     if not path.is_file():
         raise ValueError(f"metadata must be a saved file: {path}")
-    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     if not isinstance(meta, dict):
         raise ValueError("metadata must be a JSON object")
     if not isinstance(meta.get("synthetic"), bool):

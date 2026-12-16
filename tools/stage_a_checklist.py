@@ -34,12 +34,16 @@ CONFIRMATIONS = {
 
 def load_preflight():
     spec = importlib.util.spec_from_file_location("preflight", Path(__file__).resolve().with_name("preflight.py"))
+    previous = sys.dont_write_bytecode
     try:
+        sys.dont_write_bytecode = True  # Keep the read-only checklist from creating __pycache__.
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
     except Exception:  # unimportable: reported as a finding, never silently skipped
         return None
+    finally:
+        sys.dont_write_bytecode = previous
 
 
 def main(argv=None):

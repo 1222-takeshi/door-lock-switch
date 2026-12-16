@@ -21,7 +21,7 @@ ITEMS = (
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for flag, text in ITEMS:
         parser.add_argument(f"--{flag}", action="store_true", help=text)
     args = parser.parse_args()

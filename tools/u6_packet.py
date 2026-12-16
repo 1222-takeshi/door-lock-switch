@@ -56,6 +56,10 @@ def packet(meta, record):
     data = record.read_bytes()
     if not meta["synthetic"] and b"SYNTHETIC" in data[:1024]:
         raise ValueError("record says SYNTHETIC but metadata says synthetic=false")
+    if not meta["synthetic"]:
+        fields = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+        if isinstance(fields, dict) and fields.get("synthetic") is True:
+            raise ValueError("record says synthetic=true but metadata says synthetic=false")
     run = subprocess.run([sys.executable, "-I", "-X", "utf8", str(VALIDATOR), "-"],
                          input=data, capture_output=True, timeout=60)
     if run.returncode not in OUTCOMES:
