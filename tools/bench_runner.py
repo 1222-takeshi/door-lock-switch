@@ -105,7 +105,7 @@ class Journal:
         data = json.dumps(record, sort_keys=True).encode()
         return hashlib.sha256(self.checksum.encode() + data).hexdigest()
 
-    def read(self):
+    def read(self, *, validate_start=None):
         records = []
         with os.fdopen(self.fd, "rb", closefd=False) as stream:
             for line in stream:
@@ -123,6 +123,11 @@ class Journal:
                 checksum = record.pop("checksum", None)
                 if checksum != self.digest(record):
                     raise Halt(3, f"Invalid journal checksum at record {self.seq + 1}.")
+                if not records:
+                    if record.get("event") != "run_start":
+                        raise Halt(3, "Missing run_start.")
+                    if validate_start is not None:
+                        validate_start(record)
                 self.checksum = checksum
                 self.seq += 1
                 records.append(record)
@@ -130,7 +135,7 @@ class Journal:
                     print("Repairing torn final newline after a complete journal record.")
                     os.write(self.fd, b"\n")
                     os.fsync(self.fd)
-        if not records or records[0].get("event") != "run_start":
+        if not records:
             raise Halt(3, "Missing run_start.")
         return records
 

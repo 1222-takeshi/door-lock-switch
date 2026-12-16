@@ -34,8 +34,8 @@ upload or serial monitor. Exit `0` means the requested sequence completed
 unfinished or upload outcome unknown, `2` refused, `3` stopped and `130`
 interrupted.
 
-The unfinished [Stage B runner](STAGE_B_RUNNER.md) implements b0–b11 for one
-session; resume and `--dry-run` rehearsal are not implemented.
+The [Stage B runner](STAGE_B_RUNNER.md) implements b0–b11, journal recovery
+with `--resume DIR`, and rehearsal with `--dry-run`.
 Use `python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE`
 in a terminal. It checks the saved Stage A logs, collects the typed gates, saves
 the checklist and takes the port you type. It retypes the port, then hands the

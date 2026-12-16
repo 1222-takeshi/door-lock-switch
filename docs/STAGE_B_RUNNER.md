@@ -1,8 +1,7 @@
 # Stage B runner (U3)
 
-**Status: unfinished. Issues #189 and #191 implement steps b0–b11 for one real
-session. Resume and `--dry-run` rehearsal are not implemented.** Use a
-terminal and a new directory outside the checkout.
+Use a terminal and a new directory outside the checkout. Resume uses the
+original run directory and segment duration.
 
 ```sh
 python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE [--segment-seconds N]
@@ -62,12 +61,13 @@ and the [wiring guide](BENCH_WIRING.md#b--only-after-u2-passes-and-production-bo
 
 ## Entry and what the session assumes
 
-Commands for the full runner design:
+Runner commands:
 
 ```text
 python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE
 python3 tools/stage_b_run.py --resume DIR
 python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE --dry-run
+python3 tools/stage_b_run.py --resume DIR --dry-run
 ```
 
 `--run-dir` is a new directory outside the checkout. `--u2-log` and
@@ -252,9 +252,14 @@ and left unanalyzed. The shutdown text above is printed.
 
 ## Resume and stop
 
-`--resume DIR` reconstructs state from the journal, then asks for **every gate
-again** (the checklist's resume note), re-types the port, checks the commit and
-capture hashes and re-runs analyzers on saved captures without editing them.
+`--resume DIR` checks the journal, commit and capture hashes. Before taps, the
+runner re-runs the saved log analyzers, asks for **every applicable gate again**
+(the checklist's resume note) and asks the operator to type the port. If the
+port was already recorded, the typed name must match. Once taps have started,
+recovery uses the shutdown and analysis paths below.
+
+A journal from an earlier runner version can resume once it contains both
+prerequisite log paths. Start a new run if those paths were never recorded.
 
 | Journal state | What resume does |
 |---|---|
@@ -264,8 +269,8 @@ capture hashes and re-runs analyzers on saved captures without editing them.
 | All taps and `cycle` done, b10 or b11 missing | Re-runs analysis and the summary, and the shutdown gates. No new tap. |
 | STOP recorded | Shutdown gates and summary only. |
 
-There is no status command. A resume can never add a tap, never re-capture a
-tap segment and never skip a gate. A new attempt at the taps needs a new run
+There is no status command. Once a tap has started, resume cannot add or
+repeat any tap in that sequence. A new attempt at the taps needs a new run
 directory and all gates again.
 
 ## Rehearsal
@@ -295,10 +300,10 @@ never run. It states serial evidence only. A rehearsal prints no packet line.
 
 ## Synthetic test plan
 
-Run `PATH=/usr/bin:/bin python3 tools/test_stage_b_run.py` for the b0–b11
-tests (Issues #189 and #191). They use a temporary checkout, a fake home with a
+Run `PATH=/usr/bin:/bin python3 tools/test_stage_b_run.py` for the b0–b11,
+resume and dry-run tests. They use a temporary checkout, a fake home with a
 stub `arduino-cli`, canned serial data, saved synthetic logs and a
-pseudo-terminal. The rows for resume and dry run below are still planned.
+pseudo-terminal.
 
 For the full runner, in the Stage A style: temporary
 checkout, fake `HOME`, a plain file or FIFO as the port, a stub `arduino-cli`
