@@ -149,6 +149,43 @@ interval from a timestamp without a fractional part is marked as having about
 1 s resolution. Verify LED
 activity, servo motion, and physical stop signs separately by observation.
 
+### Save a timestamped capture with serial_capture.py (optional)
+
+Instead of `tools/bench.sh monitor PORT`, you can save the log with
+`tools/serial_capture.py`; its output is what `bench_log.py` reads. It uploads
+nothing and checks nothing. Notes that apply to every use below:
+
+- The serial port allows one reader at a time: quit any other monitor first,
+  and do not run an upload while a capture is running.
+- `--out` must be a new file (an existing file is refused, never overwritten);
+  use a fresh name for each run.
+- Start the capture after the upload finishes. The board may already have
+  booted by then, so the `[boot]` line can be missing; press the board's EN/reset
+  button once after the capture starts if you need it.
+- The `--seconds` values below are only a suggested procedure so that the
+  capture covers the steps, not a pass criterion. Judge the result from the
+  log with `bench_log.py` and your own observation.
+
+```sh
+# U2: after "tools/bench.sh u2 PORT". Two timer wakes take about 130 s; allow margin.
+python3 tools/serial_capture.py --port PORT --out u2-capture.txt --seconds 180
+python3 tools/bench_log.py u2 u2-capture.txt
+
+# After U2: restore the real build, then confirm [boot] ... [sleep].
+tools/bench.sh flash-main PORT
+python3 tools/serial_capture.py --port PORT --out restore-capture.txt --seconds 30
+
+# U3: start before the first tap, then do the taps and the USB power cycle by hand.
+python3 tools/serial_capture.py --port PORT --out u3-capture.txt --seconds 300
+python3 tools/bench_log.py u3 u3-capture.txt
+```
+
+For U3 the USB cable is unplugged during the power cycle. The monitor will
+probably end early then (exit `1`, partial file kept); if so, start a second
+capture with another file name after re-plugging and check each part on its own.
+The restore capture is for your own look only; `bench_log.py` has no check
+for it.
+
 ## U4 - deep-sleep current (about 30-45 min)
 
 Needs: a multimeter on a current range that resolves 0.01 mA (a min/max or
