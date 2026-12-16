@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from test_bench_log import ANALYZER, BOOT, TIMER, U2
+from test_restore_log import ANALYZER as RESTORE, BOOT as R_BOOT, SLEEP as R_SLEEP
 
 PACKET = Path(__file__).resolve().with_name("u2_packet.py")
 META = {"commit": "2168ba9", "board": "ESP32 board marking", "port": "/dev/ttyUSB0",
@@ -21,12 +22,17 @@ class U2PacketTest(unittest.TestCase):
         self.meta = self.directory / "meta.json"
         self.capture = self.directory / "capture with spaces.txt"
 
-    def packet(self, lines=U2, meta=META):
+    def packet(self, lines=U2, meta=META, restore=None, restore_name="restore.txt"):
         self.meta.write_text(meta if isinstance(meta, str) else json.dumps(meta), encoding="utf-8")
         if lines is not None:
             self.capture.write_text("\n".join(lines), encoding="utf-8")
+        extra = []
+        if restore is not None:
+            (self.directory / "restore.txt").write_text("\n".join(restore), encoding="utf-8")
+        if restore is not None or restore_name != "restore.txt":
+            extra = [restore_name]
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
-        run = subprocess.run([sys.executable, str(PACKET), self.meta.name, self.capture.name],
+        run = subprocess.run([sys.executable, str(PACKET), self.meta.name, self.capture.name, *extra],
                              cwd=self.directory, capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual({p.name: p.read_bytes() for p in self.directory.iterdir()}, before)
         return run
@@ -75,6 +81,50 @@ class U2PacketTest(unittest.TestCase):
                 run = self.packet(lines, meta)
                 self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
                 self.assertIn(diagnostic, run.stdout)
+
+    def test_without_restore_log_output_is_unchanged(self):
+        run = self.packet()
+        self.assertNotIn("restore_log", run.stdout.replace("production_restore_log", ""))
+        self.assertIn("Outcome: COMPLETE serial sequence\n", run.stdout)
+
+    def test_restore_log_combined_outcomes(self):
+        cases = ((U2, [R_BOOT, R_SLEEP], 0, "COMPLETE (serial capture: COMPLETE, restore log: COMPLETE)"),
+                 (U2, [R_BOOT], 1, "INCOMPLETE (serial capture: COMPLETE, restore log: INCOMPLETE)"),
+                 (U2[:-1], [R_BOOT, R_SLEEP], 1, "INCOMPLETE (serial capture: INCOMPLETE, restore log: COMPLETE)"),
+                 (U2, [R_BOOT, R_BOOT], 3, "STOP (serial capture: COMPLETE, restore log: STOP)"),
+                 ([BOOT, BOOT], [R_BOOT], 3, "STOP (serial capture: STOP, restore log: INCOMPLETE)"),
+                 (U2[:-1], [R_BOOT, R_BOOT], 3, "STOP (serial capture: INCOMPLETE, restore log: STOP)"))
+        for lines, restore, code, outcome in cases:
+            with self.subTest(outcome=outcome):
+                run = self.packet(lines, restore=restore)
+                self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+                self.assertIn(f"Outcome: {outcome}\n", run.stdout)
+                self.assertIn('restore_log_file: "restore.txt"', run.stdout)
+                analyzer = subprocess.run([sys.executable, str(RESTORE), "-"], input="\n".join(restore),
+                                          capture_output=True, encoding="utf-8", timeout=5)
+                self.assertIn(f"restore_log.py (exit {analyzer.returncode})", run.stdout)
+                self.assertTrue(run.stdout.endswith(analyzer.stdout))
+
+    def test_synthetic_restore_log_is_never_physical(self):
+        for restore in ([R_BOOT, R_SLEEP], [R_BOOT, R_BOOT], [R_BOOT]):
+            with self.subTest(restore=restore):
+                run = self.packet(meta=dict(META, synthetic=True), restore=restore)
+                self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+                self.assertIn("Outcome: SYNTHETIC example. No physical result is established.", run.stdout)
+                self.assertNotIn("PASS", run.stdout)
+
+    def test_synthetic_restore_log_label_conflict(self):
+        run = self.packet(restore=["# SYNTHETIC", R_BOOT, R_SLEEP])
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertIn("restore log says SYNTHETIC", run.stdout)
+        self.assertNotIn("Outcome", run.stdout)
+        run = self.packet(meta=dict(META, synthetic=True), restore=["# SYNTHETIC", R_BOOT, R_SLEEP])
+        self.assertEqual(run.returncode, 4, run.stdout)
+
+    def test_missing_restore_log(self):
+        run = self.packet(restore_name="missing.txt")
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("restore log must be a saved file", run.stdout)
 
 
 if __name__ == "__main__":
