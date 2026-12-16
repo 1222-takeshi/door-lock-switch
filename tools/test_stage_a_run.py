@@ -280,7 +280,7 @@ else:
     def test_run_dir_is_required_and_there_is_no_port_flag(self):
         run = ("--run-dir", str(self.run_dir))
         for args in ((), (*run, "--port", str(self.port)), (*run, "--resume", "x"),
-                     (*run, "--dry-run"), (*run, "--restore-only"), (*run, "--allow-reupload", "s2")):
+                     (*run, "--allow-reupload", "s3"), (*run, "--allow-reupload", "s2")):
             with self.subTest(args=args):
                 code, text = Session(self, *args).finish()
                 self.assertEqual(code, 2, text)
@@ -465,11 +465,12 @@ else:
     def records(self, event):
         return [r for r in self.journal() if r["event"] == event]
 
-    def upload(self, s, step="s2", answer="UPLOAD"):
+    def upload(self, s, step="s2", answer="UPLOAD", rehearsal=False):
         s.expect(f"{step}: Retype")
         s.send(str(self.port))
         s.expect("Type UPLOAD to continue")
-        self.assertTrue(self.records("upload_started")[-1]["restore_pending"])
+        if not rehearsal:
+            self.assertTrue(self.records("upload_started")[-1]["restore_pending"])
         s.send(answer)
 
     def observe(self, s, u2=True, stop=None):
@@ -680,6 +681,315 @@ else:
         self.assertIn(BOOT, path.read_text())
         self.assertEqual(self.records("capture_interrupted")[0]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertFalse(self.records("analysis_done"))
+
+    # Recovery uses real journals from earlier sessions, including crash prefixes.
+
+    def resume(self, *extra):
+        return Session(self, "--resume", str(self.run_dir), *extra)
+
+    def reconfirm(self, *extra):
+        s = self.resume(*extra)
+        self.at_port(s)
+        s.send(str(self.port))
+        return s
+
+    def cut_after(self, event, tail=b""):
+        records = self.journal()
+        last = self.records(event)[-1]
+        path = self.run_dir / "journal.jsonl"
+        path.write_bytes(b"".join(path.read_bytes().splitlines(True)[:records.index(last)+1]) + tail)
+
+    def test_rehearsal_never_opens_port_or_becomes_real(self):
+        s = self.start("--dry-run", env_extra={"BENCH_DRY_RUN": "0"})
+        self.at_port(s)
+        s.send(str(self.port))
+        self.upload(s, rehearsal=True)
+        self.upload(s, "s4", rehearsal=True)
+        code, screen = s.finish()
+        self.assertEqual(code, 0, screen)
+        self.assertIn("rehearsal", screen.lower())
+        self.assertNotIn("u2_packet", screen)
+        self.assertTrue(self.journal()[0]["dry_run"])
+        self.assertFalse(self.records("upload_done") or self.records("capture_started"))
+        self.assertEqual(self.resume().finish()[0], 2)
+        self.assertEqual(self.reconfirm("--dry-run").finish()[0], 0)
+        self.assert_untouched(["version", "core list", "lib list"] * 2 + ["compile --fqbn"] * 4)
+
+    def test_restore_only_pending_from_entry_and_no_u2(self):
+        s = self.start("--restore-only")
+        s.expect("Type 'photo'")
+        s.send("")
+        self.assert_pending(s, 1)
+        self.assertEqual(self.resume().finish()[0], 2)
+        (self.home / "1").write_text(RESTORE)
+        s = self.reconfirm("--restore-only")
+        self.upload(s, "s4")
+        self.observe(s, False)
+        code, screen = s.finish()
+        self.assertEqual(code, 0, screen)
+        self.assertNotIn("u2_packet", screen)
+        self.assertFalse(self.journal()[-1]["restore_pending"])
+        self.assertEqual([r["step"] for r in self.records("upload_started")], ["s4"])
+
+    def test_resume_unknown_observation_then_explicit_retry(self):
+        s = self.with_port()
+        self.upload(s, answer="cancel")
+        self.assert_pending(s, 1)
+        (self.home / "1").write_text(U2)
+        s = self.reconfirm()
+        self.assertIn(PENDING, s.text)
+        s.expect("observation capture")
+        s.send("yes")
+        self.observe(s)
+        self.assert_pending(s, 1)
+        self.assertEqual([r["step"] for r in self.records("step_done")], ["s0", "s1", "s0"])
+        self.assertNotIn("upload -p", (self.home / "stub-calls").read_text())
+        for reason in ("   ", "inspected again"):
+            s = self.reconfirm("--allow-reupload", "s2")
+            s.expect("reason")
+            s.send(reason)
+            if not reason.strip():
+                self.assert_pending(s, 2)
+                continue
+            (self.home / "2").write_text(U2)
+            self.upload(s)
+            self.observe(s)
+            s.expect("s4: Retype")
+            s.send("")
+            self.assert_pending(s, 2)
+        self.assertEqual(self.records("upload_started")[-1]["reason"], "inspected again")
+        self.assertEqual(self.records("capture_started")[-1]["attempt"], 2)
+        self.assertEqual(self.reconfirm("--allow-reupload", "s2").finish()[0], 2)
+        self.assertEqual(len(self.records("upload_started")), 2)
+
+    def test_retry_limit_counts_interrupted_starts_and_torn_tail(self):
+        s = self.with_port()
+        self.upload(s, answer="cancel")
+        self.assert_pending(s, 1)
+        for n in (1, 2):
+            self.cut_after("upload_started", b'{"seq":')
+            s = self.reconfirm("--allow-reupload", "s2")
+            self.assertIn("torn", s.text.lower())
+            if n == 1:
+                s.expect("reason")
+                s.send("new attempt")
+                self.upload(s, answer="cancel")
+                self.assert_pending(s, 1)
+            else:
+                self.assert_pending(s, 2)
+        self.assertEqual(len(self.records("upload_started")), 2)
+        self.assertNotIn("upload -p", (self.home / "stub-calls").read_text())
+
+    def test_resume_early_log_reanalyzes_and_skips_successful_uploads(self):
+        s = self.captures(U2, RESTORE)
+        self.observe(s)
+        self.upload(s, "s4")
+        s.expect("heat or smell")
+        s.proc.terminate()
+        self.assert_pending(s, 130)
+        self.cut_after("capture_done")
+        s = self.reconfirm()
+        self.observe(s, False)
+        code, screen = s.finish()
+        self.assertEqual(code, 0, screen)
+        self.assertIn("bench_log.py", screen)
+        self.assertIn("restore_log.py", screen)
+        self.assertIn("u2_packet.py", screen)
+        self.assertEqual(len(self.records("upload_started")), 2)
+        self.assertEqual(len(self.records("capture_started")), 2)
+        self.assertEqual(len(self.records("confirmation")), 8)
+        self.assertFalse(self.journal()[-1]["restore_pending"])
+
+    def test_abandon_partial_and_missing_capture_consume_names(self):
+        s = self.captures(BOOT, BOOT, BOOT)
+        for n in (1, 2):
+            s.expect("heat or smell")
+            s.proc.terminate()
+            self.assert_pending(s, 130)
+            self.cut_after("capture_started")
+            if n == 2:
+                (self.run_dir / "u2-capture-02.txt").unlink()
+            s = self.reconfirm()
+        self.assert_pending(s, 3)
+        self.assertTrue((self.run_dir / "u2-capture-01.txt").exists())
+        self.assertEqual(len(self.records("capture_abandoned")), 2)
+        self.assertEqual(len(self.records("capture_started")), 3)
+        self.assertEqual(self.resume().finish()[0], 3)
+
+    def test_resume_integrity_blocks_even_restore(self):
+        s = self.captures(U2)
+        self.observe(s)
+        s.expect("s4: Retype")
+        s.send("")
+        self.assert_pending(s, 2)
+        capture = self.run_dir / "u2-capture-01.txt"
+        journal = self.run_dir / "journal.jsonl"
+        for path in (journal, capture):
+            original = path.read_bytes()
+            path.write_bytes(b"{broken\n" + original)
+            code, screen = self.resume("--restore-only").finish()
+            self.assertEqual(code, 3, screen)
+            self.assertIn(PENDING, screen)
+            self.assertEqual(path.read_bytes(), b"{broken\n" + original)
+            path.write_bytes(original)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "--allow-empty", "-qm", "changed"], env=self.env, check=True)
+        code, screen = self.resume("--restore-only").finish()
+        self.assertEqual(code, 3, screen)
+        self.assertIn("HEAD", screen)
+        self.assertIn(PENDING, screen)
+        self.assertEqual(len(self.records("upload_started")), 1)
+
+    def test_stale_lock_needs_confirmation_and_must_stay_stale(self):
+        s = self.start()
+        s.expect("Type 'photo'")
+        lock = self.run_dir / "run.lock"
+        self.assertEqual(self.resume().finish()[0], 2)
+        self.assertEqual(lock.read_text(), f"{s.proc.pid}\n")
+        s.kill()
+        for action in ("decline", "replace"):
+            r = self.resume()
+            r.expect("nothing else")
+            if action == "replace":
+                lock.unlink()
+                lock.write_text(f"{os.getpid()}\n")
+            r.send("yes" if action == "replace" else "no")
+            self.assertEqual(r.finish()[0], 2)
+            self.assertTrue(lock.exists())
+        self.assertEqual(self.resume().finish()[0], 2)
+        self.assertEqual(lock.read_text(), f"{os.getpid()}\n")
+
+    def test_stop_then_restore_only_rechecks_prior_stop_and_retries_s4(self):
+        s = self.captures(BOOT * 2, RESTORE, RESTORE)
+        self.assert_pending(s, 3)
+        self.assertEqual(self.resume().finish()[0], 3)
+        s = self.reconfirm("--restore-only")
+        self.upload(s, "s4", "cancel")
+        self.assert_pending(s, 1)
+        s = self.reconfirm("--restore-only")
+        s.expect("observation capture")
+        s.send("yes")
+        self.observe(s, False)
+        self.assert_pending(s, 1)
+        self.assertNotIn("s5", [r["step"] for r in self.records("step_done")])
+        s = self.reconfirm("--restore-only", "--allow-reupload", "s4")
+        s.expect("reason")
+        s.send("restore after inspection")
+        self.upload(s, "s4")
+        self.observe(s, False)
+        code, screen = s.finish()
+        self.assertEqual(code, 0, screen)
+        self.assertFalse(self.journal()[-1]["restore_pending"])
+        self.assertNotIn("u2_packet", screen)
+        self.assertEqual([r["step"] for r in self.records("upload_started")], ["s2", "s4", "s4"])
+        self.assertEqual([r["attempt"] for r in self.records("capture_started")], [1, 1, 2])
+
+    def test_killed_after_success_before_step_done_never_repeats_upload(self):
+        s = self.captures(U2, U2)
+        s.expect("heat or smell")
+        s.kill()
+        self.cut_after("upload_done")
+        # No capture yet at this crash point.
+        (self.run_dir / "u2-capture-01.txt").unlink()
+        s = self.resume()
+        s.expect("nothing else")
+        s.send("yes")
+        self.at_port(s)
+        self.assertIn(PENDING, s.text)
+        s.send(str(self.port))
+        self.observe(s)
+        s.expect("s4: Retype")
+        s.send("")
+        self.assert_pending(s, 2)
+        self.assertEqual(len(self.records("upload_started")), 1)
+
+    def test_restore_observation_stop_needs_new_capture(self):
+        s = self.captures(U2, RESTORE, RESTORE)
+        self.observe(s)
+        self.upload(s, "s4")
+        self.observe(s, False, "moving")
+        self.assert_pending(s, 3)
+        self.cut_after("observation")
+        self.assertEqual(self.resume().finish()[0], 3)
+        s = self.reconfirm("--restore-only")
+        self.observe(s, False)
+        code, screen = s.finish()
+        self.assertEqual(code, 0, screen)
+        self.assertEqual(len(self.records("upload_started")), 2)
+        self.assertEqual(len(self.records("capture_started")), 3)
+
+    def test_changed_analyzer_and_successful_replay_of_completed_steps(self):
+        s = self.captures(U2, RESTORE)
+        self.observe(s)
+        self.upload(s, "s4")
+        self.observe(s, False)
+        self.assertEqual(s.finish()[0], 0)
+        self.assertEqual(self.reconfirm().finish()[0], 0)
+        # Isolate the analyzer-result check from the dirty-worktree guard.
+        subprocess.run(["git", "-C", str(self.repo), "update-index", "--assume-unchanged", "tools/restore_log.py"],
+                       env=self.env, check=True)
+        (self.tools / "restore_log.py").write_text("raise SystemExit(1)\n")
+        code, screen = self.reconfirm().finish()
+        self.assertEqual(code, 3, screen)
+        self.assertIn("Analyzer result changed", screen)
+        self.assertEqual(len(self.records("upload_started")), 2)
+        self.assertEqual(len(self.records("capture_started")), 2)
+
+    def test_resume_rejects_unsafe_locks_journals_and_invalid_tail(self):
+        s = self.start()
+        s.expect("Type 'photo'")
+        s.send("")
+        s.finish()
+        lock = self.run_dir / "run.lock"
+        journal = self.run_dir / "journal.jsonl"
+        for content in ("", "0", "-1", "not a PID", "9" * 30):
+            lock.write_text(content)
+            self.assertEqual(self.resume().finish()[0], 2)
+            self.assertEqual(lock.read_text(), content)
+        lock.unlink()
+        lock.symlink_to(self.port)
+        self.assertEqual(self.resume().finish()[0], 2)
+        self.assertTrue(lock.is_symlink())
+        lock.unlink()
+        original = journal.read_bytes()
+        for content in (original + b"{oops\n", original.replace(b'"seq": 1', b'"seq": 2'),
+                        original.replace(b'"dry_run": false', b'"dry_run": true')):
+            journal.write_bytes(content)
+            self.assertEqual(self.resume().finish()[0], 3)
+            self.assertEqual(journal.read_bytes(), content)
+        journal.unlink()
+        journal.symlink_to(self.port)
+        self.assertEqual(self.resume().finish()[0], 3)
+        self.assertEqual(self.port.read_text(), "not a device\n")
+        self.assert_untouched()
+
+    def test_unknown_resume_refusal_and_interruption_keep_warning(self):
+        s = self.with_port()
+        self.upload(s, answer="cancel")
+        self.assert_pending(s, 1)
+        for env in ("", "1"):
+            s = Session(self, "--resume", str(self.run_dir), env_extra={"BENCH_DRY_RUN": env})
+            code, screen = s.finish()
+            self.assertEqual(code, 2, screen)
+            self.assertIn(PENDING, screen)
+        path = self.run_dir / "journal.jsonl"
+        path.write_bytes(path.read_bytes().rstrip(b"\n"))
+        s = self.resume()
+        s.expect("Type 'photo'")
+        self.assertIn("torn", s.text)
+        s.send("")
+        self.assert_pending(s, 1)
+        s = self.reconfirm("--allow-reupload", "s2")
+        s.expect("reason")
+        s.send("try again")
+        s.expect("s2: Retype")
+        s.send(str(self.port))
+        s.expect("Type UPLOAD")
+        os.write(s.master, b"\x03")
+        self.assert_pending(s, 130)
+        self.assert_pending(self.reconfirm("--allow-reupload", "s2"), 2)
+        self.assertEqual(len(self.records("upload_started")), 2)
+        self.assertNotIn("upload -p", (self.home / "stub-calls").read_text())
 
     # lock and journal
 

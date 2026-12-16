@@ -1,7 +1,8 @@
 # Stage A runner
 
-**Implemented through s5** (Issues #174, #176 and #178, following the
-design in #170 and #172). This command includes **real firmware uploads**.
+The runner supports new runs and recovery through s5 (Issues #174, #176,
+#178 and #180, following the design in #170 and #172). By default it includes
+**real firmware uploads**.
 Follow the [Stage A wiring guide](BENCH_WIRING.md#a--connect-first-u2)
 and close other monitors before starting in a terminal.
 
@@ -14,9 +15,19 @@ Use a new directory outside the checkout. Optional `--u2-seconds N` and
 respectively. Each defaults to its maximum. A short capture can miss
 required events.
 
-Only new runs are supported. Commit journaling, resume, status, restore-only
-and dry runs remain proposals. Any set `BENCH_DRY_RUN` is refused, even if
-empty. See the [bench tools index](BENCH_TOOLS.md) for standalone tools.
+For a rehearsal, add `--dry-run` from the start. For recovery, first
+verify that the previous processes are gone and re-inspect the bench.
+Choose one command for the situation.
+
+| Situation | Command |
+|---|---|
+| Continue a real run | `python3 tools/stage_a_run.py --resume DIR` |
+| Recover production only in that run | `python3 tools/stage_a_run.py --resume DIR --restore-only` |
+| Start a separate production restore | `python3 tools/stage_a_run.py --run-dir NEW --restore-only` |
+| Rehearse without flashing or monitoring | `python3 tools/stage_a_run.py --run-dir NEW --dry-run` |
+
+See [recovery](#recovery) before requesting a retry. There is no status
+command. The [bench tools index](BENCH_TOOLS.md) lists the standalone tools.
 
 ## Goals and non-goals
 
@@ -56,16 +67,28 @@ one. Keep it outside the checkout to avoid a dirty tree in preflight.
   `capture_done` records the capture exit and SHA-256 of a saved log,
   including early EOF. `analysis_done` records the separate analyzer exit.
   Observations and retry answers refer to the capture path.
-  Future resume will report and ignore only a torn final record. Appending
-  directly to a torn line would corrupt the next record too.
+  The first record includes the full Git commit, dry-run mode and
+  restore-only mode. Records have sequential numbers and chained SHA-256
+  checksums. Resume refuses older journals without this information.
+  These checks detect accidental edits and gaps. They cannot authenticate
+  a journal or detect removal of a whole suffix. Keep the directory intact.
+- Resume reports and truncates only an incomplete, unterminated JSON tail
+  after valid records. If just the final newline is missing, it preserves
+  the verified record and adds the newline. A malformed terminated line,
+  bad sequence or bad checksum stops recovery.
 - `run.lock`: created with exclusive create, holds the PID. It excludes other
   runners in this directory only. Other runs and standalone tools can still
   use the same port. The runner releases its lock on controlled exits.
-  There is no stale-lock recovery yet.
+  A directory lock also serializes recovery and stays open in direct
+  children. A live or unverifiable PID, invalid lock or changed owner
+  blocks takeover. For a dead PID, confirm with `yes` only after checking
+  that nothing else is using the port. The runner rechecks the lock and
+  PID before removal.
 - Captures: `u2-capture-01.txt`, `restore-capture-01.txt`, then `-02`, `-03`
   at most. Files are written only by `serial_capture.py` and never edited.
-- The checklist displays the commit. Future resume will require a journaled
-  commit and refuse if `HEAD` differs.
+- Keep the original directory path and checkout commit. Recovery verifies
+  `HEAD` and saved SHA-256 values before continuing. A missing, changed
+  or symlinked saved capture stops recovery.
 
 The journal is the runner's own bookkeeping. It is not an evidence index entry
 and carries no pass, fail or synthetic label; only `evidence_hash.py` ever
@@ -127,10 +150,12 @@ the run unfinished. Each step allows three captures total, including early
 ones. A third incomplete log stops the run immediately, without further prompts.
 
 The runner sets `restore_pending` in the s2 `upload_started` record before
-launch. It clears the flag only after a recorded successful s4 upload,
-s5 analyzer exit `0` and completion of the observations without a stop.
+launch or on entry to restore-only. It clears the flag only after a recorded
+successful real s4 upload, s5 analyzer exit `0` and completion of the
+observations without a stop.
 Both builds print the same boot and sleep lines. While pending, the runner
-prints `BOARD MAY STILL CARRY THE 60 s BUILD` on controlled exits.
+prints `BOARD MAY STILL CARRY THE 60 s BUILD` on recovery and controlled
+exits. If recovery cannot establish the state, treat the board as pending.
 
 ## Stop conditions
 
@@ -143,7 +168,8 @@ that session.
 - missing or empty capture output, an existing capture name, capture exit
   outside `0` and `1`, or exhaustion of the three attempts;
 - an observation answered `yes` for heat, smell, buzzing or motion;
-- a child leaving processes in its group after it exits.
+- a child leaving processes in its group after it exits;
+- a changed commit, capture hash or analyzer result, or journal corruption.
 
 If s2 or s4 returns nonzero, the runner records an **unknown upload**
 and exits `1`. Cancellation, build failure and upload failure can all
@@ -167,48 +193,59 @@ The runner leaves that file unanalyzed. After `SIGKILL` or power loss only
 previously persisted events are available. Verify cleanup before reusing
 the port.
 
-## Proposed recovery and rehearsal options (unavailable)
+## Recovery
 
-A future `--dry-run` would set `BENCH_DRY_RUN=1` and permanently mark the
-directory as a rehearsal. A dry-run upload can return `0` without flashing.
-`serial_capture.py` ignores that variable and would still start a monitor.
-
-Recovery must display any pending restore warning. A commit, hash or journal
-integrity failure is a STOP. After a STOP, further steps require restore-only
-mode, re-inspection and fresh confirmations.
-
-`--resume DIR` reads the journal and rebuilds state. Resume starts from zero
-trust in the bench: **all four confirmations and the port are asked again**,
-as the checklists already require after power loss, replug, port change or
-session restart. Rerun s0. Recheck saved hashes and rerun the analyzers
-read-only. Reconstruct each attempt from its start and result, even if
-`interrupted` follows. An observation can reveal a STOP but cannot establish
-upload success, advance the sequence or clear `restore_pending`.
+`--resume DIR` reconstructs attempts from the journal, including events before
+an interruption. **Re-inspect the bench, type all four confirmations and
+enter the port again.** The port may have changed. The runner repeats s0
+and skips completed build checks. It reruns the appropriate analyzer on
+each nonempty saved capture, including partial files, without editing them.
+A new STOP ends the session. A previously recorded STOP still allows
+restore-only after re-inspection if the integrity checks hold.
 
 | Journal state | What resume does |
 |---|---|
-| `step_done` | Skips the completed step except s0. A changed capture hash is a STOP. |
-| `upload_started`, no end (killed, power loss, Ctrl-C) | **Upload outcome unknown.** No automatic upload. Offers an observation capture under s3 or s5 limits, or an explicit re-upload (below). |
-| `upload_done`, exit `0` | Upload is not repeated, ever, within this run. Continues at the capture. |
-| `upload_done`, exit nonzero | Outcome unknown. Same options as for `upload_started` without a result. |
-| `capture_started`, no end | Keeps any partial file, journals `capture_abandoned` and consumes the name even if no file was created. |
-| `capture_done`, early (`1`) | Counts toward the three-capture limit. Analyze the saved file. It can still be complete, incomplete or show a STOP. |
-| `STOPPED` | Only `status` and `--restore-only`. |
+| `step_done` | Skips the completed step except s0. |
+| `upload_started` without `upload_done`, or nonzero upload exit | Treats the outcome as unknown. Offers an observation capture or an explicit retry in a separate invocation. |
+| `upload_done` with exit `0` | Never repeats that upload, even if the following `step_done` is missing. |
+| `capture_started` without a result | Keeps any partial file, records `capture_abandoned` and consumes the name even if no file exists. |
+| `capture_interrupted` | Checks any saved partial file. As with an abandoned attempt, it cannot complete the step. |
+| `capture_done` with exit `0` or early EOF (`1`) | Analyzes the file and resumes outstanding observations or the retry decision. |
+| STOP | Only `--restore-only` can proceed. A hazardous capture cannot be reused to complete s5. |
 
-**Explicit re-upload** needs all of: `--allow-reupload s2` (or `s4`) on the
-command line, a typed reason (journaled), the full confirmations and typed
-port of this session, and the typed `UPLOAD` at `bench.sh`'s own prompt. It
-is allowed once per step per run. Count it at `upload_started` so an
-interruption cannot reset that limit. More needs a new run directory.
+An observation capture uses one of the same three attempts for s3 or s5.
+It can reveal a STOP. Even a complete sequence leaves the upload unknown,
+the step unfinished and the restore warning in effect. A successful
+re-upload needs a fresh capture.
 
-`--restore-only` skips s2 and s3 and runs s4 and s5 for a board that may carry
-the 60 s build. It sets `restore_pending` on entry and follows the same
-prompts and upload rules.
+For an **unknown** upload only, add `--allow-reupload s2` or
+`--allow-reupload s4` to the resume command. Type a nonblank reason,
+retype this session's port and answer the usual `bench.sh` prompt yourself.
+The runner records the reason at `upload_started`. That record consumes
+the one retry for that step even if the prompt is cancelled, the build
+fails or the process is killed. A wrong step, a successful upload or
+an exhausted retry budget cannot authorize another upload.
+
+`--restore-only` skips the temporary upload and new U2 captures. It runs
+the same confirmations, checks and upload rules for production. Keep
+`--restore-only` on subsequent resumes of that directory. A successful s4
+is never repeated. No packet command is suggested for restore-only.
+
+## Rehearsal
+
+Any set `BENCH_DRY_RUN`, even an empty value, requires `--dry-run`.
+The runner sets it to `1` for rehearsal children. Checks and builds still
+run and the existing port, retype and `UPLOAD` prompts still apply.
+The runner records rehearsal events separately, skips serial capture
+entirely and never claims a real upload, restore or serial result.
+`serial_capture.py` itself ignores this variable. A rehearsal directory
+can only resume with `--dry-run` and a real directory cannot switch to it.
+A restore-only rehearsal leaves the pending warning in effect.
 
 ## Outputs and exit codes
 
 The runner streams child output, reports any stops or unknown uploads and
-lists completed steps, capture file names and hashes. On completion, it
+lists completed steps, capture file names and hashes. On completion of a full real run, it
 suggests `python3 tools/u2_packet.py meta.json U2_LOG RESTORE_LOG` using
 the actual capture paths, including any retries.
 Metadata, photos and the `synthetic` flag are the operator's, written by hand.
@@ -216,9 +253,9 @@ Stage B waits for remote review, as in the wiring guide.
 
 | Exit | Meaning |
 |---|---|
-| `0` | s0-s5 complete. Serial evidence only. |
+| `0` | Requested sequence complete. Real runs provide serial evidence only. A rehearsal establishes no upload or restore. |
 | `1` | Unfinished without STOP, including incomplete analysis, unknown upload or a missing confirmation. |
-| `2` | Refused or invalid, including no TTY, invalid port input, existing `--run-dir`, missing executable, a set `BENCH_DRY_RUN`, or checklist/analyzer exit `2`. |
+| `2` | Refused or invalid, including no TTY, invalid port input, existing `--run-dir`, missing executable, `BENCH_DRY_RUN` without `--dry-run`, or checklist/analyzer exit `2`. |
 | `3` | STOPPED. |
 | `130` | Interrupted. |
 
@@ -232,7 +269,7 @@ validation, journal and lock, child order, uploads, real capture and analyzer
 scripts with canned serial data, retries, observations, hashes, exits and
 signal cleanup of a grandchild that ignores `SIGINT` and `SIGTERM`.
 
-The following cases cover the full design, including proposed steps.
+The tests cover these cases.
 
 | Test | Asserts |
 |---|---|
@@ -240,7 +277,7 @@ The following cases cover the full design, including proposed steps.
 | Confirmations typed | Enter or a wrong word leaves an item unconfirmed; exit `1`, no `bench.sh` call. Each of the four is needed. |
 | No auto port | No `--port` flag, `PORT` env or single candidate in `/dev` selects anything; `PORT`, `-x`, empty, control characters and a missing path are refused; retype mismatch is refused. |
 | Upload guard | The real `bench.sh` inherits the test terminal and the stub upload sees a TTY on stdin; only the test's pty input writes `UPLOAD`; a source scan finds no `UPLOAD` literal sent to a child; typing anything else cancels with no stub `upload` call. |
-| Dry run (proposed) | `BENCH_DRY_RUN=1` without `--dry-run` refused; with it, no stub `upload`, journal marks a rehearsal, resuming it as real is refused. |
+| Dry run | `BENCH_DRY_RUN=1` without `--dry-run` refused; with it, no stub `upload` or `monitor`, journal marks a rehearsal, resuming it as real is refused. |
 | Bounded captures | Seconds above the step cap or 600 are refused; `serial_capture.py` is called with the capped value; a fourth capture for a step is refused; file names never repeat; an existing name is never overwritten. |
 | One at a time | A held `run.lock` blocks a second runner in that directory. A stale lock needs confirmation. Capture never starts during an upload. |
 | Order | In a normal run s3 needs s2 success, s4 needs s3 completion and s5 needs s4 success. Observation alone never advances a step. |
@@ -258,13 +295,3 @@ The following cases cover the full design, including proposed steps.
 Passing these tests shows the runner's behavior against made-up files. It
 does not show that any board, port or upload worked, and it changes no pass or
 stop criteria in the quickstart.
-
-## Open points for the implementation Issue
-
-- `bench.sh` exits `1` both for a cancelled prompt and for a failed upload, so
-  the runner must treat every nonzero upload exit as unknown. A distinct exit
-  code for "cancelled, nothing uploaded" would remove one needless
-  observation step but changes the guard tested in `test_bench_upload_guard.py`;
-  decide separately.
-- Whether to also tee the child output into the run directory; the captures
-  already hold the serial side.
