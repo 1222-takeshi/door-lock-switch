@@ -56,13 +56,21 @@ def stale_lock(path):
 
 
 @contextmanager
+def directory_lock(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def locked(directory, interruption, *, resume=False, pending=None):
     # Serialize stale-lock decisions too. A second runner must never unlink
     # the first one's new lock after waiting at a prompt.
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     path = directory / LOCK
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with directory_lock(directory) as fd:
         if resume and os.path.lexists(path):
             owner = stale_lock(path)
             print("State not yet verified.", pending)
@@ -80,8 +88,6 @@ def locked(directory, interruption, *, resume=False, pending=None):
             if lock_owner(path) == owner:
                 path.unlink()
                 fsync_dir(directory)
-    finally:
-        os.close(fd)
 
 
 class Journal:
@@ -105,24 +111,30 @@ class Journal:
         data = json.dumps(record, sort_keys=True).encode()
         return hashlib.sha256(self.checksum.encode() + data).hexdigest()
 
-    def read(self, *, validate_start=None):
+    def read(self, *, validate_start=None, validate_records=None, newline_commit=False,
+             report=print):
         records = []
+        torn_offset = None
+        missing_newline = False
         with os.fdopen(self.fd, "rb", closefd=False) as stream:
             for line in stream:
+                if newline_commit and not line.endswith(b"\n"):
+                    torn_offset = stream.tell() - len(line)
+                    break
                 try:
                     record = json.loads(line.decode())
                 except (UnicodeError, json.JSONDecodeError):
                     if not records or line.endswith(b"\n"):
                         raise Halt(3, f"Malformed journal line {self.seq + 1}.")
-                    print("Ignoring torn final journal record.")
-                    os.ftruncate(self.fd, stream.tell() - len(line))
-                    os.fsync(self.fd)
+                    torn_offset = stream.tell() - len(line)
                     break
                 if not isinstance(record, dict) or record.get("seq") != self.seq + 1:
                     raise Halt(3, f"Invalid journal sequence at record {self.seq + 1}.")
                 checksum = record.pop("checksum", None)
                 if checksum != self.digest(record):
                     raise Halt(3, f"Invalid journal checksum at record {self.seq + 1}.")
+                if newline_commit and line != self.encode({**record, "checksum": checksum}):
+                    raise Halt(3, f"Invalid journal encoding at record {self.seq + 1}.")
                 if not records:
                     if record.get("event") != "run_start":
                         raise Halt(3, "Missing run_start.")
@@ -131,19 +143,31 @@ class Journal:
                 self.checksum = checksum
                 self.seq += 1
                 records.append(record)
-                if not line.endswith(b"\n"):
-                    print("Repairing torn final newline after a complete journal record.")
-                    os.write(self.fd, b"\n")
-                    os.fsync(self.fd)
+                missing_newline = not line.endswith(b"\n")
         if not records:
             raise Halt(3, "Missing run_start.")
+        if validate_records is not None:
+            validate_records(records)
+        if torn_offset is not None:
+            report("Ignoring torn final journal record.")
+            os.ftruncate(self.fd, torn_offset)
+            os.fsync(self.fd)
+        elif missing_newline:
+            report("Repairing torn final newline after a complete journal record.")
+            os.write(self.fd, b"\n")
+            os.fsync(self.fd)
         return records
 
-    def append(self, step, event, **fields):
+    @staticmethod
+    def encode(record):
+        return (json.dumps(record, sort_keys=True) + "\n").encode()
+
+    def append(self, step, event, *, timestamp=None, **fields):
         self.seq += 1
-        record = {"seq": self.seq, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "step": step, "event": event, **fields}
+        record = {"seq": self.seq, "time": timestamp or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                  "step": step, "event": event, **fields}
         self.checksum = record["checksum"] = self.digest(record)
-        data = (json.dumps(record, sort_keys=True) + "\n").encode()
+        data = self.encode(record)
         if os.write(self.fd, data) != len(data):
             raise OSError("short journal write")
         os.fsync(self.fd)
@@ -152,10 +176,10 @@ class Journal:
         os.close(self.fd)
 
 
-def head(root):
+def head(root, *, env=None):
     try:
         commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-                                         timeout=10, text=True).strip()
+                                         timeout=10, text=True, env=env).strip()
     except (OSError, subprocess.SubprocessError) as error:
         raise Halt(3, "Cannot determine HEAD.") from error
     if not commit:

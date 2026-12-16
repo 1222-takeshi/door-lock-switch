@@ -6,6 +6,66 @@ order, subject to that unit's prerequisites. The
 [bench quickstart](BENCH_QUICKSTART.md) governs the bench procedure and
 the existing tools govern measurement outcomes.
 
+## Shared recorder core
+
+The shared recorder lives in `tools/session_recorder.py`. The CLI creates
+or resumes a run and prints its state as JSON. Use a new directory
+with an existing parent outside the checkout. Select U4, U5 or U6 on
+creation and supply the original mode on every resume. The optional unit
+on resume must match the journal.
+[Issue #196](https://github.com/1222-takeshi/door-lock-switch/issues/196)
+
+```sh
+python3 -B tools/session_recorder.py --unit U4 --mode synthetic --run-dir /tmp/u4-example --pause
+python3 -B tools/session_recorder.py --mode synthetic --resume /tmp/u4-example
+```
+
+Use `--stop` to end measurement collection permanently. Use
+`--restore pending` before a temporary change and `--restore unknown` if
+its outcome is uncertain. Use `--restore confirmed` only after the owner's
+production restore confirmation. These states persist across resumes and
+can be recorded after STOP. Exit `1` means unfinished, `2` refused and
+`3` stopped.
+
+- Unit implementations can use `open_session()`, `answer()`, `prompt()`
+  and `gate()`. Each event identifies its step or group. Roles identify
+  fields and attachments such as `U4.b.photo`. Decimals are stored as
+  exact strings with a decimal type tag. Integers, explicit choices and
+  text keep their own types. Blank input leaves an unanswered role
+  missing. Zero and `no` remain answers. Prompts accept `/pause` and
+  `/stop`. EOF and Ctrl-C at a prompt save a pause.
+- One writer holds the run-directory lock. The versioned JSON Lines
+  journal records UTC timestamps and a checksum chain. Resume verifies
+  the journal, checkout path and HEAD commit, mode, and every committed
+  local file. Gate attestations stay in the journal and must be collected
+  again after resume.
+- `attach()` copies saved regular files. `publish()` and `publish_json()`
+  write generated files. The recorder flushes and publishes each file
+  under a fresh name before journaling its relative path, role and
+  SHA-256. Resume refuses missing, changed and symlinked files. A final
+  journal entry without its newline is discarded after verification.
+  Unpublished files stay on disk and appear in the report. A later write
+  gets a fresh name.
+- `report()` accepts the unit implementation's required answer,
+  attachment and gate roles. It reports missing roles, outstanding
+  restore status, unpublished files and any saved packet exits. Intake
+  refuses empty or unreadable attachments by role. File checks cover
+  availability and byte identity. The owner reviews contents and
+  provenance.
+- File names identify the run mode, and `publish_json()` stamps the
+  corresponding `synthetic` flag. Real intake refuses recorder-named
+  synthetic copies and the evidence tools' `SYNTHETIC` byte marker.
+  `run_packet()` accepts only committed local inputs for the selected
+  unit's fixed offline packet tool and checks the metadata mode before
+  starting it. This Python API saves the report and diagnostics, exit
+  and ordered input hashes.
+
+The U4, U5 and U6 sections below are the remaining design. Unit-specific
+prompts, prerequisite and stop decisions, measurement grouping and restart
+rules, and generation of unit-specific JSON and CSV still need unit
+implementations. This core only reports unfinished or stopped sessions,
+including when an offline packet produces a verdict.
+
 ## Session interface
 
 A future recorder takes a unit and a new run directory outside the
