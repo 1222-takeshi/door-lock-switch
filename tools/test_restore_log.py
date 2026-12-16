@@ -24,6 +24,9 @@ class RestoreLogTest(unittest.TestCase):
             ("boot and sleep", [BOOT, SLEEP], 0, "COMPLETE restore"),
             ("power-on banner and upload noise", [*UPLOAD, POWER_ON, "12:00:00.5 -> " + BOOT, SLEEP], 0, "ignored 2"),
             ("dated timestamps", ["[2026-12-14 23:59:30] " + BOOT, "[2026-12-14 23:59:31] " + SLEEP], 0, "COMPLETE"),
+            # Like bench_log.py: an impossible host timestamp is not an error; the serial message is kept.
+            ("invalid timestamps", ["[2026-13-45 99:99:99] " + BOOT, "25:61:61 -> " + SLEEP], 0, "COMPLETE"),
+            ("invalid timestamp on a stop", ["[2026-13-45 99:99:99] " + BOOT, "99:99:99 " + SLEEP, "[2026-02-30 00:00:00] " + BOOT], 3, "unexpected boot"),
             ("empty", [], 1, "expected boot, found end of capture"),
             ("no sleep", [POWER_ON, BOOT], 1, "expected sleep, found end of capture"),
             ("sleep without boot", [SLEEP], 1, "expected boot, found sleep"),

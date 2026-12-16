@@ -105,7 +105,9 @@ measured interval, a photo of the board and its wiring, the board marking.
 After `tools/bench.sh flash-main PORT`, save the monitor text through `[sleep]`
 and run `python3 tools/restore_log.py restore.txt` (`-` for stdin). It uses the
 boot, sleep and reset rules above and expects at most one planned power-on
-banner, then `[boot]`, then `[sleep]`, and nothing else.
+banner, then `[boot]`, then `[sleep]`, and nothing else. Like `bench_log.py`, it
+strips a leading host timestamp and keeps the serial message even when that
+timestamp is impossible (for example `99:99:99`); restore checks use no timing.
 
 - `0` means that sequence is present.
 - `1` means `[boot]` or `[sleep]` is missing or out of order.
