@@ -110,6 +110,16 @@ class ChecklistTest(unittest.TestCase):
             self.assertNotIn("[x] fake", out)
             self.assertIn("NOT READY", out)
 
+    def test_repeated_port_or_confirm_rejected(self):
+        self.toolchain()
+        for extra in (ALL + ["--port", "/dev/ttyUSB1"], ALL + ["--port=/dev/ttyUSB0"],
+                      ALL + ["--confirm", "photo"]):
+            with self.subTest(extra=extra[len(ALL):]):
+                rc, out = self.run_tool(*extra)
+                self.assertEqual(rc, 2, out)
+                self.assertIn("give each once", out)
+                self.assertNotIn("RESULT", out)
+
     def test_usage_error(self):
         r = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--os", "windows"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)

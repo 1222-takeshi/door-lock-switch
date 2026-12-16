@@ -14,7 +14,7 @@ findings. It never opens or selects a port (--port is echoed as text), never run
 arduino-cli, uploads, installs or modifies files; like preflight it only runs
 `git rev-parse HEAD` and `git status --porcelain`.
 
-Exit 0: ready (all confirmed, no findings). Exit 1: not ready. Exit 2: usage error.
+Exit 0: ready (all confirmed, no findings). Exit 1: not ready. Exit 2: usage error (including repeated --port or duplicate --confirm).
 Tests: python3 tools/test_stage_a_checklist.py (synthetic).
 """
 
@@ -53,7 +53,11 @@ def main(argv=None):
     ap.add_argument("--dev", default="/dev")
     ap.add_argument("--confirm", action="append", default=[], choices=sorted(CONFIRMATIONS))
     ap.add_argument("--port", default="", help="port name the person at the bench states (text only)")
-    a = ap.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    a = ap.parse_args(raw)
+    # Repeats are ambiguous (argparse keeps only the last --port): reject instead of guessing.
+    if len(a.confirm) != len(set(a.confirm)) or sum(t == "--port" or t.startswith("--port=") for t in raw) > 1:
+        ap.error("duplicate --confirm value or repeated --port; give each once")
     pf = load_preflight()
     findings, unconfirmed, lines = [], [], []
     if pf is None:
