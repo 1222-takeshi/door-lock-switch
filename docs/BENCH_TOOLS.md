@@ -14,6 +14,9 @@ and [staged wiring guide](BENCH_WIRING.md).
 | `python3 tools/stage_a_checklist.py` | Reuses preflight with the same overrides. Repeat `--confirm` for each of `photo`, `board`, `gpio35-gnd` and `no-servo` as confirmed. `--port NAME` records the operator's explicit port name as text. | `0` all confirmations supplied and no preflight findings, `1` findings or missing confirmations, `2` usage error or unsupported OS. |
 | `python3 tools/stage_b_checklist.py` | Each flag records a human confirmation. The flags are `--u2-pass`, `--production-restored`, `--power-off-rewiring`, `--resistors`, `--button`, `--servo-leads`, `--common-ground`, `--external-5v-off` and `--photo-review`. With no flags, it lists the pending items. | `0` all confirmations supplied, `2` pending confirmations or usage error. |
 
+Both checklists print a resume note: confirmations apply to one run only. After any interruption (power loss, USB replug, port change, session restart) re-inspect the bench and pass every flag again; earlier runs' confirmations do not carry over. Valid recorded evidence (for example U2) remains evidence but must be rechecked, not discarded.
+
+
 Preflight and the checklists open no serial port. Preflight may report
 unconfirmed details even with exit `0`. Checklist confirmations are operator
 reports. Stage B's exit `0` still carries the wiring guide's instruction to
