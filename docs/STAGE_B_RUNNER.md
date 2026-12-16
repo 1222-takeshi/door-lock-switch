@@ -1,9 +1,18 @@
-# Stage B runner (U3) - design only
+# Stage B runner (U3)
 
-**Status: design for Issue #183. Nothing here is implemented.** There is no
-`tools/stage_b_run.py` yet, so no command below can be run. This page fixes the
-behavior before any code, in the same way
-[the Stage A runner](STAGE_A_RUNNER.md) was designed in #170 and #172.
+**Status: unfinished. Issue #189 implements entry steps b0–b3.** Use a
+terminal and a new directory outside the checkout.
+
+```sh
+python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE
+```
+
+The runner journals the commit, checks the toolchain and the two saved logs,
+collects the typed gates, saves and prints the checklist, and records the port. Type
+`photo-review` and `u3-go` at their gates, then enter the corresponding
+reference on the next line. The run ends with `UNFINISHED` and exit `1`
+after accepting the port. Upload, capture, U3 analysis, rehearsal and resume
+are planned in the design below.
 
 It changes no pass or stop criterion, workflow, firmware or CAD file. The
 criteria stay in the [U3 quickstart](BENCH_QUICKSTART.md#u3---wiring-wake-light-servo-about-30-min)
@@ -34,9 +43,11 @@ and the [wiring guide](BENCH_WIRING.md#b--only-after-u2-passes-and-production-bo
 | Capture | `tools/serial_capture.py --port --out --seconds` | Subprocess, a new file each time. |
 | Analysis | `tools/restore_log.py` (servo-off boot checks), `tools/bench_log.py u3` (cumulative) | Analyzer exit recorded separately from capture and runner exits. |
 | Packet | `tools/u3_packet.py` | Command line printed at the end, never run. |
-| Journal, lock, interruption, child handling, port validation, hashing | `tools/stage_a_run.py` internals | See [Code layout](#code-layout). |
+| Journal, lock, interruption, child handling, port validation, hashing | `tools/bench_runner.py` | Shared with the Stage A runner. |
 
 ## Entry and what the session assumes
+
+Commands for the full runner design:
 
 ```text
 python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE
@@ -267,18 +278,13 @@ never run. It states serial evidence only. A rehearsal prints no packet line.
 | `3` | STOPPED. |
 | `130` | Interrupted. |
 
-## Code layout
-
-Recommendation: the implementation PR first moves the shared pieces of
-`stage_a_run.py` (journal, lock, `Interruption`, child launching and group
-cleanup, port validation, hashing) into one module with no behavior change,
-and `tools/test_stage_a_run.py` must pass unmodified. Stage B then adds
-`tools/stage_b_run.py` and `tools/test_stage_b_run.py`. Importing the Stage A
-script directly would couple Stage B to Stage A's step ids.
-
 ## Synthetic test plan
 
-For the future `tools/test_stage_b_run.py`, in the Stage A style: temporary
+Run `PATH=/usr/bin:/bin python3 tools/test_stage_b_run.py` for the b0–b3
+tests. They use a temporary checkout, a fake home with a stub
+`arduino-cli`, saved synthetic logs and a pseudo-terminal.
+
+For the full runner, in the Stage A style: temporary
 checkout, fake `HOME`, a plain file or FIFO as the port, a stub `arduino-cli`
 first on `PATH`, operator input through a pseudo-terminal, canned serial data
 fed to the real `serial_capture.py` and analyzers. All tool tests, including
@@ -288,9 +294,9 @@ physical result, and the tests open no real port and flash nothing.
 | Test | Asserts |
 |---|---|
 | No TTY | Piped stdin or stdout exits `2`, stub never called. |
-| Prerequisites | Missing or symlinked log, `bench_log.py u2` or `restore_log.py` exit `1` or `3` on the inputs, preflight finding: no gate prompt, no stub call. |
+| Prerequisites | Missing or symlinked log, `bench_log.py u2` or `restore_log.py` exit `1` or `3` on the inputs, or a preflight finding: no gate prompt. An invalid input path or a preflight finding prevents doctor from running. |
 | Gates typed | For each gate word, Enter or a wrong word exits `1` and starts nothing later; no flag, env or file answers one. Wording equals `stage_b_checklist.ITEMS`. |
-| Checklist reuse | `stage_b_checklist.py` runs with exactly nine flags, exit `0`, its output saved once and hashed; a missing gate gives its exit `2` and no later step. |
+| Checklist reuse | `stage_b_checklist.py` runs with exactly nine flags, exit `0`, its output saved once and hashed. An unconfirmed gate prevents the checklist from running. A checklist exit `2` refuses the run before `u3-go`. |
 | Power order | No `servo-power-on` before the upload, the boot check and `u3-go`; `servo-power-off` is required before the USB-cycle prompt; `power-down` after it at the end. |
 | No auto port | No default or env port; invalid names refused; retype mismatch refused; a renamed port at replug needs a typed new name and is journaled. |
 | Upload guard | The stub upload sees a TTY and only the test's pty input writes `UPLOAD`; a source scan finds no `UPLOAD` literal sent to a child; no upload during a capture. |

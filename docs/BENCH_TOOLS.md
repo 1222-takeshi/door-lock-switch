@@ -34,8 +34,10 @@ upload or serial monitor. Exit `0` means the requested sequence completed
 unfinished or upload outcome unknown, `2` refused, `3` stopped and `130`
 interrupted.
 
-A script-led U3 session after Stage A is only a design so far; see the
-[Stage B runner design](STAGE_B_RUNNER.md). No such command exists yet.
+The unfinished [Stage B runner](STAGE_B_RUNNER.md) implements b0–b3.
+Use `python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE`
+in a terminal. It checks the saved Stage A logs, collects gates, saves the
+checklist and records the typed port. It ends before upload with exit `1`.
 
 Both checklists print a resume note: confirmations apply to one run only. After any interruption (power loss, USB replug, port change, session restart) re-inspect the bench and pass every flag again; earlier runs' confirmations do not carry over. Valid recorded evidence (for example U2) remains evidence but must be rechecked, not discarded.
 
@@ -161,6 +163,7 @@ They open no serial port, flash nothing and touch no hardware. Hosted CI
 | `python3 tools/test_cad_manifest_check.py` | The CAD manifest check on edited copies of its inputs. | Checks table consistency only, not part fit. |
 | `python3 tools/test_serial_capture.py` | `serial_capture.py` against a stub `arduino-cli` and a plain file as the port: arguments, timestamps, the time bound, no overwrite and no shell. | Opens no serial port; says nothing about a real board or monitor. |
 | `python3 tools/test_stage_a_run.py` | Exercises s0–s5 on a pseudo-terminal, including upload prompts, bounded retries, observations, stops, interrupt cleanup, recovery, restore-only and rehearsals. | Uses a stub `arduino-cli`, canned logs and a plain file or FIFO for the port. |
+| `python3 tools/test_stage_b_run.py` | Exercises b0–b3 on a pseudo-terminal, including prerequisite failures, typed gates, checklist hashes and interruptions. | Uses a stub `arduino-cli`, saved synthetic logs and a plain file for the port. |
 | `python3 tools/test_evidence_hash.py` | `evidence_hash.py` on made-up indexes: only missing hashes added, existing pins and all other fields unchanged, wrong or null pins and invalid indexes refused, no overwrite. | Tests tool behavior on made-up files. It does not show that any evidence is genuine. |
 
 CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware

@@ -10,20 +10,13 @@ Tests: python3 tools/test_stage_a_run.py (synthetic, pseudo-terminal).
 """
 
 import argparse
-from contextlib import contextmanager
 from dataclasses import dataclass
-import fcntl
-import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shlex
 import signal
-import stat
-import subprocess
 import sys
-import time
 
 TOOLS = Path(__file__).resolve().parent
 BENCH = str(TOOLS / "bench.sh")
@@ -33,7 +26,18 @@ PENDING = "BOARD MAY STILL CARRY THE 60 s BUILD"
 CAPTURES = {"s3": ("u2", [str(TOOLS / "bench_log.py"), "u2"]),
             "s5": ("restore", [str(TOOLS / "restore_log.py")])}
 SHUTDOWN = "switch off any servo power, unplug USB, disconnect external power and report."
-JOURNAL, LOCK = "journal.jsonl", "run.lock"
+# Load by path for isolated mode (-I) and avoid writing into the checkout.
+_common_spec = importlib.util.spec_from_file_location("bench_runner", TOOLS / "bench_runner.py")
+common = importlib.util.module_from_spec(_common_spec)
+_previous = sys.dont_write_bytecode
+try:
+    sys.dont_write_bytecode = True
+    _common_spec.loader.exec_module(common)
+finally:
+    sys.dont_write_bytecode = _previous
+
+Halt, Interruption, Journal = common.Halt, common.Interruption, common.Journal
+acquire_lock, port_problem = common.acquire_lock, common.port_problem
 
 
 def load_confirmations():
@@ -47,226 +51,6 @@ def load_confirmations():
         return dict(module.CONFIRMATIONS)
     finally:
         sys.dont_write_bytecode = previous
-
-
-def fsync_dir(path):
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def acquire_lock(run_dir):
-    """Exclusive create of run.lock holding our PID. Raises FileExistsError if it exists; never removes one."""
-    fd = os.open(os.path.join(run_dir, LOCK), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        os.write(fd, f"{os.getpid()}\n".encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    fsync_dir(run_dir)
-
-
-def lock_owner(path):
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 16:
-        raise Halt(2, "Invalid run.lock.")
-    pid = path.read_bytes().removesuffix(b"\n")
-    if not pid.isdigit() or pid.startswith(b"0") or not 0 < int(pid) < 2**31:
-        raise Halt(2, "Invalid PID in run.lock.")
-    return info.st_dev, info.st_ino, info.st_ctime_ns, int(pid)
-
-
-def stale_lock(path):
-    owner = lock_owner(path)
-    try:
-        os.kill(owner[-1], 0)
-    except ProcessLookupError:
-        return owner
-    except PermissionError:
-        pass
-    raise Halt(2, "Runner PID still exists or cannot be checked.")
-
-
-@contextmanager
-def locked(directory, resume, interruption):
-    # Serialize stale-lock decisions too. A second runner must never unlink
-    # the first one's new lock after waiting at a prompt.
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    path = directory / LOCK
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if resume and os.path.lexists(path):
-            owner = stale_lock(path)
-            print("State not yet verified.", PENDING)
-            answer = interruption.ask(f"Stale run.lock (PID {owner[-1]}). Verify cleanup and confirm "
-                                      "nothing else is using the port. Remove stale lock? (yes/no): ")
-            interruption.check()
-            if answer != "yes" or stale_lock(path) != owner:
-                raise Halt(2, "Stale lock removal declined or lock changed.")
-            path.unlink()
-        acquire_lock(directory)
-        owner = lock_owner(path)
-        try:
-            yield fd
-        finally:
-            if lock_owner(path) == owner:
-                path.unlink()
-                fsync_dir(directory)
-    finally:
-        os.close(fd)
-
-
-class Journal:
-    """Fsync each record. Chain checksums to detect accidental edits and gaps."""
-
-    def __init__(self, run_dir, resume=False):
-        self.seq = 0
-        self.checksum = ""
-        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
-        if not resume:
-            flags |= os.O_CREAT | os.O_EXCL
-        self.fd = os.open(os.path.join(run_dir, JOURNAL), flags, 0o600)
-        info = os.fstat(self.fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            self.close()
-            raise Halt(3, "Journal must be a regular file with one link.")
-        if not resume:
-            fsync_dir(run_dir)
-
-    def digest(self, record):
-        data = json.dumps(record, sort_keys=True).encode()
-        return hashlib.sha256(self.checksum.encode() + data).hexdigest()
-
-    def read(self):
-        records = []
-        with os.fdopen(self.fd, "rb", closefd=False) as stream:
-            for line in stream:
-                try:
-                    record = json.loads(line.decode())
-                except (UnicodeError, json.JSONDecodeError):
-                    if not records or line.endswith(b"\n"):
-                        raise Halt(3, f"Malformed journal line {self.seq + 1}.")
-                    print("Ignoring torn final journal record.")
-                    os.ftruncate(self.fd, stream.tell() - len(line))
-                    os.fsync(self.fd)
-                    break
-                if not isinstance(record, dict) or record.get("seq") != self.seq + 1:
-                    raise Halt(3, f"Invalid journal sequence at record {self.seq + 1}.")
-                checksum = record.pop("checksum", None)
-                if checksum != self.digest(record):
-                    raise Halt(3, f"Invalid journal checksum at record {self.seq + 1}.")
-                self.checksum = checksum
-                self.seq += 1
-                records.append(record)
-                if not line.endswith(b"\n"):
-                    print("Repairing torn final newline after a complete journal record.")
-                    os.write(self.fd, b"\n")
-                    os.fsync(self.fd)
-        if not records or records[0].get("event") != "run_start":
-            raise Halt(3, "Missing run_start.")
-        return records
-
-    def append(self, step, event, **fields):
-        self.seq += 1
-        record = {"seq": self.seq, "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "step": step, "event": event, **fields}
-        self.checksum = record["checksum"] = self.digest(record)
-        data = (json.dumps(record, sort_keys=True) + "\n").encode()
-        if os.write(self.fd, data) != len(data):
-            raise OSError("short journal write")
-        os.fsync(self.fd)
-
-    def close(self):
-        os.close(self.fd)
-
-
-def head():
-    try:
-        commit = subprocess.check_output(["git", "-C", str(TOOLS.parent), "rev-parse", "--verify", "HEAD"],
-                                         timeout=10, text=True).strip()
-    except (OSError, subprocess.SubprocessError) as error:
-        raise Halt(3, "Cannot determine HEAD.") from error
-    if not commit:
-        raise Halt(3, "Empty HEAD.")
-    return commit
-
-
-def port_problem(port):
-    """Reason the typed port is not acceptable, or None. Never opens the port."""
-    if not port:
-        return "empty"
-    if port != port.strip():
-        return "leading or trailing whitespace"
-    if not port.isprintable():
-        return "control characters"
-    if port.upper() == "PORT":
-        return "placeholder PORT"
-    if port.startswith("-"):
-        return "starts with '-' (looks like an option)"
-    if not os.path.exists(port):
-        return "does not exist"
-    return None
-
-
-class Interruption:
-    def __init__(self):
-        self.signum = None
-        self.reading = False
-
-    def handle(self, signum, frame):
-        # Defer interruptions around spawn, journaling and cleanup. Only input needs to be unblocked.
-        if self.signum is None:
-            self.signum = signum
-            if self.reading:
-                raise KeyboardInterrupt
-
-    def check(self):
-        if self.signum is not None:
-            raise KeyboardInterrupt
-
-    def ask(self, prompt):
-        try:
-            self.reading = True
-            self.check()
-            return input(prompt)
-        except EOFError:
-            return None
-        finally:
-            self.reading = False
-
-
-def signal_group(pgid, sig):
-    try:
-        os.killpg(pgid, sig)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def stop_child(child, received):
-    escalation = [signal.SIGTERM, signal.SIGKILL]
-    if received == signal.SIGINT:
-        escalation.insert(0, signal.SIGINT)
-    for sig in escalation:
-        if not signal_group(child.pid, sig):
-            break
-        deadline = time.monotonic() + 0.5
-        while time.monotonic() < deadline:
-            # The shell can exit while its CLI or a compiler still holds the process group.
-            if child.poll() is not None and not signal_group(child.pid, 0):
-                return
-            time.sleep(0.05)
-    try:
-        child.wait(timeout=0.5)
-    except subprocess.TimeoutExpired:
-        print(f"stage_a_run: child PID {child.pid} has not exited after SIGKILL", file=sys.stderr)
-
-
-class Halt(Exception):
-    def __init__(self, status, reason):
-        super().__init__(reason)
-        self.status = status
 
 
 @dataclass
@@ -353,7 +137,7 @@ class Stages:
             print(PENDING)
 
     def check_commit(self):
-        if self.commit != head():
+        if self.commit != common.head(TOOLS.parent):
             raise Halt(3, "HEAD differs from the recorded commit.")
 
     def verify(self):
@@ -402,30 +186,9 @@ class Stages:
 
     def child(self, step, argv, *, capture=False):
         self.check_port(step)
-        journal, interruption = self.journal, self.interruption
-        print(f"{step}: {shlex.join(argv)}", flush=True)
-        journal.append(step, "child_started", argv=argv)
-        interruption.check()
-        try:
-            # Inherit the terminal directly. The runner stays in the foreground to
-            # receive Ctrl-C and can signal the entire isolated child group.
-            env = dict(os.environ, BENCH_DRY_RUN="1") if self.args.dry_run else None
-            child = subprocess.Popen(argv, start_new_session=True, env=env, pass_fds=(self.lock_fd,))
-        except OSError as error:
-            journal.append(step, "child_launch_failed", error=str(error))
-            interruption.check()
-            raise Halt(2, f"Cannot start {argv[0]}: {error.strerror}") from error
-        while interruption.signum is None and child.poll() is None:
-            time.sleep(0.05)
-        if interruption.signum is not None:
-            # Let serial_capture flush buffered lines in finally. Default TERM bypasses it.
-            stop_child(child, signal.SIGINT if capture else interruption.signum)
-        journal.append(step, "child_done", returncode=child.returncode)
-        interruption.check()
-        if signal_group(child.pid, 0):
-            stop_child(child, signal.SIGTERM)
-            raise Halt(3, "Child left processes running. Check the port before reuse.")
-        return child.returncode
+        env = dict(os.environ, BENCH_DRY_RUN="1") if self.args.dry_run else None
+        return common.run_child(self.journal, self.interruption, self.lock_fd,
+                                step, argv, runner="stage_a_run", env=env, capture=capture)
 
     def upload(self, step, command, build):
         if step in self.completed or step in self.rehearsed:
@@ -499,11 +262,8 @@ class Stages:
     def hash_capture(self, path):
         if not os.path.isfile(path) or os.path.islink(path):
             return None
-        sha = hashlib.sha256()
         with open(path, "rb") as data:
-            for chunk in iter(lambda: data.read(65536), b""):
-                sha.update(chunk)
-        self.captures[path] = sha.hexdigest()
+            self.captures[path] = common.hash_stream(data)
         return self.captures[path]
 
     def capture_once(self, step, path, attempt, seconds, observation_only):
@@ -637,7 +397,7 @@ def run(args, confirmations, interruption, lock_fd):
                 raise
             journal.append("core", "resume", restore_only=args.restore_only, restore_pending=stages.restore_pending)
         else:
-            stages.commit = head()
+            stages.commit = common.head(TOOLS.parent)
             journal.append("core", "run_start", commit=stages.commit, dry_run=args.dry_run,
                            restore_only=args.restore_only, restore_pending=stages.restore_pending)
         interruption.check()
@@ -748,7 +508,7 @@ def main(argv=None):
                 return refuse(args, f"cannot create new run directory {args.run_dir}: {error}")
         acquired = False
         try:
-            with locked(args.run_dir, args.resume, interruption) as lock_fd:
+            with common.locked(args.run_dir, interruption, resume=args.resume, pending=PENDING) as lock_fd:
                 acquired = True
                 return run(args, confirmations, interruption, lock_fd)
         except KeyboardInterrupt:
