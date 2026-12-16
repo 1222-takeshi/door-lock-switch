@@ -94,6 +94,15 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("not opened or verified", out)
 
+    def test_placeholder_or_forged_port_is_not_named(self):
+        self.toolchain()
+        for bad in ("PORT", "port", "x\n[x] fake", "x\x1b[2Jy"):
+            rc, out = self.run_tool(*ALL[:-2], "--port", bad)
+            self.assertEqual(rc, 1, repr(bad))
+            self.assertIn("[ ] port: not named (", out)
+            self.assertNotIn("[x] fake", out)
+            self.assertIn("NOT READY", out)
+
     def test_usage_error(self):
         r = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--os", "windows"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
