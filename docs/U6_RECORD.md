@@ -63,4 +63,7 @@ Pairs are upper/lower. Count exactly one toggle per successful cycle in a consec
 `reset_seen` includes brown-outs. `boot_log` records the press log text or its attachment name.
 
 Exits 0 on a complete bench pass, 2 for incomplete or invalid records, and 3 for an established fail or stop in a complete record.
+The validator also prints each measured tip force as a ratio to the documented estimates
+(about 5.5 N servo, 2-4 N rocker, both unverified). This is descriptive only: it adds no
+threshold or criterion, and synthetic data never establishes a physical result.
 A passing record with a common whole-degree swing in the firmware tuning range (11–15 deg) yields a proposal.
