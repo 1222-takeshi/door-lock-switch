@@ -109,10 +109,23 @@ static const float LEVEL_LOW_MIN = 15.0f;  // これ以上：低下／未満：�
 // ---- WiFi通知（スタブ）----
 // 送信先はプレースホルダ。実運用では自分の環境の通知先（Webhook等）に差し替えること。
 // 繰り返し：WiFiは「送るだけ」。受信して何かを操作する機能は作らない（安全要件1）。
-static const bool  WIFI_NOTIFY_ENABLED = false;  // 送信先を設定するまで false
-static const char* WIFI_SSID           = "YOUR_WIFI_SSID";  // TODO: 実環境に合わせて設定
-static const char* WIFI_PASSWORD       = "YOUR_WIFI_PASSWORD";
-static const char* NOTIFY_URL          = "";  // TODO: 通知先URL（空なら送信しない）
+// （NOTIFY_CFG_* はホストテストが差し替えるための既定値。実機では触らない。）
+#ifndef NOTIFY_CFG_ENABLED
+#define NOTIFY_CFG_ENABLED false
+#endif
+#ifndef NOTIFY_CFG_SSID
+#define NOTIFY_CFG_SSID "YOUR_WIFI_SSID"
+#endif
+#ifndef NOTIFY_CFG_PASSWORD
+#define NOTIFY_CFG_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
+#ifndef NOTIFY_CFG_URL
+#define NOTIFY_CFG_URL ""
+#endif
+static const bool  WIFI_NOTIFY_ENABLED = NOTIFY_CFG_ENABLED;  // 送信先を設定するまで false
+static const char* WIFI_SSID           = NOTIFY_CFG_SSID;  // TODO: 実環境に合わせて設定
+static const char* WIFI_PASSWORD       = NOTIFY_CFG_PASSWORD;
+static const char* NOTIFY_URL          = NOTIFY_CFG_URL;  // TODO: 通知先URL（空なら送信しない）
 static const uint32_t WIFI_TIMEOUT_MS  = 10000;
 
 // デバッグ出力（実運用では電池節約のため 0 にしてもよい）
@@ -204,9 +217,17 @@ static void indicateBattery(battery::Level lv) {
 // =====================================================================
 // WiFi通知（スタブ：電池低下／要交換のときだけ、起床時に送る）
 // =====================================================================
+static bool notifyConfigured() {
+  if (!WIFI_NOTIFY_ENABLED) return false;
+  // プレースホルダや空の設定のまま WiFi に接続しない。
+  if (WIFI_SSID[0] == '\0' || strcmp(WIFI_SSID, "YOUR_WIFI_SSID") == 0) return false;
+  if (WIFI_PASSWORD[0] == '\0' || strcmp(WIFI_PASSWORD, "YOUR_WIFI_PASSWORD") == 0) return false;
+  return strncmp(NOTIFY_URL, "https://", 8) == 0 && NOTIFY_URL[8] != '\0';
+}
+
 static void notifyBatteryIfNeeded(battery::Level lv, float pct) {
   if (lv == battery::Level::Ok) return;
-  if (!WIFI_NOTIFY_ENABLED || NOTIFY_URL[0] == '\0') {
+  if (!notifyConfigured()) {
     DBGLN("[notify] 通知は未設定のためスキップ（スタブ）");
     return;
   }
@@ -224,6 +245,9 @@ static void notifyBatteryIfNeeded(battery::Level lv, float pct) {
   }
   // 通知送信（送信のみ）: NOTIFY_URL へ残量だけを JSON で HTTP POST する。
   // 受信して操作する経路は作らない（安全要件1）。
+  // 非有限／範囲外の残量でも (int) 変換が未定義動作にならないよう 0〜100 に丸める。
+  if (!(pct > 0.0f)) pct = 0.0f;
+  if (pct > 100.0f) pct = 100.0f;
   String payload = String("{\"device\":\"door-lock-switch\",\"battery_percent\":") +
                    String((int)(pct + 0.5f)) + ",\"level\":\"" +
                    (lv == battery::Level::Low ? "low" : "replace") + "\"}";

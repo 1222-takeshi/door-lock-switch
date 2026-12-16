@@ -19,6 +19,12 @@ class FirmwareSafetyTest(unittest.TestCase):
             binary = Path(tmp, "test_safety")
             subprocess.run(["g++", "-std=c++11", "-Wall", "-Wextra", "-I", tmp,
                             source, "-o", binary], check=True)
+            for define in ("CASE_PLACEHOLDER", "CASE_PLAINURL"):
+                with self.subTest(define=define):
+                    variant = Path(tmp, define)
+                    subprocess.run(["g++", "-std=c++11", "-Wall", "-Wextra", "-D" + define,
+                                    "-I", tmp, source, "-o", variant], check=True)
+                    subprocess.run([variant, "notify"], check=True, timeout=5, cwd=tmp)
             for case in ("open", "already", "early", "missing", "settled",
                          "timeout", "late", "light", "notify"):
                 with self.subTest(case=case):
