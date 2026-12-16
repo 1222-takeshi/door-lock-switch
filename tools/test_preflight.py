@@ -1,6 +1,6 @@
-"""Synthetic tests for tools/preflight.py: logging git shim, temporary repos,
-a fake /dev, and an audit hook that records every file open and process start
-the tool makes."""
+"""Synthetic tests for tools/preflight.py: logging git and arduino-cli shims,
+temporary repos, fake HOME and /dev, and an audit hook that records every
+file open and process start the tool makes."""
 
 import hashlib
 import json
@@ -71,7 +71,7 @@ class PreflightTest(unittest.TestCase):
 
     def env(self, **extra):
         env = dict(PATH=str(self.bin), HOME=str(self.home), MOCK_LOG=str(self.log), GIT_CONFIG_NOSYSTEM="1",
-                   GIT_CONFIG_GLOBAL=os.devnull)
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CEILING_DIRECTORIES=str(self.tmp.resolve()))
         env.update(extra)
         return env
 
@@ -100,7 +100,25 @@ class PreflightTest(unittest.TestCase):
                 self.assertRegex(ev[1], r"^\('git', \['git', ", ev)
         return r.returncode, r.stdout + r.stderr
 
+    def shim_cli(self):
+        cli = self.bin / "arduino-cli"
+        cli.write_text('#!/bin/sh\nprintf "arduino-cli %s\\n" "$*" >>"$MOCK_LOG"\nmkdir -p "$HOME/.arduino15"\n')
+        cli.chmod(0o755)
+        return cli
+
+    def put(self, rel, text):
+        path = self.home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def make_toolchain_fixture(self, data=".arduino15", user="Arduino"):
+        cli = self.shim_cli()
+        self.put(f"{data}/packages/esp32/hardware/esp32/4.0.0/platform.txt", "name=ESP32 Arduino\n")
+        self.put(f"{user}/libraries/ESP32Servo/library.properties", "name=ESP32Servo\nversion=3.2.1\n")
+        return cli
+
     def test_complete_clean(self):
+        self.make_toolchain_fixture()
         rc, out = self.run_tool()
         self.assertEqual(rc, 0, out)
         for s in (self.head, "worktree   : clean", "present    : tools/bench.sh",
@@ -108,6 +126,7 @@ class PreflightTest(unittest.TestCase):
             self.assertIn(s, out)
 
     def test_dirty_missing_files_and_no_repo(self):
+        self.make_toolchain_fixture()
         (self.repo / "firmware/door_lock.ino").write_text("changed\n")
         (self.repo / "notes.txt").write_text("new\n")
         rc, out = self.run_tool()
@@ -129,13 +148,69 @@ class PreflightTest(unittest.TestCase):
         for word in ("termios", "fcntl", "serial.", "os.open", "socket"):
             self.assertNotIn(word, src)
 
+    def test_missing_toolchain_components_are_findings(self):
+        rc, out = self.run_tool()
+        self.assertEqual(rc, 1, out)
+        findings, unconfirmed = out.split("\nFINDINGS: ", 1)[1].split("\nUNCONFIRMED", 1)
+        self.assertEqual(findings.splitlines()[0], "3", out)
+        for st in ("- arduino-cli: not found", "- esp32 core: no installed copy found",
+                   "- ESP32Servo: no installed copy found"):
+            self.assertIn(st, findings)
+        self.assertIn("\n- none\n", unconfirmed)
+        self.assertIn(f"data dir   : {self.home}/.arduino15 (default)", out)
+        self.assertFalse((self.home / ".arduino15").exists())
+
+    def test_toolchain_read_from_files_without_running_cli(self):
+        cli = self.make_toolchain_fixture()
+        (self.repo / "tools/bench.sh").write_text("VERIFIED_CORE=4.0.0\nVERIFIED_SERVO=3.2.1\n")
+        subprocess.run([REAL_GIT, "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "commit", "-qam", "pins"], env=self.env(), check=True)
+        self.put(".arduino15/packages/esp32/hardware/esp32/3.3.0/platform.txt", "name=ESP32 Arduino\n")
+        self.put("Arduino/libraries/Other/library.properties", "name=Other\nversion=9.9.9\n")
+        rc, out = self.run_tool()
+        self.assertEqual(rc, 0, out)
+        for st in (f"arduino-cli: found at {cli} (not run; version not read)", "esp32 core : 3.3.0, 4.0.0 (verified with 4.0.0)",
+                   "ESP32Servo : 3.2.1 (verified with 3.2.1)",
+                   "UNCONFIRMED (not readable from existing files; not findings)\n- arduino-cli: version not read"):
+            self.assertIn(st, out)
+        self.assertNotIn("arduino-cli", self.log.read_text())
+        self.assertIn(["open", str(self.repo / "tools/bench.sh"), "r"], [e[:3] for e in self.events])
+
+    def test_darwin_layout_config_and_env_override(self):
+        self.shim_cli()
+        data, user = self.tmp / "data", self.tmp / "user"
+        self.put("Library/Arduino15/arduino-cli.yaml", f"board_manager:\n  additional_urls: []\n"
+                 f"directories:\n  data: {data}  # moved\n  user: '{user}'\n")
+        (data / "packages/esp32/hardware/esp32/4.0.0").mkdir(parents=True)
+        (data / "packages/esp32/hardware/esp32/4.0.0/platform.txt").write_text("x\n")
+        (self.home / "Documents/Arduino/libraries/ESP32Servo").mkdir(parents=True)
+        (self.home / "Documents/Arduino/libraries/ESP32Servo/library.properties").write_text(
+            "name=ESP32Servo\nversion=\nauthor=Example\n")
+        rc, out = self.run_tool("darwin", ARDUINO_DIRECTORIES_USER=str(self.home / "Documents/Arduino"))
+        self.assertEqual(rc, 0, out)
+        for st in (f"data dir   : {data} (config)", "user dir   : " + str(self.home / "Documents/Arduino") +
+                   " (env ARDUINO_DIRECTORIES_USER)", "esp32 core : 4.0.0", "ESP32Servo : version not stated"):
+            self.assertIn(st, out)
+        self.assertIn("- ESP32Servo: version not stated in library.properties", out.split("\nUNCONFIRMED", 1)[1])
+        self.put("Library/Arduino15/arduino-cli.yaml", "{directories: {data: /elsewhere}}\n")
+        rc, out = self.run_tool("darwin")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("not readable by this tool; defaults assumed", out.split("\nUNCONFIRMED", 1)[1])
+        self.assertNotIn("arduino-cli ", self.log.read_text())
+
     def test_ports_zero_one_many_listed_never_opened(self):
+        self.make_toolchain_fixture()
+        self.make_toolchain_fixture("Library/Arduino15", "Documents/Arduino")
         rc, out = self.run_tool()
         self.assertIn("ports      : 0 candidate name(s)", out)
         os.mkfifo(self.dev / "ttyUSB0")  # opening a FIFO would block until the timeout
         rc, out = self.run_tool()
         self.assertIn("ports      : 1 candidate name(s)", out)
         self.assertIn(f"candidate  : {self.dev}/ttyUSB0", out)
+        rc, out = self.run_tool(ARDUINO_CONFIG_FILE=str(self.dev / "ttyUSB0"))  # a device is not read as config
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"cli config : none read ({self.dev}/ttyUSB0)", out)
+        self.assertIn("could not be read", out.split("\nUNCONFIRMED", 1)[1])
         for n in ("ttyACM1", "ttyS0", "cu.usbserial-0001", "cu.usbmodem14101", "tty.usbserial-0001", "cu.Bluetooth"):
             os.mkfifo(self.dev / n)
         (self.dev / "serial/by-id").mkdir(parents=True)
