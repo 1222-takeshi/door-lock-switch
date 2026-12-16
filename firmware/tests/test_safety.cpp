@@ -61,6 +61,17 @@ struct Servo {
   void detach() { assert(attached); attached = false; }
 };
 
+#include <cstring>
+#ifdef CASE_PLACEHOLDER
+#define NOTIFY_CFG_ENABLED true
+#define NOTIFY_CFG_URL "https://example.invalid/hook"
+#endif
+#ifdef CASE_PLAINURL
+#define NOTIFY_CFG_ENABLED true
+#define NOTIFY_CFG_SSID "home"
+#define NOTIFY_CFG_PASSWORD "secret"
+#define NOTIFY_CFG_URL "http://example.invalid/hook"
+#endif
 #include "../door_lock.ino"
 
 static std::string scenario;
