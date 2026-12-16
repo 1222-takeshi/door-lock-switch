@@ -41,6 +41,14 @@ English: [../README.md](../README.md)
 - `CONTRIBUTING.md` - 開発プロセス（ロードマップ → Issue → TDD →
   小さいPR → レビュー → マージ）
 
+## ベンチ文書
+
+実機ベンチはまだ実施していません。次の文書から始めてください。
+
+- [ベンチ クイックスタート](BENCH_QUICKSTART.md) - U1〜U6、合格・中止基準（英語）
+- [段階別配線ガイド](BENCH_WIRING.md) - 初回接続を段階ごとに説明（英語）
+- [ベンチツール索引](BENCH_TOOLS.md) - preflight、チェックリスト、packetツール（英語）
+
 ## 状態
 
 施錠シーケンスと残量推定を含むファームウェア骨子は作成済みで、推定
