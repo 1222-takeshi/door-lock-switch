@@ -81,13 +81,39 @@ servo shaft offset were missing from the budget - both are in now.)
   tape under the bracket (shaft at 38 mm) the same travel needs about
   14 deg. The swing is a bench-tuned parameter (U6, range 11-15 deg),
   so print tolerances and tape thickness land inside the tuning range.
-- Force estimate: an SG90-class servo is nominally about 1.8 kg cm at
-  4.8 V, giving about 0.69 kg (about 6.8 N) tangentially at the 26 mm
-  pad; the component normal to the rocker face at the contact angle
-  is about 5.5 N. Wide rockers of this type press with roughly 2-4 N
-  (TBD, measured on the rig), so the margin is about 1.4-2.7x. If the
-  rig shows a shortfall, a shorter spoke variant raises the force at
-  the cost of press margin; re-check the geometry before adopting it.
+- Force estimate (open, see the discrepancy note): an SG90-class servo
+  is nominally about 1.8 kg cm at 4.8 V, giving about 0.69 kg (about
+  6.8 N) tangentially at the 26 mm pad (force at the pad centre, along
+  its arc; it is not the force on the rocker). The earlier text here said
+  "the component normal to the rocker face at the contact angle is about
+  5.5 N" and the margin of about 1.4-2.7x was built on that. Re-derived
+  in `tools/arm_sensitivity.py` (a disc touches the face plane directly
+  below its centre, so the contact normal is the face normal at every
+  swing; spoke angle from the wall direction is 45 deg at rest and
+  about 34 deg at the 11 deg swing):
+  - Projection of the 6.8 N on the wall direction: 6.8 sin(phi) = about
+    3.8 N at the 11 deg swing (about 4.4 N at first touch, 5 deg; 4.8 N
+    at rest). 5.5 N is not reachable this way: it would need phi = 54 deg.
+  - The 5.5 N matches 6.8 cos(phi) at phi of about 36 deg (swing about
+    9 deg), i.e. the component along the face, not normal to it. Its
+    original derivation was not recorded, so that is a likely mix-up, not
+    a confirmed one.
+  - Neither projection is the real contact force. Statics (the contact
+    force acts along the face normal at lever R sin(phi) about the shaft;
+    sliding friction mu adds lever R cos(phi) + 7 mm) gives
+    N = T / (R sin(phi) + mu (R cos(phi) + 7 mm)): about 12 N with no
+    friction at 34 deg, about 7.6 / 6.1 / 4.1 N at mu 0.3 / 0.5 / 1. No
+    friction value is recorded, so N is not determined here; the rig
+    reading (U6) is the evidence. It also ignores the rocker tilt and the
+    real stall torque.
+  - The "about 5.5 N" in the U6 docs and `tools/u6_record.py` is kept
+    unchanged as a legacy figure (so the printed ratios are unchanged)
+    until this is decided; it should not be read as a derived normal
+    force. Wide rockers of this type press with roughly 2-4 N (TBD,
+    measured on the rig), and the margin is therefore not established
+    (for scale, 3.8 N against 2-4 N is about 1.0-1.9x).
+  If the rig shows a shortfall, a shorter spoke variant raises the force
+  at the cost of press margin; re-check the geometry before adopting it.
 
 ## Pusher arm (v1)
 

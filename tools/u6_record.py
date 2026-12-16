@@ -49,7 +49,7 @@ def validate(record):
         if values is not None:
             print(f"{label}, upper/lower: {values[0]} / {values[1]}")
     if force is not None:
-        print("Documented estimates (docs/LIGHT_SWITCH.md): servo about 5.5 N normal to the rocker; "
+        print("Documented estimates (docs/LIGHT_SWITCH.md): legacy servo figure about 5.5 N (derivation unreconciled, not a verified normal force); "
               "wide rockers press with roughly 2-4 N (TBD).")
         for side, value in zip(("upper", "lower"), force):
             print(f"  {side}: measured {value} N = {value / Decimal('5.5'):.2f} x the 5.5 N servo estimate, "

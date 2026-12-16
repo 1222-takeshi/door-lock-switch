@@ -88,8 +88,8 @@ The wall bracket doubles as the rig mount. On the bench board:
    (expected range 11-15 deg); if a pad drags at rest, check the rig
    layout before touching the swing.
 3. Tip force: press the pad against a kitchen scale at the tuned
-   swing and note the reading (design estimate about 5.5 N normal to
-   the face; the rocker needs roughly 2-4 N).
+   swing and note the reading (legacy design figure about 5.5 N, derivation
+   unreconciled, see docs/LIGHT_SWITCH.md; the rocker needs roughly 2-4 N).
 4. Record the tuned swing on each side and the direction-A result. For a
    passing bench record, the [U6 validator](U6_RECORD.md#validate-a-saved-record)
    proposes `LIGHT_PRESS_DELTA_DEG` and `LIGHT_UPPER_PRESS_SIGN` only when
