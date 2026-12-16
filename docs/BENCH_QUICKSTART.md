@@ -118,7 +118,9 @@ timestamp is impossible (for example `99:99:99`); restore checks use no timing.
 
 The 60 s build prints the same boot and sleep lines, so exit `0` cannot show
 which build is running. Confirm that `flash-main` was run and finished. The
-tool does not feed the Stage B flag, a packet or the evidence index.
+tool does not feed the Stage B flag or the evidence index. `python3
+tools/u2_packet.py meta.json capture.txt restore.txt` optionally runs it on the
+saved log and combines the outcomes; the log is still serial evidence only.
 
 ## U3 - wiring, wake, light servo (about 30 min)
 
