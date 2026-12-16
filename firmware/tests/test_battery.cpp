@@ -130,6 +130,21 @@ void testLoadCollapse() {
               100.0f));
 }
 
+void testHybridWithActiveLoad() {
+  const battery::Profile p = battery::alkalineAaX4Profile();
+  const float loadMin = 1.125f;
+
+  // A reading above 1.00 V still collapses with this higher threshold.
+  assert(battery::estimatePercent(p, 6.00f, 1.0625f, 1000.0f, loadMin) ==
+         0.0f);
+  // At the threshold, consumption (50%) limits the voltage estimate (82%).
+  assert(near(battery::estimatePercent(p, 6.00f, loadMin, 1000.0f, loadMin),
+              50.0f));
+  // Above the threshold, voltage (12%) is lower than the count estimate (95%).
+  assert(near(battery::estimatePercent(p, 4.80f, 1.25f, 100.0f, loadMin),
+              12.0f));
+}
+
 void testLevels() {
   using battery::Level;
   // Default thresholds: Ok >= 40, Low >= 15, Replace < 15.
@@ -231,6 +246,7 @@ int main() {
   testConsumedMah();
   testHybridTakesSmaller();
   testLoadCollapse();
+  testHybridWithActiveLoad();
   testLevels();
   testAdjacentBoundaries();
   testAdjacentLevelBoundaries(40.0f, 15.0f);
