@@ -133,7 +133,8 @@ and does not forbid it. It does not alter the pass lines.
 ### Bounds
 
 - Every segment is `--segment-seconds` (default 30, at most 60). Total serial
-  time over a full run is at most 12 captures, so at most 12 minutes at the cap.
+  time over a full run is at most 11 captures (`boot` and `cycle` up to three
+  attempts each, plus one each for `t1` to `t5`), so at most 11 minutes at the cap.
 - `boot` and `cycle` allow three attempts, as in Stage A, with capture only.
   A retry never repeats a tap.
 - **Tap segments allow one attempt.** A tap that happened while the capture was
