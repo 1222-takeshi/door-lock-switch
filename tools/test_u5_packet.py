@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,66 @@ def rows(name, keep_comments=False):  # dropping the SYNTHETIC comment exercises
 
 A, B = rows("u5_initial.csv"), rows("u5_verify_pass.csv")
 HOT = ("6.60,3.000", "6.60,3.400")
+
+
+class U5InputSafetyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "meta").write_text(json.dumps(META))
+        (self.root / "initial").write_text(A)
+        (self.root / "verify").write_text(rows("u5_verify_fail.csv"))
+
+    def packet(self, *args, script=TOOL, driver=(), stdin=""):
+        return subprocess.run([sys.executable, "-I", *driver, script, *args], cwd=self.root,
+                              input=stdin, text=True, capture_output=True, timeout=5)
+
+    def test_firmware_reference_must_also_be_a_file(self):
+        (self.root / "tools").mkdir()
+        for script in (TOOL, HERE / "bench.sh"):
+            shutil.copy(script, self.root / "tools")
+        (self.root / "firmware").mkdir()
+        (self.root / "firmware/door_lock.ino").symlink_to(os.devnull)
+        (self.root / "verify").write_text(B)
+        run = self.packet("meta", "initial", "verify", script="tools/u5_packet.py")
+        self.assertEqual(run.returncode, 2, run.stdout)
+
+    def test_special_files_are_never_opened(self):
+        os.mkfifo(self.root / "ttyUSB0")
+        (self.root / "link").symlink_to("ttyUSB0")
+        for i in range(3):
+            with self.subTest(position=i):
+                args = ["meta", "initial", "verify"]
+                args[i] = "link"  # opening the FIFO would block
+                run = self.packet(*args)
+                self.assertEqual(run.returncode, 2, run.stdout)
+                self.assertIn("saved file", run.stdout)
+
+    def test_calculator_uses_the_hashed_csv_not_inherited_stdin(self):
+        for name in ("verify=0", "-"):
+            with self.subTest(name=name):
+                shutil.copy(self.root / "verify", self.root / name)
+                run = self.packet("meta", "initial", name, stdin="# SYNTHETIC\n" + B)
+                self.assertEqual(run.returncode, 3, run.stdout)
+                self.assertIn("Outcome: RESULT: FAIL", run.stdout)
+
+    def test_replacing_csv_after_hashing_cannot_turn_fail_into_pass(self):
+        driver = """
+import runpy, sys
+from pathlib import Path
+def replace_on_calc(event, args):
+    if event == 'subprocess.Popen':
+        Path('verify').write_bytes(Path('replacement').read_bytes())
+sys.addaudithook(replace_on_calc)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        (self.root / "replacement").write_text("# SYNTHETIC\n" + B)
+        run = self.packet("meta", "initial", "verify", driver=("-c", driver))
+        self.assertEqual((self.root / "verify").read_text(), "# SYNTHETIC\n" + B)
+        self.assertEqual(run.returncode, 3, run.stdout)
+        self.assertIn("Outcome: RESULT: FAIL", run.stdout)
 
 
 class U5PacketTest(unittest.TestCase):

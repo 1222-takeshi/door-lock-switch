@@ -22,7 +22,7 @@ class U2PacketTest(unittest.TestCase):
         self.capture = self.directory / "capture with spaces.txt"
 
     def packet(self, lines=U2, meta=META):
-        self.meta.write_text(json.dumps(meta), encoding="utf-8")
+        self.meta.write_text(meta if isinstance(meta, str) else json.dumps(meta), encoding="utf-8")
         if lines is not None:
             self.capture.write_text("\n".join(lines), encoding="utf-8")
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
@@ -58,6 +58,12 @@ class U2PacketTest(unittest.TestCase):
         self.assertIn("SYNTHETIC", run.stdout)
         self.assertIn("COMPLETE U2 log sequence", run.stdout)
         self.assertNotIn("PASS", run.stdout)
+
+    def test_conflicting_synthetic_flags(self):
+        conflicting = '{"synthetic": true,' + json.dumps(META)[1:]
+        run = self.packet(meta=conflicting)
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertIn("duplicate field synthetic", run.stdout)
 
     def test_invalid_inputs(self):
         cases = ((None, META, "capture"),

@@ -55,18 +55,24 @@ def check_meta(meta):
     return issues
 
 
-def calc(csv, *args):
-    run = subprocess.run(["sh", str(HERE / "bench.sh"), "u5-calc", str(csv), *args],
-                         capture_output=True, text=True, timeout=60)
-    return run.returncode, run.stdout + run.stderr
+def read_saved(path):
+    if not path.is_file():
+        raise ValueError(f"expected a saved file: {path}")
+    return path.read_bytes()
+
+
+def calc(data, *args):
+    run = subprocess.run(["sh", str(HERE / "bench.sh"), "u5-calc", "-", *args],
+                         input=data, capture_output=True, timeout=60)
+    return run.returncode, (run.stdout + run.stderr).decode("utf-8")
 
 
 def fmt(value):
     return format(value, "f")
 
 
-def build(meta, paths):
-    issues, data = [], [p.read_bytes() for p in paths]
+def build(meta, paths, data):
+    issues = []
     digests = [hashlib.sha256(d).hexdigest() for d in data]
     for key, digest in zip(HASHES, digests[1:]):
         if key in meta and meta[key].lower() != digest:
@@ -75,9 +81,9 @@ def build(meta, paths):
         issues.append("INVALID: initial and verification CSV are the same file contents")
     if not meta["synthetic"] and any(b"SYNTHETIC" in d[:1024] for d in data[1:]):
         issues.append("INVALID: CSV content says SYNTHETIC but metadata says synthetic=false")
-    r1 = calc(paths[1], "--cal", fmt(meta["initial_adc_cal"]), "--ratio", fmt(meta["initial_divider_ratio"]),
+    r1 = calc(data[1], "--cal", fmt(meta["initial_adc_cal"]), "--ratio", fmt(meta["initial_divider_ratio"]),
               "--rtop", fmt(meta["r_top_ohm"]), "--rbot", fmt(meta["r_bot_ohm"]))
-    r2 = calc(paths[2], "--verify", "--cal", fmt(meta["verify_adc_cal"]), "--ratio", fmt(meta["verify_divider_ratio"]))
+    r2 = calc(data[2], "--verify", "--cal", fmt(meta["verify_adc_cal"]), "--ratio", fmt(meta["verify_divider_ratio"]))
     for name, (rc, _), ok in (("round 1", r1, (0, 4)), ("round 2", r2, (0, 3))):
         if rc not in ok:
             issues.append(f"INVALID: {name} calculator failed (exit {rc})")
@@ -112,7 +118,7 @@ def build(meta, paths):
     if code == 0:
         out += ["", "## Proposed firmware constants (proposal only; firmware is not edited)", "", "```diff",
                 "--- a/firmware/door_lock.ino", "+++ b/firmware/door_lock.ino"]
-        src = FIRMWARE.read_text(encoding="utf-8")
+        src = read_saved(FIRMWARE).decode("utf-8")
         for name, key in (("ADC_CAL", "verify_adc_cal"), ("DIVIDER_RATIO", "verify_divider_ratio")):
             line = re.search(rf"^static const float {name} *= *([0-9.]+)f;.*$", src, re.M)
             if line and abs(Decimal(line.group(1)) - meta[key]) > TOL:
@@ -129,13 +135,14 @@ def main():
     args = parser.parse_args()
     try:
         paths = [Path(p) for p in (args.metadata, args.initial_csv, args.verify_csv)]
-        meta = json.loads(paths[0].read_text(encoding="utf-8"), parse_int=Decimal, parse_float=Decimal,
+        metadata = read_saved(paths[0])
+        meta = json.loads(metadata.decode("utf-8"), parse_int=Decimal, parse_float=Decimal,
                           object_pairs_hook=unique_object)
         issues = check_meta(meta)
         if issues:
             print(*issues, sep="\n")
             return 2
-        return build(meta, paths)
+        return build(meta, paths, [metadata, read_saved(paths[1]), read_saved(paths[2])])
     except (OSError, ValueError, DecimalException, RecursionError, subprocess.SubprocessError) as error:
         print(f"INVALID: {error}")
         return 2

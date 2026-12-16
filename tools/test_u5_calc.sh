@@ -18,6 +18,9 @@ sed 's/^5.00,2.273,4.98,4.99,4.97/5.00,2.273,4.98,4.99/' "$s/u5_verify_pass.csv"
 expect 0 "candidate from first measurement" "$b" u5-calc "$s/u5_initial.csv"
 expect 0 "verify pass" "$b" u5-calc "$s/u5_verify_pass.csv" --verify --cal 1.0638
 expect 3 "verify fail (0.13 V point)" "$b" u5-calc "$s/u5_verify_fail.csv" --verify --cal 1.0638
+cp "$s/u5_verify_fail.csv" "$tmp/verify=0"
+check_filename() (cd "$tmp" && "$b" u5-calc verify=0 --verify <"$s/u5_verify_pass.csv")
+expect 3 "CSV filename cannot override verify mode" check_filename
 expect 1 "five points rejected" "$b" u5-calc "$tmp/five.csv" --verify
 expect 1 "off-nominal point rejected" "$b" u5-calc "$tmp/offpoint.csv" --verify
 expect 1 "short row rejected" "$b" u5-calc "$tmp/short.csv" --verify

@@ -22,6 +22,9 @@ class ChecklistTest(unittest.TestCase):
         self.repo, self.home, self.bin, self.dev = (self.tmp / n for n in ("repo", "home", "bin", "dev"))
         for d in (self.repo, self.home, self.bin, self.dev):
             d.mkdir()
+        # Include the scripts in the snapshot so normal import cache writes count.
+        shutil.copy(TOOL, self.tmp)
+        shutil.copy(TOOL.with_name("preflight.py"), self.tmp)
         for f in FILES:
             (self.repo / f).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / f).write_text("x\n")
@@ -45,7 +48,7 @@ class ChecklistTest(unittest.TestCase):
 
     def run_tool(self, *extra):
         before = sorted(str(p) for p in self.tmp.rglob("*"))
-        r = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--root", str(self.repo), "--os", "linux",
+        r = subprocess.run([sys.executable, "-I", str(self.tmp / TOOL.name), "--root", str(self.repo), "--os", "linux",
                             "--dev", str(self.dev), *extra], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(before, sorted(str(p) for p in self.tmp.rglob("*")), "tool changed files")
         self.assertFalse((self.home / "ran").exists(), "arduino-cli was run")
