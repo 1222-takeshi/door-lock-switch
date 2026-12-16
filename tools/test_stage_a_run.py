@@ -1,8 +1,10 @@
-"""Synthetic tests for the unfinished Stage A runner through a pseudo-terminal.
+"""Synthetic tests for the Stage A runner through a pseudo-terminal.
 
 They use a temporary checkout and toolchain, a stub arduino-cli, and a plain file or FIFO as the port.
 """
 
+import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from unittest import mock
@@ -22,7 +25,18 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / "stage_a_run.py"
 ITEMS = ("photo", "board", "gpio35-gnd", "no-servo")
+PENDING = "BOARD MAY STILL CARRY THE 60 s BUILD"
+BOOT = "[boot] 電池 87%\n"
+SLEEP = "[sleep] deep sleep へ移行します\n"
+TIMER = "[timer] 電池 87% / 十分\n"
+RESTORE = BOOT + SLEEP
+U2 = RESTORE + (TIMER + "[lock] ドアが開いているため施錠しません\n" + SLEEP) * 2
 sys.dont_write_bytecode = True
+
+
+def controlling_terminal():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
 def load(path, name):
@@ -39,14 +53,14 @@ class Session:
         master, slave = pty.openpty()
         env = dict(test.env, **(env_extra or {}))
         self.proc = subprocess.Popen([sys.executable, "-I", str(test.tools / "stage_a_run.py"), *args], stdin=slave,
-                                     stdout=slave, stderr=slave, env=env, cwd=test.tmp, close_fds=True)
+                                     stdout=slave, stderr=slave, env=env, cwd=test.tmp, preexec_fn=controlling_terminal)
         os.close(slave)
-        self.master, self.text = master, ""
+        self.master, self.text, self.cursor = master, "", 0
         self.addcleanup = test.addCleanup(self.kill)
 
     def read(self, until=None, timeout=15):
         end = time.time() + timeout
-        while time.time() < end and (until is None or until not in self.text):
+        while time.time() < end and (until is None or until not in self.text[self.cursor:]):
             if select.select([self.master], [], [], 0.1)[0]:
                 try:
                     data = os.read(self.master, 4096)
@@ -61,7 +75,8 @@ class Session:
 
     def expect(self, prompt):
         self.read(prompt)
-        assert prompt in self.text, f"no {prompt!r} in {self.text!r}"
+        assert prompt in self.text[self.cursor:], f"no {prompt!r} in {self.text!r}"
+        self.cursor = self.text.index(prompt, self.cursor) + len(prompt)
 
     def send(self, line):
         os.write(self.master, line.encode() + b"\n")
@@ -90,9 +105,11 @@ class RunnerTest(unittest.TestCase):
         self.tools, self.bin, self.home = (self.repo / "tools", self.tmp / "bin", self.tmp / "home")
         for d in (self.tools, self.bin, self.home):
             d.mkdir()
-        for name in ("stage_a_run.py", "stage_a_checklist.py", "preflight.py", "bench.sh"):
+        for name in ("stage_a_run.py", "stage_a_checklist.py", "preflight.py", "bench.sh",
+                     "serial_capture.py", "bench_log.py", "restore_log.py"):
             shutil.copy(HERE / name, self.tools)
-        for name in ("firmware/door_lock.ino", "firmware/battery_estimator.h",
+        self.fixture(self.repo / "firmware/door_lock.ino", "// TIMER_WAKEUP_US = 6ULL * 3600ULL * 1000000ULL;\n")
+        for name in ("firmware/battery_estimator.h",
                      "tools/light_servo_bench/light_servo_bench.ino"):
             self.fixture(self.repo / name, "// synthetic fixture\n")
         self.fixture(self.home / "data/packages/esp32/hardware/esp32/4.0.0/platform.txt", "")
@@ -111,7 +128,8 @@ with (home / "stub-calls").open("a") as calls:
     print(" ".join(args[:2]), file=calls)
 
 if (args[0] == "version" and os.environ.get("HANG") == "doctor"
-        or args[0] == "compile" and os.environ.get("HANG") == "u1"):
+        or args[0] == "compile" and os.environ.get("HANG") == "u1"
+        or args[0] in ("upload", "monitor") and os.environ.get("HANG") == args[0]):
     grandchild = subprocess.Popen([sys.executable, "-c", '''
 import os, signal, time
 from pathlib import Path
@@ -135,6 +153,15 @@ elif args == ["lib", "list"]:
         Path(os.environ["UNLINK_PORT"]).unlink()
 elif args[0] == "compile":
     sys.exit(int(os.environ.get("FAIL") == "u1"))
+elif args[0] == "upload":
+    assert os.isatty(0)
+    sys.exit(int(os.environ.get("FAIL") == "upload"))
+elif args[0] == "monitor":
+    n = (home / "stub-calls").read_text().count("monitor -p")
+    print((home / str(n)).read_text(), end="", flush=True)
+    if "WAIT" in os.environ:
+        (home / "waiting").touch()
+        time.sleep(10)
 else:
     sys.exit(f"unexpected arduino-cli command: {args}")
 """)
@@ -251,7 +278,9 @@ else:
         self.assert_untouched()
 
     def test_run_dir_is_required_and_there_is_no_port_flag(self):
-        for args in ((), ("--run-dir", str(self.run_dir), "--port", str(self.port)), ("--run-dir", str(self.run_dir), "--resume", "x")):
+        run = ("--run-dir", str(self.run_dir))
+        for args in ((), (*run, "--port", str(self.port)), (*run, "--resume", "x"),
+                     (*run, "--dry-run"), (*run, "--restore-only"), (*run, "--allow-reupload", "s2")):
             with self.subTest(args=args):
                 code, text = Session(self, *args).finish()
                 self.assertEqual(code, 2, text)
@@ -352,7 +381,7 @@ else:
         self.assertEqual(code, 2, text)
         self.assertNotIn("port_accepted", (self.run_dir / "journal.jsonl").read_text())
 
-    def test_accepted_port_still_ends_unfinished_with_exit_1(self):
+    def test_retype_mismatch_refused_after_checks(self):
         fifo = self.tmp / "ttyFIFO"
         os.mkfifo(fifo)  # Opening it with no peer would block or fail, so a hang or error shows an open.
         for port in (self.port, fifo):
@@ -361,16 +390,17 @@ else:
                 calls = self.home / "stub-calls"
                 calls.unlink(missing_ok=True)
                 s = self.with_port(port)
+                s.expect("s2: Retype")
+                s.send(str(fifo if port == self.port else self.port))
                 code, text = s.finish()
-                self.assertEqual(code, 1, text)
-                self.assertIn("UNFINISHED", text)
-                self.assertIn("Nothing was uploaded or captured", text)
+                self.assertEqual(code, 2, text)
+                self.assertNotIn(PENDING, text)
                 self.assertLess(text.index("RESULT: READY"), text.index("doctor: OK"))
                 self.assertLess(text.index("doctor: OK"), text.index("U1: both sketches compile"))
                 self.check_calls(self.checklist_call(port), self.bench_call("doctor"), self.bench_call("u1"))
                 self.assertEqual(self.child_results(), [("s0", 0), ("s1", 0), ("s1", 0)])
                 self.assertEqual([r["step"] for r in self.journal() if r["event"] == "step_done"], ["s0", "s1"])
-                self.assertEqual(self.events()[-1], ("run_end", "unfinished"))
+                self.assertEqual(self.events()[-1], ("run_end", "refused"))
                 self.assertEqual(next(r["port"] for r in self.journal() if r["event"] == "port_accepted"), str(port))
                 self.assertEqual(sorted(p.name for p in self.run_dir.iterdir()), ["journal.jsonl"])
                 self.assert_untouched(["version", "core list", "lib list"] * 2 + ["compile --fqbn"] * 2)
@@ -430,6 +460,227 @@ else:
         self.assertEqual(self.child_results(), [("s0", 0), ("s1", 0)])
         self.assertEqual(self.events()[-2:], [("port_lost", None), ("run_end", "stopped")])
 
+    # Upload, capture and observation
+
+    def records(self, event):
+        return [r for r in self.journal() if r["event"] == event]
+
+    def upload(self, s, step="s2", answer="UPLOAD"):
+        s.expect(f"{step}: Retype")
+        s.send(str(self.port))
+        s.expect("Type UPLOAD to continue")
+        self.assertTrue(self.records("upload_started")[-1]["restore_pending"])
+        s.send(answer)
+
+    def observe(self, s, u2=True, stop=None):
+        for prompt in ("heat or smell", "buzzing", "moving", "LED"):
+            s.expect(prompt)
+            if stop == prompt:
+                s.send("yes")
+                return
+            s.send("no")
+        if u2:
+            s.expect("interval")
+            s.send("60.2 s")
+
+    def captures(self, *logs, extra=(), **env):
+        (self.home / "stub-calls").unlink(missing_ok=True)
+        for i, log in enumerate(logs, 1):
+            (self.home / str(i)).write_text(log)
+        s = self.start(*extra, env_extra={"FQBN": "test:esp32:board", **env})
+        self.at_port(s)
+        s.send(str(self.port))
+        self.upload(s)
+        return s
+
+    def assert_pending(self, s, status):
+        code, screen = s.finish()
+        self.assertEqual(code, status, screen)
+        self.assertIn(PENDING, screen)
+        self.assertTrue(self.journal()[-1]["restore_pending"])
+        self.assertFalse((self.run_dir / "run.lock").exists())
+        if status == 3:
+            self.assertIn("STOPPED", screen)
+        if status == 3 or self.events()[-1][1] == "unknown_upload":
+            self.assertIn("switch off any servo power, unplug USB, disconnect external power and report", screen)
+
+    def test_complete_with_retries_uses_actual_files_and_hashes(self):
+        self.run_dir = self.tmp / "run with space"
+        s = self.captures(BOOT, U2, BOOT, RESTORE, extra=("--u2-seconds", "10", "--restore-seconds", "5"))
+        for step in ("s3", "s5"):
+            if step == "s5":
+                self.upload(s, "s4")
+            self.observe(s, step == "s3")
+            s.expect("Retry")
+            s.send("yes")
+            self.observe(s, step == "s3")
+        code, screen = s.finish()
+        self.assertEqual(code, 0, screen)
+        self.assertNotIn(PENDING, screen)
+        self.assertIn("EN/reset", screen)
+        self.assertIn("FQBN=test:esp32:board", screen)
+        self.assertIn("Serial evidence only", screen)
+        self.assertIn(f"python3 tools/u2_packet.py meta.json '{self.run_dir}/u2-capture-02.txt' "
+                      f"'{self.run_dir}/restore-capture-02.txt'", screen)
+        self.assertEqual([r["step"] for r in self.records("step_done")], [f"s{i}" for i in range(6)])
+        self.assertFalse(self.journal()[-1]["restore_pending"])
+        self.assertEqual([r["returncode"] for r in self.records("upload_done")], [0, 0])
+        self.assertEqual([r["argv"][1:] for r in self.records("upload_started")],
+                         [["u2", str(self.port)], ["flash-main", str(self.port)]])
+        self.assertEqual([r["returncode"] for r in self.records("capture_done")], [1]*4)
+        self.assertEqual([r["returncode"] for r in self.records("analysis_done")], [1, 0, 1, 0])
+        self.assertEqual([r["answer"] for r in self.records("observation")],
+                         (["no"] * 4 + ["60.2 s"]) * 2 + ["no"] * 8)
+        self.assertEqual([r["argv"][-1] for r in self.records("child_started")
+                          if "serial_capture.py" in r["argv"][1]], ["10", "10", "5", "5"])
+        self.assertEqual([r["path"] for r in self.records("capture_started")],
+                         [r["path"] for r in self.records("capture_done")])
+        for record in self.records("capture_done"):
+            path = Path(record["path"])
+            self.assertEqual(path.parent, self.run_dir)
+            self.assertEqual(record["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertIn(record["sha256"], screen)
+        self.assert_untouched(["version", "core list", "lib list"] * 2 + ["compile --fqbn"] * 2
+                              + ["compile --fqbn", "upload -p", "monitor -p", "monitor -p"] * 2)
+
+    def test_full_duration_with_restore_observation_stop(self):
+        s = self.captures(U2, RESTORE, extra=("--u2-seconds", "1", "--restore-seconds", "1"), WAIT="1")
+        self.observe(s)
+        self.upload(s, "s4")
+        self.observe(s, u2=False, stop="moving")
+        self.assert_pending(s, 3)
+        self.assertEqual([r["returncode"] for r in self.records("capture_done")], [0, 0])
+        self.assertEqual([r["returncode"] for r in self.records("analysis_done")], [0, 0])
+        self.assertNotIn("u2_packet.py", s.text)
+
+    def test_capture_exit_two_stops_analyzer_exit_two_refuses(self):
+        for tool, status in (("serial_capture.py", 3), ("bench_log.py", 2)):
+            self.run_dir = self.tmp / tool
+            s = self.with_port()
+            s.expect("s2: Retype")
+            (self.home / "1").write_text(U2)
+            script = self.tools / tool
+            script.write_text("raise SystemExit(2)\n")
+            s.send(str(self.port))
+            s.expect("Type UPLOAD")
+            s.send("UPLOAD")
+            self.assert_pending(s, status)
+            self.assertEqual(self.child_results()[-1], ("s3", 2))
+            self.assertFalse(self.records("observation"))
+            shutil.copy(HERE / tool, script)
+
+    def test_duration_limits(self):
+        for flag, value in (("--u2-seconds", "181"), ("--restore-seconds", "31"), ("--u2-seconds", "601"),
+                            ("--restore-seconds", "0"), ("--u2-seconds", "nan"), ("--u2-seconds", "-1")):
+            self.assertEqual(self.start(flag, value).finish()[0], 2)
+            self.assertFalse(self.run_dir.exists())
+
+    def test_cancel_or_failure_is_unknown_no_retry(self):
+        for answer in ("no", "UPLOAD"):
+            self.run_dir = self.tmp / answer
+            s = self.with_port(env_extra={"FAIL": "upload"})
+            self.upload(s, answer=answer)
+            self.assert_pending(s, 1)
+            self.assertEqual(self.events()[-1], ("run_end", "unknown_upload"))
+            self.assertEqual(self.records("upload_done")[0]["returncode"], 1)
+            self.assertEqual((self.home / "stub-calls").read_text().count("upload -p"), int(answer == "UPLOAD"))
+            self.assertFalse(self.records("capture_started"))
+
+    def test_s4_retype_cancel_and_lost_port(self):
+        for case, code in (("mismatch", 2), ("cancel", 1), ("lost", 3)):
+            self.run_dir = self.tmp / case
+            s = self.captures(U2)
+            self.observe(s)
+            if case == "cancel":
+                self.upload(s, "s4", "cancel")
+            else:
+                s.expect("s4: Retype")
+                if case == "lost":
+                    self.port.unlink()
+                s.send(str(self.tmp if case == "mismatch" else self.port))
+            self.assert_pending(s, code)
+            self.assertEqual(len(self.records("upload_started")), 2 if case == "cancel" else 1)
+            self.assertEqual(len(self.records("capture_started")), 1)
+
+    def test_stop_from_early_capture_or_empty_file(self):
+        for i, log in enumerate(("[lock] unexpected", BOOT * 2, "Brownout detector was triggered", "")):
+            self.run_dir = self.tmp / f"log{i}"
+            self.assert_pending(self.captures(log), 3)
+            self.assertEqual(len(self.records("capture_started")), 1)
+            self.assertEqual(len(self.records("upload_started")), 1)
+            if log:
+                self.assertEqual(self.records("analysis_done")[0]["returncode"], 3)
+
+    def test_restore_stop_and_default_durations(self):
+        s = self.captures(U2, RESTORE + TIMER)
+        self.observe(s)
+        self.upload(s, "s4")
+        self.assert_pending(s, 3)
+        self.assertEqual([r["argv"][-1] for r in self.records("child_started")
+                          if "serial_capture.py" in r["argv"][1]], ["180", "30"])
+        self.assertEqual([r["returncode"] for r in self.records("analysis_done")], [0, 3])
+
+    def test_stop_observations_and_missing_answer(self):
+        for prompt in ("heat or smell", "buzzing", "moving", "invalid"):
+            self.run_dir = self.tmp / prompt
+            s = self.captures(U2)
+            if prompt == "invalid":
+                s.expect("heat or smell")
+                s.send("")
+                self.assert_pending(s, 1)
+            else:
+                self.observe(s, stop=prompt)
+                self.assert_pending(s, 3)
+                self.assertEqual(self.records("observation")[-1]["answer"], "yes")
+            self.assertEqual(len(self.records("upload_started")), 1)
+
+    def test_three_incomplete_or_declined_retry(self):
+        for count in (1, 3):
+            self.run_dir = self.tmp / f"attempts{count}"
+            s = self.captures(BOOT, BOOT, BOOT)
+            for _ in range(min(count, 2)):
+                self.observe(s)
+                s.expect("Retry")
+                s.send("yes" if count == 3 else "no")
+            self.assert_pending(s, count)
+            self.assertEqual(len(self.records("capture_started")), count)
+            self.assertEqual(len(self.records("upload_started")), 1)
+
+    def test_existing_file_stops_capture(self):
+        s = self.with_port()
+        s.expect("s2: Retype")
+        path = self.run_dir / "u2-capture-01.txt"
+        path.write_text(U2)
+        s.send(str(self.port))
+        s.expect("Type UPLOAD")
+        s.send("UPLOAD")
+        self.assert_pending(s, 3)
+        self.assertEqual(path.read_text(), U2)
+        self.assertFalse(self.records("analysis_done"))
+
+    def test_ctrl_c_at_bench_prompt(self):
+        s = self.with_port()
+        s.expect("s2: Retype")
+        s.send(str(self.port))
+        s.expect("Type UPLOAD")
+        os.write(s.master, b"\x03")
+        self.assert_pending(s, 130)
+        self.assertEqual(self.events()[-1], ("interrupted", None))
+        self.assertFalse(self.records("capture_started"))
+
+    def test_term_keeps_partial_capture_without_analysis(self):
+        s = self.captures(BOOT, WAIT="1")
+        deadline = time.monotonic() + 5
+        while not (self.home / "waiting").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue((self.home / "waiting").exists())
+        s.proc.terminate()
+        self.assert_pending(s, 130)
+        path = self.run_dir / "u2-capture-01.txt"
+        self.assertIn(BOOT, path.read_text())
+        self.assertEqual(self.records("capture_interrupted")[0]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertFalse(self.records("analysis_done"))
+
     # lock and journal
 
     def test_lock_exists_while_running_and_is_released(self):
@@ -479,9 +730,11 @@ else:
         s = self.start()
         self.at_port(s)
         s.send(str(self.port))
+        s.expect("s2: Retype")
+        s.send("")
         s.finish()
         text = (self.run_dir / "journal.jsonl").read_text().lower()
-        for word in ("pass", "synthetic", "sha256", "success"):
+        for word in ("pass", "synthetic", "success"):
             self.assertNotIn(word, text)
 
     # interruption
@@ -499,14 +752,17 @@ else:
                 self.assertFalse((self.run_dir / "run.lock").exists())
                 self.assertNotIn("port_accepted", (self.run_dir / "journal.jsonl").read_text())
 
-    def test_signals_stop_the_build_group_even_if_grandchild_ignores_them(self):
-        for command in ("doctor", "u1"):
+    def test_signals_stop_the_child_group_even_if_grandchild_ignores_them(self):
+        for command in ("doctor", "u1", "upload", "monitor"):
             for sig in (signal.SIGINT, signal.SIGTERM):
                 with self.subTest(command=command, sig=sig.name):
                     self.run_dir = self.tmp / f"{command}-{sig.name}"
                     ready = self.home / "grandchild"
                     ready.unlink(missing_ok=True)
                     session = self.with_port(env_extra={"HANG": command})
+                    later = command in ("upload", "monitor")
+                    if later:
+                        self.upload(session)
                     deadline = time.monotonic() + 5
                     while not ready.exists() and time.monotonic() < deadline and session.proc.poll() is None:
                         time.sleep(0.02)
@@ -515,7 +771,11 @@ else:
                     expected = [self.checklist_call(), self.bench_call("doctor")]
                     if command == "u1":
                         expected.append(self.bench_call("u1"))
-                    self.check_calls(*expected)  # The starts are recorded while the child is still running.
+                    if later:
+                        event = "upload_started" if command == "upload" else "capture_started"
+                        self.assertTrue(self.records(event)[-1]["restore_pending"])
+                        expected = [(r["step"], r["argv"]) for r in self.records("child_started")]
+                    self.check_calls(*expected)  # Starts are recorded while the child is still running.
                     self.assertTrue((self.run_dir / "run.lock").exists())
                     started = time.monotonic()
                     session.proc.send_signal(sig)
@@ -523,6 +783,7 @@ else:
                     session.proc.send_signal(sig)
                     code, screen = session.finish()
                     self.assertEqual(code, 130, screen)
+                    self.assertEqual(PENDING in screen, later)
                     self.assertLess(time.monotonic() - started, 5)
                     for pid in pids:
                         status = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True,
@@ -539,13 +800,10 @@ else:
     def test_source_does_not_automate_terminal_input_or_upload(self):
         source = TOOL.read_text()
         code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
-        for needle in (r"os\.system", r"os\.exec", r"os\.spawn", r"os\.fork", r"\bpty\b", r"UPLOAD", r"\.communicate\("):
+        for needle in (r"os\.system", r"os\.exec", r"os\.spawn", r"os\.fork", r"\bpty\b", r"UPLOAD",
+                       r"\.communicate\(", r"stdin\s*=", r"input\s*=", r"\.stdin\.write"):
             with self.subTest(needle=needle):
                 self.assertIsNone(re.search(needle, code.split('"""', 2)[2]), needle)
-
-    def test_no_stage_a_step_exit_zero(self):
-        # Exit 0 means a complete run; the core can never claim it.
-        self.assertIsNone(re.search(r"return 0\b|sys\.exit\(0\)", TOOL.read_text()))
 
 
 if __name__ == "__main__":
