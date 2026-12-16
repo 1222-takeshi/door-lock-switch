@@ -115,6 +115,27 @@ class EvidenceIndexTest(unittest.TestCase):
         self.check(self.mutate(lambda u: u["U2"].update(status="passed")), 2, "unknown status 'passed'")
         self.check(self.mutate(lambda u: u["U2"].update(status="not_run")), 2, "not_run must not list")
 
+    def test_recorded_at_format_and_order(self):
+        def stamp(unit, value, i=0):
+            return lambda u: u[unit]["artifacts"][i].update(recorded_at=value)
+        self.check(self.mutate(stamp("U2", "2026-01-05T10:00:00Z")), 0)
+        for bad in ("yesterday", "2026-01-05T10:00:00", 5, None, ""):
+            with self.subTest(bad=bad):
+                self.check(self.mutate(stamp("U2", bad)), 2, "recorded_at must be")
+
+        def both(u2, u3):
+            def f(u):
+                u["U2"]["artifacts"][0].update(recorded_at=u2)
+                u["U3"]["artifacts"][0].update(recorded_at=u3)
+            return self.mutate(f)
+        self.check(both("2026-01-05T10:00:00Z", "2026-01-05T10:00:00+00:00"), 0)
+        self.check(both("2026-01-05T10:00:00Z", "2026-01-05T09:59:59Z"), 2,
+                   "U3: has evidence recorded before the earliest U2 evidence")
+        # offsets are compared as instants: 09:00-02:00 is 11:00Z, after U2
+        self.check(both("2026-01-05T10:00:00Z", "2026-01-05T09:00:00-02:00"), 0)
+        # one-sided timestamps are not an order claim
+        self.check(self.mutate(stamp("U3", "2020-01-01T00:00:00Z")), 0)
+
     def test_non_object_artifacts_are_invalid(self):
         for bad in ("u2.jpg", 5, None, ["photo", "u2.jpg"], True, 1.5):
             with self.subTest(bad=bad):
