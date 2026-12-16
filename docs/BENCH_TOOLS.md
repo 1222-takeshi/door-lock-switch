@@ -80,8 +80,9 @@ the upload command. Follow the quickstart for when to use each sketch.
 
 ## Saved records and packets
 
-See the [U4–U6 recording session design](U4_U6_SESSIONS.md) for the proposed
-guided recorder and its use of these tools.
+Use `python3 -B tools/session_recorder.py` to create or resume a shared
+U4–U6 journal. See the [recorder core and session design](U4_U6_SESSIONS.md)
+for the CLI, recovery behavior and planned measurement flows.
 
 | Unit and command | Saved inputs and report | Exit codes |
 |---|---|---|
@@ -173,6 +174,7 @@ They open no serial port, flash nothing and touch no hardware. Hosted CI
 | `python3 tools/test_serial_capture.py` | `serial_capture.py` against a stub `arduino-cli` and a plain file as the port: arguments, timestamps, the time bound, no overwrite and no shell. | Opens no serial port; says nothing about a real board or monitor. |
 | `python3 tools/test_stage_a_run.py` | Exercises s0–s5 on a pseudo-terminal, including upload prompts, bounded retries, observations, stops, interrupt cleanup, recovery, restore-only and rehearsals. | Uses a stub `arduino-cli`, canned logs and a plain file or FIFO for the port. |
 | `python3 tools/test_stage_b_run.py` | Exercises b0–b11 on a pseudo-terminal: prerequisite failures, typed gates and port, the upload hand-off, bounded captures and retries, tap and observation stops, the combined file, power gates and interruptions. | Uses a stub `arduino-cli`, canned serial data, saved synthetic logs and plain files for the ports. It opens no real port and shows nothing about any wiring, servo, supply or board. |
+| `python3 tools/test_session_recorder.py` | Checks the U4–U6 recorder core in temporary directories, including typed inputs, STOP and restore, file integrity, recovery and offline packet dispatch. | Uses synthetic inputs and makes no bench measurement. |
 | `python3 tools/test_evidence_hash.py` | `evidence_hash.py` on made-up indexes: only missing hashes added, existing pins and all other fields unchanged, wrong or null pins and invalid indexes refused, no overwrite. | Tests tool behavior on made-up files. It does not show that any evidence is genuine. |
 
 CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware
