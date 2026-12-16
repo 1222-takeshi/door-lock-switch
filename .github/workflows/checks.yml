@@ -54,6 +54,9 @@ jobs:
       - name: Synthetic U5 acceptance packet tests
         run: python3 tools/test_u5_packet.py
 
+      - name: Synthetic U5 index/packet cross-check tests
+        run: python3 tools/test_u5_crosscheck.py
+
       - name: Synthetic Stage A preflight tests
         run: python3 tools/test_preflight.py
 
