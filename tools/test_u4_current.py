@@ -15,7 +15,8 @@ class U4CurrentTest(unittest.TestCase):
         record = dict(a=row, b=b, c="not built")
         timer = dict(configuration="c", peak_ma=120, duration_s=0.5, flash_main_restored=True)
         cases = (
-            (record, 0, "a PASS", "c NOT BUILT", "standing drain only"),
+            (record, 0, "a PASS", "c NOT BUILT", "standing drain only",
+         "= sleep 4.8 + timer 0 + light 0 + notifications 0 mAh/day"),
             (dict(record, b=dict(b, steady_ma=1.0)), 1, "b CONDITIONAL"),
             (dict(record, b=dict(b, steady_ma=0.201)), 1, "b CONDITIONAL"),
             (dict(record, b=dict(b, readings_ma=[0.2] * 4 + [1.001])), 3, "b FAIL"),
@@ -35,7 +36,8 @@ class U4CurrentTest(unittest.TestCase):
             (dict(record, usage=dict(light_presses_per_day=5)), 2, "MISSING usage.notifications_per_day"),
             (dict(record, a=dict(row, steady_ma=[0.1, 0.2]),
                   usage=dict(light_presses_per_day=5, notifications_per_day=2)),
-             0, "8.6 mAh/day -> 232.6 / 220.9 days", "11.0 mAh/day -> 181.8 / 172.7 days"),
+             0, "8.6 mAh/day -> 232.6 / 220.9 days",
+             "= sleep 2.4 + timer 1.2 + light 2.0 + notifications 3.0 mAh/day", "no self-discharge", "11.0 mAh/day -> 181.8 / 172.7 days"),
         )
         for payload, code, *expected in cases:
             with self.subTest(payload=payload):

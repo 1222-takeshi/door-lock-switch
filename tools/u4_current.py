@@ -70,23 +70,29 @@ def timer_report(timer, last):
 
 
 def sensitivity(record, bounds):
-    event_drain = Decimal(0)
+    event_drain = timer_part = light_part = wifi_part = Decimal(0)
     scenario = "standing drain only"
     if "usage" in record:
         usage = field(record, "usage", lambda value: isinstance(value, dict))
         light = field(usage, "light_presses_per_day", nonnegative, "usage.")
         wifi = field(usage, "notifications_per_day", nonnegative, "usage.")
         timer_wakes = 4
-        event_drain = timer_wakes * Decimal("0.3") + light * Decimal("0.4") + wifi * Decimal("1.5")
+        timer_part, light_part, wifi_part = timer_wakes * Decimal("0.3"), light * Decimal("0.4"), wifi * Decimal("1.5")
+        event_drain = timer_part + light_part + wifi_part
         scenario = (f"daily events at placeholder costs ({timer_wakes} timer wakes × 0.3 mAh, "
                     f"{light} light presses × 0.4 mAh, {wifi} Low/Replace notifications × 1.5 mAh)")
     print(f"Battery sensitivity (not measured lifetime), {scenario}")
     print("  2000 mAh alkaline AA x4 / 1900 mAh NiMH AA x5")
+    print("  Assumptions: nominal capacity fully usable, no self-discharge, temperature or cutoff derating;")
+    print("  the recorded steady value is held constant for 24 h; event costs are placeholders, not measured;")
+    print("  days = capacity / (24 h x steady mA + event mAh/day). Descriptive arithmetic only.")
     for config, endpoints in bounds.items():
         for current in sorted(set(endpoints)):
             drain = 24 * current + event_drain
             days = " / ".join(f"{capacity / drain:.4g}" for capacity in (2000, 1900)) if drain else "unbounded"
             print(f"  {config} at {current} mA -> {drain:.4g} mAh/day -> {days} days")
+            print(f"    = sleep {24 * current:.4g} + timer {timer_part:.4g} + light {light_part:.4g}"
+                  f" + notifications {wifi_part:.4g} mAh/day")
 
 
 def analyze(record):
