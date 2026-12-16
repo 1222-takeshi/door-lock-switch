@@ -62,27 +62,29 @@ def main(argv=None):
     except OSError as error:
         parser.error(f"cannot create {args.out}: {error}")
 
-    count, early = 0, None
+    count = 0
     with out:
         monitor = subprocess.Popen([cli, "monitor", "-p", args.port, "-c", "baudrate=115200"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
         lines = queue.Queue()
         reader = threading.Thread(target=pump, args=(monitor.stdout, lines), daemon=True)
+        deadline, eof = time.monotonic() + args.seconds, False
         reader.start()
-        deadline, ended = time.monotonic() + args.seconds, False
         try:
-            while not ended:
+            while (remaining := deadline - time.monotonic()) > 0:
                 try:
-                    item = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                    item = lines.get(timeout=remaining)
                 except queue.Empty:
                     break
                 if item is None:
-                    ended, early = True, monitor.wait()
+                    eof = True
                     break
                 out.write(f"{stamp(item[0])} {item[1]}\n")
                 count += 1
         finally:
-            if monitor.poll() is None:
+            # EOF can precede process exit, or a helper can keep the pipe open.
+            exited = monitor.poll() is not None
+            if not exited:
                 monitor.terminate()
                 try:
                     monitor.wait(timeout=5)
@@ -90,7 +92,7 @@ def main(argv=None):
                     monitor.kill()
                     monitor.wait()
             reader.join(timeout=2)
-            while not ended:  # lines (and a final partial line) buffered at stop
+            while not eof:  # lines (and a final partial line) buffered at stop
                 try:
                     item = lines.get_nowait()
                 except queue.Empty:
@@ -99,9 +101,9 @@ def main(argv=None):
                     break
                 out.write(f"{stamp(item[0])} {item[1]}\n")
                 count += 1
-    if early is not None:
-        print(f"serial_capture: monitor ended early (exit {early}) after {count} line(s); partial capture kept: {args.out}",
-              file=sys.stderr)
+    if eof or exited:
+        print(f"serial_capture: monitor ended early (exit {monitor.returncode}) after {count} line(s); "
+              f"partial capture kept: {args.out}", file=sys.stderr)
         return 1
     print(f"serial_capture: {count} line(s) in {args.seconds:g} s saved to {args.out}")
     return 0

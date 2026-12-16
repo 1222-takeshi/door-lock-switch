@@ -57,6 +57,19 @@ class RestoreLogTest(unittest.TestCase):
                              capture_output=True, encoding="utf-8")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_file_and_stdin_agree_on_bom_and_mixed_line_endings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / "restore.txt"
+            data = f"\ufeff{BOOT}\r\n{SLEEP}\nnoise\rRebooting...".encode()
+            saved.write_bytes(data)
+            for source in (str(saved), "-"):
+                with self.subTest(source=source):
+                    run = subprocess.run([sys.executable, str(ANALYZER), source],
+                                         input=data, capture_output=True)
+                    self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                    self.assertIn(b"STOP at line 4", run.stdout)
+                    self.assertIn(b"ignored 1 unknown", run.stdout)
+
     def test_file_argument_and_unreadable_file(self):
         with tempfile.TemporaryDirectory() as directory:
             saved = Path(directory) / "restore.txt"

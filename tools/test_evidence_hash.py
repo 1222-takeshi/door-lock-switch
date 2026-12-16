@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -139,6 +140,23 @@ class EvidenceHashTest(unittest.TestCase):
         out = self.refused(make(), "already exists")
         self.assertEqual((self.base / "out.json").read_text(encoding="utf-8"), "keep me")
         self.assertIn("out.json", out)
+
+    @unittest.skipUnless(os.name == "posix", "requires a file size limit")
+    def test_failed_flush_leaves_no_partial_index(self):
+        def limit_output():
+            import resource
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+        index = make(synthetic=True)
+        for entry in index["units"].values():
+            entry.update(status="not_run", artifacts=[])
+        source, out = self.base / "index.json", self.base / "out.json"
+        source.write_text(json.dumps(index), encoding="utf-8")
+        run = subprocess.run([sys.executable, "-B", str(TOOL), source, "--out", out],
+                             capture_output=True, preexec_fn=limit_output)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertFalse(out.exists())
+        self.assertEqual(json.loads(source.read_text(encoding="utf-8")), index)
 
     def test_output_cannot_be_the_input_or_a_symlink(self):
         self.refused(make(), "already exists", out="index.json")
