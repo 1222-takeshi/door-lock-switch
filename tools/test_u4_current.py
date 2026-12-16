@@ -33,6 +33,7 @@ class U4CurrentTest(unittest.TestCase):
             (dict(record, a=dict(row, steady_ma=[0.4, 0.2])), 2, "INVALID a.steady_ma"),
             (dict(record, c=c, timer=timer), 0, "c PASS", "120 mA", "0.5 s"),
             (dict(record, timer=timer), 2, "INVALID timer.configuration"),
+            (dict(record, timer=dict(timer, configuration="b")), 0, "b timer", "120 mA", "0.5 s"),
             (dict(record, usage=dict(light_presses_per_day=5)), 2, "MISSING usage.notifications_per_day"),
             (dict(record, a=dict(row, steady_ma=[0.1, 0.2]),
                   usage=dict(light_presses_per_day=5, notifications_per_day=2)),
