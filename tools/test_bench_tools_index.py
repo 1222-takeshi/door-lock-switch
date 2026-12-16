@@ -15,6 +15,7 @@ EXPECTED_COMMANDS = {
     "tools/stage_a_checklist.py",
     "tools/stage_b_checklist.py",
     "tools/bench_log.py",
+    "tools/restore_log.py",
     "tools/serial_capture.py",
     "tools/u2_packet.py",
     "tools/u3_packet.py",
@@ -30,12 +31,14 @@ EXPECTED_COMMANDS = {
     "tools/test_synthetic_bundle_e2e.py",
     "tools/test_firmware_safety.py",
     "tools/test_cad_manifest_check.py",
+    "tools/test_restore_log.py",
+    "tools/test_serial_capture.py",
 }
 
 # Host tests that hosted CI does not run; the index must not claim otherwise.
 WORKFLOW = ROOT / ".github/workflows/checks.yml"
 HOST_ONLY = ("test_synthetic_bundle_e2e.py", "test_firmware_safety.py", "test_cad_manifest_check.py",
-             "test_serial_capture.py")
+             "test_restore_log.py", "test_serial_capture.py")
 
 
 class BenchToolsIndexTest(unittest.TestCase):
