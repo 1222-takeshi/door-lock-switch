@@ -132,6 +132,7 @@ compile() {
 
 need_port() {
   [ -n "${1:-}" ] || die "serial port required, e.g. /dev/cu.usbserial-0001 or /dev/ttyUSB0 (list: tools/bench.sh ports)"
+  case $1 in -*) die "port must not start with '-' (looks like an option): $1";; esac
   [ "${BENCH_DRY_RUN:-}" = 1 ] || [ -e "$1" ] || die "port not found: $1 (list: tools/bench.sh ports)"
 }
 
