@@ -1,4 +1,4 @@
-"""Exercise the unfinished Stage B runner on a pty with saved logs and a stub CLI."""
+"""Exercise the Stage B runner on a pty with saved logs and a stub CLI."""
 
 import hashlib
 import importlib.util
@@ -210,6 +210,11 @@ class RunnerTest(unittest.TestCase):
     def start(self, *extra, **env):
         return Session(self, self.argv(*extra), dict(self.env, **env))
 
+    def resume(self, *extra, **env):
+        argv = [sys.executable, "-I", str(self.tools / "stage_b_run.py"),
+                "--resume", str(self.run_dir), *extra]
+        return Session(self, argv, dict(self.env, **env))
+
     def finish(self, session, status, *, shutdown=False, answer="", locked=False):
         if shutdown:
             session.read("Type 'servo-power-off' to record shutdown")
@@ -325,6 +330,14 @@ class RunnerTest(unittest.TestCase):
     def journal(self):
         return [json.loads(line) for line in (self.run_dir / "journal.jsonl").read_text().splitlines()]
 
+    def assert_journal_chain(self):
+        checksum = ""
+        for seq, record in enumerate(self.journal(), 1):
+            recorded = record.pop("checksum")
+            self.assertEqual(record["seq"], seq)
+            checksum = hashlib.sha256(checksum.encode() + json.dumps(record, sort_keys=True).encode()).hexdigest()
+            self.assertEqual(recorded, checksum)
+
     def answer_gates(self, session, *, stop=None, answer=""):
         wording = dict(ITEMS)
         for gate in GATES:
@@ -357,7 +370,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_invalid_entry_is_refused_before_checks(self):
         for kind in ("missing", "symlink", "fifo", "inside", "aliased inside", "existing",
-                     "segment length", "port flag", "confirm flag", "resume", "dry-run", "environment"):
+                     "segment length", "port flag", "confirm flag", "resume", "retry flag", "environment"):
             with self.subTest(kind=kind):
                 self.run_dir = self.tmp / kind
                 extra, env = (), {}
@@ -382,8 +395,10 @@ class RunnerTest(unittest.TestCase):
                     extra = ("--port", str(self.port))
                 elif kind == "confirm flag":
                     extra = ("--u2-pass",)
-                elif kind in ("resume", "dry-run"):
-                    extra = ("--resume", str(self.run_dir)) if kind == "resume" else ("--dry-run",)
+                elif kind == "resume":
+                    extra = ("--resume", str(self.run_dir))
+                elif kind == "retry flag":
+                    extra = ("--allow-reupload", "b4")
                 elif kind == "environment":
                     env = {"BENCH_DRY_RUN": ""}
                 self.finish(self.start(*extra, **env), 2)
@@ -497,13 +512,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(journal[0]["commit"], self.commit)
         self.assertEqual(journal[-1]["outcome"], "refused")
         self.assertEqual([r["reason"] for r in journal if r["event"] == "port_refused"], ["port mismatch"])
-        checksum = ""
-        for seq, entry in enumerate(journal, 1):
-            record = entry.copy()
-            recorded = record.pop("checksum")
-            self.assertEqual(record["seq"], seq)
-            checksum = hashlib.sha256(checksum.encode() + json.dumps(record, sort_keys=True).encode()).hexdigest()
-            self.assertEqual(recorded, checksum)
+        self.assert_journal_chain()
         commands = [r["argv"] for r in journal if r["event"] == "child_started"]
         self.assertEqual([Path(c[0] if c[0].endswith("bench.sh") else c[3]).name for c in commands],
                          ["preflight.py", "bench.sh", "bench_log.py", "restore_log.py", "stage_b_checklist.py"])
@@ -894,6 +903,241 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn(PENDING, screen)
         self.assert_no_children_left("upload-pid")
         self.assertEqual(self.monitor_calls(), [])
+
+    def test_resume_before_taps_rechecks_boot_without_repeating_upload_or_capture(self):
+        session = self.start("--segment-seconds", "1")
+        self.flow(session, "servo1")
+        session.read("Type 'servo-power-on'")
+        session.send("")
+        self.finish(session, 1, shutdown=True)
+        checklist = (self.run_dir / "stage-b-checklist-01.txt").read_bytes()
+        boot = (self.run_dir / "u3-boot-01.txt").read_bytes()
+
+        resumed = self.resume()
+        self.flow(resumed, "upload")
+        self.flow(resumed, None, start="servo1")
+        self.finish(resumed, 0)
+        self.assertEqual(len(self.events("upload_started")), 1)
+        self.assertEqual(len(self.monitor_calls()), 7)
+        self.assertEqual(len(self.events("analysis_rechecked")), 1)
+        self.assertEqual(len(self.events("port_accepted")), 2)
+        self.assertEqual((self.run_dir / "stage-b-checklist-01.txt").read_bytes(), checklist)
+        self.assertEqual((self.run_dir / "u3-boot-01.txt").read_bytes(), boot)
+        self.assert_journal_chain()
+
+    def test_resume_unknown_upload_needs_one_explicit_retry(self):
+        session = self.start(FAIL_UPLOAD="1")
+        self.flow(session, "boot")
+        self.finish(session, 1, shutdown=True)
+        calls = self.calls.read_text()
+        wrong_port = self.resume()
+        self.answer_gates(wrong_port)
+        wrong_port.send(str(self.port2))
+        self.assertIn("does not match the previously typed port", self.finish(wrong_port, 2))
+        resumed = self.resume()
+        self.flow(resumed, "upload")
+        self.assertIn("--allow-reupload b4", self.finish(resumed, 1, shutdown=True))
+        self.assertEqual(self.calls.read_text(), calls)
+
+        resumed = self.resume("--allow-reupload", "b4")
+        self.flow(resumed, "upload")
+        resumed.read("reason for re-uploading b4: ")
+        resumed.send("  ")
+        self.assertIn("nonempty, printable reason", self.finish(resumed, 2))
+        self.assertEqual(len(self.events("upload_started")), 1)
+
+        resumed = self.resume("--allow-reupload", "b4", FAIL_UPLOAD="1")
+        self.flow(resumed, "upload")
+        resumed.read("reason for re-uploading b4: ")
+        resumed.send("USB connection checked")
+        self.flow(resumed, "boot", start="upload")
+        self.finish(resumed, 1, shutdown=True)
+        self.assertEqual([r.get("reason") for r in self.events("upload_started")],
+                         [None, "USB connection checked"])
+        self.assertIn("limit", self.finish(self.resume("--allow-reupload", "b4"), 2))
+        self.assertEqual(len(self.events("upload_started")), 2)
+
+    def test_resume_during_taps_only_shuts_down_and_collects_notes(self):
+        self.reset("resume-tap", early=(1,))
+        session = self.start("--segment-seconds", "60")
+        self.flow(session, "t1")
+        self.wait_for(self.calls.parent / "mon" / "2.pid")
+        session.proc.send_signal(signal.SIGINT)
+        self.finish(session, 130)
+        resumed = self.resume()
+        self.flow(resumed, None, start="finish")
+        screen = self.finish(resumed, 1)
+        self.assertLess(screen.index(PENDING), screen.index("Type 'servo-power-off'"))
+        self.assertNotIn("Type 'u2-pass'", screen)
+        self.assertNotIn("u3_packet.py", screen)
+        self.assertEqual(len(self.monitor_calls()), 2)
+
+    def test_resume_after_all_taps_reanalyzes_existing_combined_file(self):
+        self.reset("resume-after-taps", early=(1, 6))
+        session = self.start("--segment-seconds", "1")
+        self.flow(session, "finish")
+        session.read("Type 'servo-power-off' to confirm: ")
+        session.send("")
+        self.finish(session, 1, shutdown=True)
+        path = self.run_dir / "u3-combined-01.txt"
+        before = path.stat().st_mtime_ns, path.read_bytes()
+        resumed = self.resume()
+        self.flow(resumed, None, start="finish")
+        screen = self.finish(resumed, 0)
+        self.assertIn("u3_packet.py", screen)
+        self.assertNotIn("Type 'u2-pass'", screen)
+        self.assertEqual((path.stat().st_mtime_ns, path.read_bytes()), before)
+        self.assertEqual(len(self.events("combined_saved")), 1)
+        self.assertEqual(len(self.monitor_calls()), 7)
+        self.assertEqual([r["name"] for r in self.events("analysis_rechecked")],
+                         ["boot", "cycle", "partial", "partial", "partial", "partial", "combined"])
+
+        # Simulate a crash after the combined file was synced but before its completion record.
+        journal = self.run_dir / "journal.jsonl"
+        prepared = self.events("combined_prepared")[0]["seq"]
+        journal.write_bytes(b"".join(journal.read_bytes().splitlines(keepends=True)[:prepared]))
+        resumed = self.resume()
+        self.flow(resumed, None, start="finish")
+        self.assertIn("u3_packet.py", self.finish(resumed, 0))
+        self.assertEqual((path.stat().st_mtime_ns, path.read_bytes()), before)
+        self.assertEqual(len(self.events("combined_saved")), 1)
+        self.assertEqual(len(self.monitor_calls()), 7)
+        self.assert_journal_chain()
+
+    def test_resume_keeps_a_previous_stop_even_if_shutdown_was_interrupted(self):
+        session = self.start("--segment-seconds", "1")
+        self.flow(session, "servo1", yes=("boot", "heat_or_smell"))
+        session.read("Type 'servo-power-off' to record shutdown")
+        session.proc.send_signal(signal.SIGINT)
+        self.finish(session, 130)
+        calls = self.calls.read_text()
+        resumed = self.resume()
+        for gate in ("servo-power-off", "power-down"):
+            resumed.read(f"Type '{gate}' to confirm: ")
+            resumed.send(gate)
+        screen = self.finish(resumed, 3)
+        self.assertIn("Previous STOP", screen)
+        self.assertNotIn("Supply used:", screen)
+        self.assertEqual(self.calls.read_text(), calls)
+
+    def test_resume_rejects_changed_commit_capture_and_analyzer_result(self):
+        restore_tool = self.tools / "restore_log.py"
+        restore_tool.write_text("import os\nif os.getenv('DIFFERENT_ANALYSIS'):\n    raise SystemExit(1)\n"
+                                + restore_tool.read_text())
+        self.commit_fixture()
+        for change, message in (("hash", "SHA-256 changed"), ("analyzer", "Analyzer result changed"),
+                                ("head", "HEAD differs")):
+            with self.subTest(change=change):
+                self.reset(change, RESTORE, early=(1,))
+                session = self.start("--segment-seconds", "1")
+                self.flow(session, "servo1")
+                session.read("Type 'servo-power-on'")
+                session.send("")
+                self.finish(session, 1, shutdown=True)
+                if change == "hash":
+                    (self.run_dir / "u3-boot-01.txt").write_text("changed\n")
+                if change == "head":
+                    self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                             "commit", "--allow-empty", "-qm", "different HEAD")
+                env = {"DIFFERENT_ANALYSIS": "1"} if change == "analyzer" else {}
+                screen = self.finish(self.resume(**env), 3, shutdown=True)
+                self.assertIn(message, screen)
+                self.assertNotIn("Type 'u2-pass'", screen)
+                self.assertEqual(len(self.monitor_calls()), 1)
+                if change == "analyzer":
+                    journal = self.run_dir / "journal.jsonl"
+                    checked = self.events("analysis_rechecked")[-1]["seq"]
+                    journal.write_bytes(b"".join(journal.read_bytes().splitlines(keepends=True)[:checked]))
+                    resumed = self.resume()
+                    for gate in ("servo-power-off", "power-down"):
+                        resumed.read(f"Type '{gate}' to confirm: ")
+                        resumed.send(gate)
+                    self.assertIn("Previous STOP", self.finish(resumed, 3))
+
+    def test_resume_rejects_bad_journal_records_and_repairs_only_the_torn_tail(self):
+        for kind in ("nonfinal", "checksum", "sequence", "torn", "newline"):
+            with self.subTest(kind=kind):
+                self.reset(kind)
+                session = self.start()
+                self.answer_gates(session, stop="u2-pass")
+                self.finish(session, 1, shutdown=True)
+                path = self.run_dir / "journal.jsonl"
+                data = path.read_bytes()
+                updates = {"nonfinal": b"{broken\n" + data,
+                           "checksum": data.replace(b'"event": "run_end"', b'"event": "changed"'),
+                           "sequence": data.replace(b'"seq": 2,', b'"seq": 0,'),
+                           "torn": data + b'{"seq":', "newline": data.rstrip(b"\n")}
+                path.write_bytes(updates[kind])
+                calls = self.calls.read_text()
+                resumed = self.resume()
+                if kind in ("torn", "newline"):
+                    self.answer_gates(resumed, stop="u2-pass")
+                    self.assertIn("torn final", self.finish(resumed, 1, shutdown=True))
+                    self.assert_journal_chain()
+                else:
+                    self.assertIn("STOPPED", self.finish(resumed, 3))
+                    self.assertEqual(path.read_bytes(), updates[kind])
+                self.assertEqual(self.calls.read_text(), calls)
+
+    def test_resume_hard_kill_requires_stale_lock_consent_and_power_off_before_gates(self):
+        session = self.start()
+        session.read("Type 'u2-pass'")
+        self.assertIn("REFUSED", self.finish(self.resume(), 2, locked=True))
+        session.proc.kill()
+        session.proc.wait(timeout=2)
+        lock = self.run_dir / "run.lock"
+        lock_before = lock.read_bytes()
+        resumed = self.resume()
+        resumed.read("Remove stale lock? (yes/no): ")
+        resumed.send("no")
+        self.finish(resumed, 2, locked=True)
+        self.assertEqual(lock.read_bytes(), lock_before)
+        resumed = self.resume()
+        resumed.read("Remove stale lock? (yes/no): ")
+        resumed.send("yes")
+        resumed.read("Type 'servo-power-off' to confirm: ")
+        resumed.send("servo-power-off")
+        self.answer_gates(resumed, stop="u2-pass")
+        self.assertIn(PENDING, self.finish(resumed, 1, shutdown=True))
+        self.assertFalse(self.journal()[-1]["servo_power_pending"])
+
+    def rehearse(self, session):
+        self.flow(session, "boot")
+        for index, gate in enumerate(("servo-power-on", "servo-power-off", "servo-power-on", "servo-power-off",
+                                      "power-down")):
+            session.read(f"Type '{gate}' to confirm: ")
+            session.send(gate)
+            if index == 1:
+                session.read("Port after replug")
+                session.send(str(self.port2))
+        return self.finish(session, 0)
+
+    def test_dry_run_builds_and_exercises_gates_without_real_results(self):
+        screen = self.rehearse(self.start("--dry-run", BENCH_DRY_RUN="0"))
+        self.assertIn("No upload, capture or physical result", screen)
+        self.assertNotIn("u3_packet.py", screen)
+        self.assertNotIn(PENDING, screen)
+        self.assertEqual(self.calls.read_text().splitlines()[0:3], ["version", "core list", "lib list"])
+        self.assertEqual([line.split()[0] for line in self.calls.read_text().splitlines()],
+                         ["version", "core", "lib", "compile"])
+        self.assertTrue(self.events("rehearsal_done"))
+        self.assertFalse(self.events("upload_started", "capture_started", "observation"))
+        self.assertFalse(list(self.run_dir.glob("*.txt")))
+        before = self.journal()
+        self.assertIn("cannot be interchanged", self.finish(self.resume(), 2))
+        self.assertEqual(self.journal(), before)
+        self.assertIn("No upload, capture or physical result", self.rehearse(self.resume("--dry-run")))
+        self.assertEqual(len(self.events("rehearsal_done")), 2)
+        self.assertFalse(self.events("upload_started", "capture_started"))
+        self.assert_journal_chain()
+
+        self.reset("real-as-rehearsal")
+        session = self.start()
+        self.answer_gates(session, stop="u2-pass")
+        self.finish(session, 1, shutdown=True)
+        before = self.journal()
+        self.assertIn("cannot be interchanged", self.finish(self.resume("--dry-run"), 2))
+        self.assertEqual(self.journal(), before)
 
     def test_concatenate_is_exclusive_verified_and_repairs_only_the_copy(self):
         spec = importlib.util.spec_from_file_location("stage_b_under_test", HERE / "stage_b_run.py")
