@@ -105,7 +105,7 @@ class RunnerTest(unittest.TestCase):
         self.tools, self.bin, self.home = (self.repo / "tools", self.tmp / "bin", self.tmp / "home")
         for d in (self.tools, self.bin, self.home):
             d.mkdir()
-        for name in ("stage_a_run.py", "stage_a_checklist.py", "preflight.py", "bench.sh",
+        for name in ("stage_a_run.py", "bench_runner.py", "stage_a_checklist.py", "preflight.py", "bench.sh",
                      "serial_capture.py", "bench_log.py", "restore_log.py"):
             shutil.copy(HERE / name, self.tools)
         self.fixture(self.repo / "firmware/door_lock.ino", "// TIMER_WAKEUP_US = 6ULL * 3600ULL * 1000000ULL;\n")
