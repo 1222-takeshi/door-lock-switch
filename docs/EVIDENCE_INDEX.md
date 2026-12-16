@@ -128,6 +128,20 @@ claim and the packet disagree; 3 U5 `fail` and packet fail/stop agree; 4
 synthetic. The photo and the other "Send back" items stay unchecked. Tests:
 `python3 tools/test_u5_crosscheck.py` (synthetic; not run by hosted CI).
 
+## Filling missing hashes
+
+`python3 tools/evidence_hash.py index.json --out NEW.json` writes a copy of the
+index with `sha256` added to each artifact that has none. It first runs the
+same validation as `evidence_index.py` (files, existing pins, analyzers) and
+refuses, writing nothing, if the index is invalid, if an existing `sha256` is
+wrong, or if one is `null`. Existing pins are kept as written. Statuses, paths,
+kinds, `synthetic` labels and `recorded_at` values are copied unchanged, and the
+tool sets no status or criterion: run `evidence_index.py` on the new file for
+the verdict. `NEW.json` must be a new file in the index's directory (paths are
+relative to it) and is never overwritten. Exit 0 written, 2 refused.
+A hash records the bytes as they are now; it does not show the file is genuine.
+Tests: `python3 tools/test_evidence_hash.py` (synthetic; not run by hosted CI).
+
 ## Exit codes
 
 | Code | Meaning |
