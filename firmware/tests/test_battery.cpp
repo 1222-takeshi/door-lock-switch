@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "battery_estimator.h"
 
@@ -88,6 +89,12 @@ void testConsumedMah() {
 
   const battery::Profile nimh = battery::nimhAaX5Profile();  // 1900 mAh
   assert(near(battery::percentFromConsumedMah(nimh, 950.0f), 50.0f));
+
+  auto invalidCapacity = p;
+  invalidCapacity.capacityMah = 0.0f;
+  assert(battery::percentFromConsumedMah(invalidCapacity, 0.0f) == 0.0f);
+  invalidCapacity.capacityMah = -p.capacityMah;
+  assert(battery::percentFromConsumedMah(invalidCapacity, 100.0f) == 0.0f);
 }
 
 void testHybridTakesSmaller() {
@@ -139,6 +146,80 @@ void testLevels() {
   assert(battery::levelFromPercent(19.9f, 60.0f, 20.0f) == Level::Replace);
 }
 
+void testAdjacentBoundaries() {
+  const battery::Profile profiles[] = {battery::alkalineAaX4Profile(),
+                                       battery::nimhAaX5Profile()};
+  for (const auto& profile : profiles) {
+    for (std::size_t i = 0; i < profile.curveSize; ++i) {
+      const auto& point = profile.curve[i];
+      assert(battery::percentFromCellVolts(profile, point.cellVolts) ==
+             point.percent);
+      assert(battery::percentFromCellVolts(
+                 profile, std::nextafter(point.cellVolts, 0.0f)) <=
+             point.percent);
+      assert(battery::percentFromCellVolts(
+                 profile, std::nextafter(point.cellVolts, 2.0f)) >=
+             point.percent);
+    }
+    const float cap = profile.capacityMah;
+    assert(battery::percentFromConsumedMah(profile, -1.0f) == 100.0f);
+    assert(battery::percentFromConsumedMah(profile, std::nextafter(cap, 0.0f)) >
+           0.0f);
+    assert(battery::percentFromConsumedMah(profile, cap) == 0.0f);
+    assert(battery::percentFromConsumedMah(profile, std::nextafter(cap, 2 * cap)) ==
+           0.0f);
+
+    const float rest = profile.cells * 2.0f;
+    const float minLoad = 1.0f;
+    assert(battery::estimatePercent(profile, rest, std::nextafter(0.0f, -1.0f),
+                                    0.0f, minLoad) == 100.0f);
+    assert(battery::estimatePercent(profile, rest, 0.0f, 0.0f, minLoad) == 0.0f);
+    assert(battery::estimatePercent(profile, rest, std::nextafter(minLoad, 0.0f),
+                                    0.0f, minLoad) == 0.0f);
+    assert(battery::estimatePercent(profile, rest, minLoad, 0.0f, minLoad) ==
+           100.0f);
+    assert(battery::estimatePercent(profile, rest, std::nextafter(minLoad, 2.0f),
+                                    0.0f, minLoad) == 100.0f);
+  }
+}
+
+void testAdjacentLevelBoundaries(float ok, float low) {
+  using battery::Level;
+  assert(battery::levelFromPercent(std::nextafter(low, 0.0f), ok, low) ==
+         Level::Replace);
+  assert(battery::levelFromPercent(low, ok, low) == Level::Low);
+  assert(battery::levelFromPercent(std::nextafter(low, ok), ok, low) == Level::Low);
+  assert(battery::levelFromPercent(std::nextafter(ok, low), ok, low) == Level::Low);
+  assert(battery::levelFromPercent(ok, ok, low) == Level::Ok);
+  assert(battery::levelFromPercent(std::nextafter(ok, 100.0f), ok, low) == Level::Ok);
+}
+
+void testNonfiniteInputs() {
+  using battery::Level;
+  const float inf = std::numeric_limits<float>::infinity();
+  const float invalidValues[] = {std::numeric_limits<float>::quiet_NaN(),
+                                 inf, -inf};
+  const auto profile = battery::alkalineAaX4Profile();
+  for (float invalid : invalidValues) {
+    assert(battery::percentFromCellVolts(profile, invalid) == 0.0f);
+    assert(battery::percentFromPackVolts(profile, invalid) == 0.0f);
+    assert(battery::percentFromConsumedMah(profile, invalid) == 0.0f);
+    auto invalidCapacity = profile;
+    invalidCapacity.capacityMah = invalid;
+    assert(battery::percentFromConsumedMah(invalidCapacity, 0.0f) == 0.0f);
+
+    assert(battery::estimatePercent(profile, invalid, -1.0f, 0.0f, 1.0f) == 0.0f);
+    assert(battery::estimatePercent(profile, 6.4f, -1.0f, invalid, 1.0f) == 0.0f);
+    assert(battery::estimatePercent(profile, 6.4f, invalid, 0.0f, 1.0f) == 0.0f);
+    assert(battery::estimatePercent(profile, 6.4f, 1.0f, 0.0f, invalid) == 0.0f);
+    assert(battery::estimatePercent(profile, 6.4f, -1.0f, 0.0f, invalid) == 100.0f);
+
+    assert(battery::levelFromPercent(invalid) == Level::Replace);
+    assert(battery::levelFromPercent(100.0f, invalid, 15.0f) == Level::Replace);
+    assert(battery::levelFromPercent(100.0f, 40.0f, invalid) == Level::Replace);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -151,6 +232,10 @@ int main() {
   testHybridTakesSmaller();
   testLoadCollapse();
   testLevels();
+  testAdjacentBoundaries();
+  testAdjacentLevelBoundaries(40.0f, 15.0f);
+  testAdjacentLevelBoundaries(60.0f, 20.0f);
+  testNonfiniteInputs();
   std::printf("test_battery: all tests passed\n");
   return 0;
 }

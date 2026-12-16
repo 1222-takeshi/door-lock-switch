@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 
 namespace battery {
@@ -89,8 +90,10 @@ inline Profile nimhAaX5Profile() {
 
 // Percent remaining for a no-load per-cell voltage, by linear interpolation
 // on the profile's discharge curve. Voltages above the top of the curve
-// return the top percent (100%); voltages below the bottom return 0%.
+// return the top percent (100%). Voltages below the bottom and nonfinite
+// readings return 0%.
 inline float percentFromCellVolts(const Profile& profile, float cellVolts) {
+  if (!std::isfinite(cellVolts)) return 0.0f;
   const CurvePoint* curve = profile.curve;
   const std::size_t n = profile.curveSize;
   if (cellVolts >= curve[0].cellVolts) return curve[0].percent;
@@ -110,9 +113,13 @@ inline float percentFromPackVolts(const Profile& profile, float packVolts) {
 }
 
 // Percent remaining from the accumulated consumption [mAh] alone.
-// Clamped at 0% once the accumulated consumption reaches the capacity.
+// Finite consumption is clamped to the range from zero to capacity.
+// Nonfinite consumption or invalid capacity gives 0% remaining.
 inline float percentFromConsumedMah(const Profile& profile,
                                     float consumedMah) {
+  if (!std::isfinite(consumedMah) || !std::isfinite(profile.capacityMah) ||
+      profile.capacityMah <= 0.0f) return 0.0f;
+  if (consumedMah <= 0.0f) return 100.0f;
   const float pct = 100.0f - 100.0f * consumedMah / profile.capacityMah;
   return pct < 0.0f ? 0.0f : pct;
 }
@@ -120,26 +127,31 @@ inline float percentFromConsumedMah(const Profile& profile,
 // Combined estimate: the smaller of the voltage-based and consumption-based
 // estimates. If loadedCellVolts is non-negative and below loadCellMinVolts
 // (voltage collapse under load = internal resistance has grown), the pack is
-// treated as end-of-life and 0% is returned. Pass a negative
-// loadedCellVolts to skip the under-load check.
+// treated as end-of-life and 0% is returned. Pass a finite negative
+// loadedCellVolts to skip the under-load check. A nonfinite reading or a
+// nonfinite threshold for an active check also gives 0%.
 inline float estimatePercent(const Profile& profile, float restPackVolts,
                              float loadedCellVolts, float consumedMah,
                              float loadCellMinVolts) {
+  if (!std::isfinite(loadedCellVolts)) return 0.0f;
+  if (loadedCellVolts >= 0.0f &&
+      (!std::isfinite(loadCellMinVolts) || loadedCellVolts < loadCellMinVolts)) {
+    return 0.0f;
+  }
   const float byVolts = percentFromPackVolts(profile, restPackVolts);
   const float byCount = percentFromConsumedMah(profile, consumedMah);
-  float pct = byVolts < byCount ? byVolts : byCount;
-  if (loadedCellVolts >= 0.0f && loadedCellVolts < loadCellMinVolts) {
-    pct = 0.0f;
-  }
-  return pct;
+  return byVolts < byCount ? byVolts : byCount;
 }
 
 // Three-level classification used for user notification.
 enum class Level { Ok, Low, Replace };
 
 // pct >= okMinPercent -> Ok; pct >= lowMinPercent -> Low; otherwise Replace.
+// A nonfinite percentage or threshold gives Replace.
 inline Level levelFromPercent(float pct, float okMinPercent = 40.0f,
                               float lowMinPercent = 15.0f) {
+  if (!std::isfinite(pct) || !std::isfinite(okMinPercent) ||
+      !std::isfinite(lowMinPercent)) return Level::Replace;
   if (pct >= okMinPercent) return Level::Ok;
   if (pct >= lowMinPercent) return Level::Low;
   return Level::Replace;
