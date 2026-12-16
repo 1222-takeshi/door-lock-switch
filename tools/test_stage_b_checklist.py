@@ -51,6 +51,12 @@ class StageBChecklistTest(unittest.TestCase):
         code, _ = run("--servo-power-on")
         self.assertEqual(code, 2)
 
+    def test_repeated_flag_rejected(self):
+        code, out = run("--u2-pass", "--u2-pass")
+        self.assertEqual(code, 2, out)
+        self.assertIn("repeated flag", out)
+        self.assertNotIn("CONFIRMED", out)
+
     def test_external_supply_requires_explicit_off(self):
         code, out = run(*(f"--{f}" for f in FLAGS if f != "external-5v-off"), "--external-5v")
         self.assertEqual(code, 2, out)

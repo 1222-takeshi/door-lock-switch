@@ -29,7 +29,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for flag, text in ITEMS:
         parser.add_argument(f"--{flag}", action="store_true", help=text)
-    args = parser.parse_args()
+    raw = sys.argv[1:]
+    args = parser.parse_args(raw)
+    dupes = sorted({t for t in raw if raw.count(t) > 1})
+    if dupes:
+        parser.error("repeated flag(s): " + ", ".join(dupes) + "; give each confirmation once")
     pending = 0
     for flag, text in ITEMS:
         if getattr(args, flag.replace("-", "_")):
