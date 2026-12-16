@@ -8,7 +8,8 @@ set A). Nothing here needs the lock (MG946R) side, which is on hold.
 
 Printed: wall bracket, two-spoke arm, dummy rocker box, dummy rocker
 paddle. Hardware: SG90-class servo with its horn set and centre
-screw, M3 screw (about 12 mm) and a pen-class compression spring for
+screw, an M3 screw long enough to span the 55 mm outside width of the
+dummy rocker box at the pivot, a pen-class compression spring for
 the dummy rocker, two zip ties, 2 mm felt or silicone sheet, bench
 board (about 300 x 200 mm) and wood screws, re-peelable adhesive
 strips for the wall trial. Electronics for the bench: ESP32 dev
