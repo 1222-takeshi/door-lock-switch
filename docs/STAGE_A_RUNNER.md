@@ -1,18 +1,17 @@
 # Stage A runner - design (Issue #170)
 
-**Mostly design. Only the runner core exists** (Issue #174): `tools/stage_a_run.py`
-refuses without a TTY, creates the new run directory, takes `run.lock`,
-appends and `fsync`s `journal.jsonl`, asks the four typed confirmations and
-validates a typed existing port, then always ends unfinished (exit `1`, or `2`
-for a refusal). It starts no child process: no preflight, build, upload,
-capture, analysis, observation, resume, `--restore-only` or `--dry-run`, and it
-does not yet journal the commit. Everything below beyond the core is still a
-proposal. This page proposes
-`tools/stage_a_run.py`, a script that walks the owner through
-[Stage A (U2)](BENCH_WIRING.md#a--connect-first-u2) by calling the tools that
-already exist. It adds no pass criterion, changes no firmware, workflow or
-CAD, and needs no hardware to design or test. Existing tools keep their
-behavior; the [bench tools index](BENCH_TOOLS.md) lists them.
+**Implemented through s1** (Issues #174 and #176). Run
+`python3 tools/stage_a_run.py --run-dir NEW` in a terminal. After the four
+typed confirmations and a typed existing port, the runner calls the checklist
+(s0), then `bench.sh doctor` and `bench.sh u1` (s1) in order. It displays
+their output and journals each command and result. The port is checked by
+name only. A successful s1 still ends unfinished (exit `1`).
+
+Upload, capture, analysis, observations, commit journaling and recovery are
+proposed work. The current runner refuses a set `BENCH_DRY_RUN` environment
+variable. See the [bench tools index](BENCH_TOOLS.md) for the standalone
+tools and the [Stage A wiring guide](BENCH_WIRING.md#a--connect-first-u2)
+for the bench procedure.
 
 ## Goals and non-goals
 
@@ -44,10 +43,13 @@ one. Keep it outside the checkout to avoid a dirty tree in preflight.
 
 - `journal.jsonl`: append-only, one JSON object per line, flushed and
   `fsync`ed **before** each child process starts and after it ends. Fields:
-  sequence number, host time, step id and event. Record the command and any
-  planned capture path at start, the exit status and any saved file's SHA-256
-  at completion. Report and ignore only a torn final record. Appending
-  directly to a torn line would corrupt the next record too.
+  sequence number, host time, step id and event. The current runner records
+  `child_started` with the argument list, `child_done` with the exit status
+  or `child_launch_failed` with the launch error, and `step_done` for
+  each completed step. Future capture records also include the planned path
+  and the saved file's SHA-256. Future resume will report and ignore only a
+  torn final record. Appending directly to a torn line would corrupt the next
+  record too.
 - `run.lock`: created with exclusive create, holds the PID. It excludes other
   runners in this directory only. Other runs and standalone tools can still
   use the same port. Close other monitors before starting. A lock whose
@@ -120,7 +122,7 @@ same boot and sleep lines. While pending, print
 ## Stop conditions
 
 Any of these ends the run as `STOPPED` with exit `3`. No later step runs in
-that session.
+that session. The first condition applies to the current runner.
 
 - preflight findings, a port that vanishes during the run, or a failed s1 check;
 - `bench_log.py u2` or `restore_log.py` exit `3` (STOP: unexpected `[lock]`,
@@ -165,15 +167,20 @@ port of this session, and the typed `UPLOAD` at `bench.sh`'s own prompt. It
 is allowed once per step per run. Count it at `upload_started` so an
 interruption cannot reset that limit. More needs a new run directory.
 
-On `SIGINT` or `SIGTERM` the runner must stop its own child and descendants,
-including the CLI, with a bounded wait and escalation. Preserve foreground
-TTY access for the upload prompt. After `mk_tmp`, `bench.sh` traps these
-signals to exit `130` and clean up temporary files, without forwarding them
-to the CLI. In `serial_capture.py`, `SIGINT` during capture normally runs
-the monitor cleanup in `finally`. Default `SIGTERM` bypasses it.
-Verify cleanup before reusing the port. On a handled interrupt,
-journal `interrupted`, print any pending warning and exit `130`. After
-`SIGKILL` or power loss only previously persisted events are available.
+For s0 and s1, each child runs in its own session. On `SIGINT` or `SIGTERM`
+the runner signals the process group, including descendants in that group.
+It gives the group a bounded grace period and escalates through `SIGTERM`
+and `SIGKILL` as needed, even if the direct child exits first. It records
+the child result and `interrupted`, releases `run.lock` and exits `130`.
+
+Future upload steps must preserve foreground TTY access for the prompt.
+After `mk_tmp`, `bench.sh` traps these signals to exit `130` and clean up
+temporary files, without forwarding them to the CLI. In
+`serial_capture.py`, `SIGINT` during capture normally runs the monitor
+cleanup in `finally`. Default `SIGTERM` bypasses it. Verify cleanup before
+reusing the port and print any pending restore warning on a handled
+interrupt. After `SIGKILL` or power loss only previously persisted events
+are available.
 
 `--restore-only` skips s2 and s3 and runs s4 and s5 for a board that may carry
 the 60 s build. It follows the same prompts, port rules and upload rules.
@@ -197,14 +204,14 @@ Stage B waits for remote review, as in the wiring guide.
 
 ## Synthetic test plan
 
-For a future `tools/test_stage_a_run.py`. Run it with
-`PATH=/usr/bin:/bin` plus a stub directory first on `PATH`, in the style of
-`test_stage_a_checklist.py` and `test_bench_upload_guard.py`: a temp repo
-copy, fake `HOME`, a plain file as the "port", and a stub `arduino-cli` that
-logs its arguments and prints canned serial lines. It opens no real port and
-flashes nothing. Operator input is driven through a pseudo-terminal (`pty`),
-so the TTY checks are real. It runs on the host only, like the other
-host-only tests listed in the index.
+Run `PATH=/usr/bin:/bin python3 tools/test_stage_a_run.py`. The tests use a
+temporary checkout, fake `HOME`, a plain file or FIFO as the port, and a
+stub `arduino-cli` first on the test child's `PATH`. They drive operator
+input via a pseudo-terminal and check the TTY guard, confirmations, port
+validation, journal and lock, child order, failure and refusal exits, and
+signal cleanup of a grandchild that ignores `SIGINT` and `SIGTERM`.
+
+The following cases cover the full design, including proposed steps.
 
 | Test | Asserts |
 |---|---|
