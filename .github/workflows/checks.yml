@@ -39,6 +39,10 @@ jobs:
       - name: Synthetic U5 tests
         run: ./tools/test_u5_calc.sh
 
+      # Stub arduino-cli only: no real CLI, serial port or board; never uploads.
+      - name: Synthetic bench upload guard tests
+        run: python3 tools/test_bench_upload_guard.py
+
       - name: Synthetic U2/U3 log tests
         run: python3 tools/test_bench_log.py
 
