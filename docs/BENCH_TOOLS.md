@@ -34,6 +34,9 @@ upload or serial monitor. Exit `0` means the requested sequence completed
 unfinished or upload outcome unknown, `2` refused, `3` stopped and `130`
 interrupted.
 
+A script-led U3 session after Stage A is only a design so far; see the
+[Stage B runner design](STAGE_B_RUNNER.md). No such command exists yet.
+
 Both checklists print a resume note: confirmations apply to one run only. After any interruption (power loss, USB replug, port change, session restart) re-inspect the bench and pass every flag again; earlier runs' confirmations do not carry over. Valid recorded evidence (for example U2) remains evidence but must be rechecked, not discarded.
 
 

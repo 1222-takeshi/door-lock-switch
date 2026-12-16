@@ -38,7 +38,7 @@ command. The [bench tools index](BENCH_TOOLS.md) lists the standalone tools.
   port and every physical observation come from the person at the bench,
   typed in; the log result is serial evidence only.
 - It never uploads on its own authority and never repeats an upload blindly.
-- Not in scope: Stage B or U3 onward, any lock-side work, selecting a port,
+- Not in scope: Stage B or U3 onward (see the [Stage B runner design](STAGE_B_RUNNER.md)), any lock-side work, selecting a port,
   writing packet metadata, or touching the evidence index.
 
 ## What it reuses
