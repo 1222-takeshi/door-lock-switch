@@ -91,6 +91,14 @@ def check_artifact(unit, art, base, index_synthetic, seen, errors):
             errors.append(f"{where}: file already used by {seen[path]}")
         seen[path] = unit
         data = path.read_bytes()
+        # Photo/video only: identical non-empty bytes under two paths are one
+        # capture counted twice. Empty files and other kinds (templates) are exempt.
+        if data and art["kind"] in OTHER_EXT:
+            key = ("bytes", hashlib.sha256(data).digest())
+            if key in seen:
+                errors.append(f"{where}: same bytes as {seen[key][1]} artifact {seen[key][0]} ({seen[key][2]})")
+            else:
+                seen[key] = (art["path"], art["kind"], seen[path])
         pinned = art.get("sha256")
         digest = None
         if pinned is not None or (unit == "U5" and art["kind"] == "csv"):
