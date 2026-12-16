@@ -13,7 +13,8 @@ class U6RecordTest(unittest.TestCase):
                       supply="USB", reset_seen=False, boot_log_captured=True,
                       boot_log="synthetic-press.log")
         cases = (
-            ({}, 0, "PASS", "LIGHT_PRESS_DELTA_DEG = 13", "LIGHT_UPPER_PRESS_SIGN = -1"),
+            ({}, 0, "PASS", "lower: measured 1.2 N = 0.22 x the 5.5 N", "0.30-0.60 x the 2-4 N",
+             "changes no criterion", "LIGHT_PRESS_DELTA_DEG = 13", "LIGHT_UPPER_PRESS_SIGN = -1"),
             (dict(direction_a="upper", upper_press_sign=1), 0, "LIGHT_UPPER_PRESS_SIGN = +1"),
             (dict(trials=19, toggles_ok=19), 2, "INCOMPLETE: trials"),
             (dict(trials=21, toggles_ok=21), 2, "INCOMPLETE: trials"),

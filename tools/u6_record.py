@@ -48,6 +48,14 @@ def validate(record):
     for values, label in ((clearance, "Rest clearance (mm)"), (force, "Tip force (N)")):
         if values is not None:
             print(f"{label}, upper/lower: {values[0]} / {values[1]}")
+    if force is not None:
+        print("Documented estimates (docs/LIGHT_SWITCH.md): servo about 5.5 N normal to the rocker; "
+              "wide rockers press with roughly 2-4 N (TBD).")
+        for side, value in zip(("upper", "lower"), force):
+            print(f"  {side}: measured {value} N = {value / Decimal('5.5'):.2f} x the 5.5 N servo estimate, "
+                  f"{value / 4:.2f}-{value / 2:.2f} x the 2-4 N rocker estimate")
+        print("Descriptive only: estimates are unverified, scale reading taken as true, no uncertainty "
+              "added; this changes no criterion, and synthetic data never establishes a physical result.")
     if clearance is not None and min(clearance) <= 0:
         failures.append("FAIL: rest clearance must be positive on both sides")
 
