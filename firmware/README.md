@@ -84,6 +84,14 @@ ESP32 は deep sleep が常態で、次の4要因で起床し、処理後に再�
 - The timeout bounds detection for one attempt. The closed-door input
   stays HIGH and `enterDeepSleep()` enables ANY_HIGH wake. A sustained
   HIGH can wake the board again and retry if the switch still reads unlocked.
+- Known limitation (#117): the light button (GPIO33) is not debounced or
+  waited on for release. `enterDeepSleep()` enables ANY_HIGH wake, so a button
+  held HIGH (stuck, shorted or leaning on it) wakes the board again right after
+  each sleep. Every wake runs `pushLightSwitch()`, which toggles
+  `g_lightNextUpper` and adds to the consumed charge, so the light servo keeps
+  alternating rocker sides and drains the battery until the input is released.
+  The simulated tests do not model a held pin. This is documented, not fixed;
+  a fix needs bench evidence of the real wake behaviour first.
 
 Run `python3 tools/test_firmware_safety.py` with host `g++` to exercise the
 sketch with simulated inputs. These checks cannot verify switch placement,
