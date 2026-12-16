@@ -79,7 +79,7 @@ both required). Both tools run unchanged; no pass line is added. Exit 0 U5
 never a pass); 2 invalid, a hash that is not an indexed U5 csv, or the index
 claim and the packet disagree; 3 U5 `fail` and packet fail/stop agree; 4
 synthetic. The photo and the other "Send back" items stay unchecked. Tests:
-`python3 tools/test_u5_crosscheck.py` (synthetic, hosted CI).
+`python3 tools/test_u5_crosscheck.py` (synthetic; not run by hosted CI).
 
 ## Exit codes
 
