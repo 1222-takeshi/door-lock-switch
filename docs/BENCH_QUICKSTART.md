@@ -269,6 +269,10 @@ Optional `timer` is `"skipped"`, `"not measurable"`, or an object with
 Sensitivity treats the steady extremes as pack drain and uses firmware capacities.
 Set both `light_presses_per_day` and `notifications_per_day` in `usage` to include
 event placeholders and four timer wakes/day from [the power budget](POWER_BUDGET.md).
+The output states its assumptions (nominal capacity, no derating or self-discharge,
+steady value held for 24 h, placeholder event costs) and breaks each mAh/day figure
+into sleep, timer, light and notification parts. It is descriptive arithmetic, not a
+measured lifetime, and a synthetic record never establishes a physical result.
 
 ## U5 - battery ADC calibration (about 30-45 min)
 
