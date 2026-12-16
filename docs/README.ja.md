@@ -37,6 +37,9 @@ English: [../README.md](../README.md)
 - `firmware/door_lock.ino` - ESP32ファームウェア（Arduino core）
 - `firmware/battery_estimator.h` - 残量推定モジュール（純C++）
 - `firmware/tests/` - 推定モジュールのホストテスト
+- `docs/BENCH_QUICKSTART.md` - ベンチ単位U1〜U6、`tools/bench.sh` - 補助スクリプト
+- `docs/EVIDENCE_INDEX.md` - ベンチ証跡の索引の検証（`tools/evidence_index.py`）
+- `tools/u5_packet.py` - U5校正の合否packet（`docs/BENCH_QUICKSTART.md` のU5）
 - `docs/PLAN.md` - 設計計画、`ROADMAP.md` - 開発ロードマップ
 - `CONTRIBUTING.md` - 開発プロセス（ロードマップ → Issue → TDD →
   小さいPR → レビュー → マージ）
@@ -54,3 +57,7 @@ English: [../README.md](../README.md)
 施錠シーケンスと残量推定を含むファームウェア骨子は作成済みで、推定
 モジュールはホストテスト済みです。次は実機でのベンチ確認（deep sleep
 電流、サーボ角度、ADC校正）です。
+
+優先順位（オーナー決定、2026-11-07）：照明スイッチ押し装置を先に作ります。
+サムターン錠側は保留で、オーナーの指示があるまで再開しません
+（詳細は `ROADMAP.md`）。

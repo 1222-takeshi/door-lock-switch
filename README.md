@@ -61,3 +61,7 @@ The physical bench has not been run yet. Start here:
 Firmware skeleton is written, including the lock sequence and battery
 estimation; the estimator is host-tested. Bench verification on the real
 board (deep-sleep current, servo angles, ADC calibration) is next.
+
+Priority (owner decision, 2026-11-07): the light-switch pusher is built
+first. The thumb-turn lock side is on hold until the owner asks to resume
+(see `ROADMAP.md`).
