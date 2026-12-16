@@ -48,6 +48,14 @@ with host-side tests.
 - `CONTRIBUTING.md` - development process (roadmap -> issues -> TDD ->
   small PRs -> review -> merge).
 
+## Bench docs
+
+The physical bench has not been run yet. Start here:
+
+- [Bench quickstart](docs/BENCH_QUICKSTART.md) - units U1-U6, pass and stop criteria.
+- [Staged wiring guide](docs/BENCH_WIRING.md) - first connection, stage by stage.
+- [Bench tools index](docs/BENCH_TOOLS.md) - preflight, checklists and packet tools.
+
 ## Status
 
 Firmware skeleton is written, including the lock sequence and battery
