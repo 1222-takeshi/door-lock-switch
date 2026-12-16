@@ -89,9 +89,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.log == "-":
-            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+            sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace", newline=None)
             return analyze(sys.stdin)
-        with open(args.log, encoding="utf-8", errors="replace") as log:
+        with open(args.log, encoding="utf-8-sig", errors="replace") as log:
             return analyze(log)
     except OSError as error:
         parser.error(str(error))

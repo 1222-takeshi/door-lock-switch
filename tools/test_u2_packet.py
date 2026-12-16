@@ -113,6 +113,17 @@ class U2PacketTest(unittest.TestCase):
                 self.assertIn("Outcome: SYNTHETIC example. No physical result is established.", run.stdout)
                 self.assertNotIn("PASS", run.stdout)
 
+    def test_reset_survives_log_decoding_in_either_input(self):
+        for reset in ("noise\rRebooting...", "\ufeffRebooting..."):
+            for source in ("capture", "restore"):
+                with self.subTest(reset=reset, source=source):
+                    capture, restore = list(U2), [R_BOOT, R_SLEEP]
+                    (capture if source == "capture" else restore).insert(0, reset)
+                    run = self.packet(capture, restore=restore)
+                    self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                    self.assertIn("Outcome: STOP", run.stdout)
+                    self.assertIn("ESP32 reset evidence", run.stdout)
+
     def test_synthetic_restore_log_label_conflict(self):
         run = self.packet(restore=["# SYNTHETIC", R_BOOT, R_SLEEP])
         self.assertEqual(run.returncode, 2, run.stdout)

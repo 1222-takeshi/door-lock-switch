@@ -23,6 +23,8 @@ printf '%s\\n' "$*" >>"$STUB_LOG"
 case ${STUB_MODE:-hang} in
   hang) printf 'one\\r\\n[boot] x\\n'; echo $$ >"$STUB_PID"; exec sleep 60;;
   partial) printf 'a\\npart'; echo $$ >"$STUB_PID"; exec sleep 60;;
+  closed) printf 'one\\n'; exec >&-; exec sleep 3;;
+  inherited) printf 'one\\n'; sleep 1 2>/dev/null & exit 5;;
   exit0) printf 'one\\n';;
   fail) printf 'one\\n'; exit 5;;
 esac
@@ -136,6 +138,19 @@ class SerialCaptureTest(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("ended early", out)
                 self.assertEqual(len(self.out.read_text().splitlines()), 1)
+
+    def test_early_eof_does_not_wait_forever_for_monitor_exit(self):
+        start = time.monotonic()
+        rc, out, _ = self.capture(mode="closed", seconds="0.3")
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("one", self.out.read_text())
+
+    def test_monitor_failure_is_reported_even_if_a_helper_holds_stdout(self):
+        rc, out, _ = self.capture(mode="inherited", seconds="0.3")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("exit 5", out)
+        self.assertIn("one", self.out.read_text())
 
 
 if __name__ == "__main__":

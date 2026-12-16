@@ -68,15 +68,15 @@ def main():
             print("Refused: no output written.")
             return 2
         try:
-            with open(out, "x", encoding="utf-8") as handle:
-                try:
-                    handle.write(json.dumps(new, indent=2) + "\n")
-                except BaseException:
-                    handle.close()
-                    out.unlink()
-                    raise
+            handle = open(out, "x", encoding="utf-8")
         except FileExistsError:
             raise ValueError(f"output already exists, not overwritten: {out}")
+        try:
+            with handle:
+                handle.write(json.dumps(new, indent=2) + "\n")
+        except BaseException:  # Buffered writes can fail on close.
+            out.unlink()
+            raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"INVALID: {error}")
         print("Refused: no output written.")
