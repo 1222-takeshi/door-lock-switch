@@ -66,6 +66,9 @@ the upload command. Follow the quickstart for when to use each sketch.
 
 ## Saved records and packets
 
+See the [U4–U6 recording session design](U4_U6_SESSIONS.md) for the proposed
+guided recorder and its use of these tools.
+
 | Unit and command | Saved inputs and report | Exit codes |
 |---|---|---|
 | U2 and U3 · `python3 tools/bench_log.py u2 capture.txt` (or `u3`) | One UTF-8 serial capture per run. Use `-` or omit the file for stdin. See the [serial log notes](BENCH_QUICKSTART.md#analyze-a-saved-u2-or-u3-serial-log) for capture boundaries and timestamps. | `0` complete serial sequence, `1` incomplete, `2` invalid arguments or unreadable log, `3` serial STOP. |
