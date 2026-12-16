@@ -41,8 +41,8 @@ both sides, no double toggles.
 ## Outcome
 
 - Pass / fail against the lines above:
-- Values to reflect in the firmware: `LIGHT_PRESS_DELTA_DEG` = __,
-  `LIGHT_UPPER_PRESS_SIGN` = __
+- Proposed firmware values (if reported by the validator):
+  `LIGHT_PRESS_DELTA_DEG` = __, `LIGHT_UPPER_PRESS_SIGN` = __
 - CAD or layout corrections needed before the wall trial:
 
 ## Validate a saved record
