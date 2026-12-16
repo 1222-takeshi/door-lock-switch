@@ -1,18 +1,33 @@
 # Stage B runner (U3)
 
-**Status: unfinished. Issue #189 implements entry steps b0–b3.** Use a
+**Status: unfinished. Issues #189 and #191 implement steps b0–b11 for one real
+session. Resume and `--dry-run` rehearsal are not implemented.** Use a
 terminal and a new directory outside the checkout.
 
 ```sh
-python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE
+python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE [--segment-seconds N]
 ```
 
 The runner journals the commit, checks the toolchain and the two saved logs,
-collects the typed gates, saves and prints the checklist, and records the port. Type
-`photo-review` and `u3-go` at their gates, then enter the corresponding
-reference on the next line. The run ends with `UNFINISHED` and exit `1`
-after accepting the port. Upload, capture, U3 analysis, rehearsal and resume
-are planned in the design below.
+collects the typed gates, saves and prints the checklist, and records the port.
+Type `photo-review` and `u3-go` at their gates, then enter the corresponding
+reference on the next line. The port is typed in full and typed again before
+the upload. The runner then hands the terminal to `tools/bench.sh flash-main`,
+which asks for the typed upload word itself; the runner never writes it and never
+feeds a child's stdin. It then takes the `boot` capture, asks for
+`servo-power-on`, takes taps `t1` to `t4` (one attempt each, with a cumulative
+`u3-partial-NN.txt` analysis after each), asks for `servo-power-off`, the USB
+power cycle and the port again, takes `cycle`, asks for `servo-power-on` and
+takes `t5`. It writes `u3-combined-01.txt`, analyzes it with `bench_log.py u3`,
+asks for `servo-power-off` and `power-down`, takes the final typed notes and
+prints a summary. A full run that ends with exit `0` prints a
+`u3_packet.py` command line and never runs it. The result is serial evidence only.
+
+Exit `0` complete, `1` unfinished (an unconfirmed gate, an incomplete log, an
+unknown upload, or an empty, missing or incomplete **tap** capture), `2` refused,
+`3` STOPPED, `130` interrupted. STOP and every unfinished exit print the shutdown order,
+and `SERVO SUPPLY MAY STILL BE ON - SWITCH IT OFF` while the journal's
+`servo_power_pending` is set.
 
 It changes no pass or stop criterion, workflow, firmware or CAD file. The
 criteria stay in the [U3 quickstart](BENCH_QUICKSTART.md#u3---wiring-wake-light-servo-about-30-min)
@@ -280,9 +295,10 @@ never run. It states serial evidence only. A rehearsal prints no packet line.
 
 ## Synthetic test plan
 
-Run `PATH=/usr/bin:/bin python3 tools/test_stage_b_run.py` for the b0–b3
-tests. They use a temporary checkout, a fake home with a stub
-`arduino-cli`, saved synthetic logs and a pseudo-terminal.
+Run `PATH=/usr/bin:/bin python3 tools/test_stage_b_run.py` for the b0–b11
+tests (Issues #189 and #191). They use a temporary checkout, a fake home with a
+stub `arduino-cli`, canned serial data, saved synthetic logs and a
+pseudo-terminal. The rows for resume and dry run below are still planned.
 
 For the full runner, in the Stage A style: temporary
 checkout, fake `HOME`, a plain file or FIFO as the port, a stub `arduino-cli`
@@ -316,14 +332,14 @@ physical result, and the tests open no real port and flash nothing.
 
 Passing these tests shows the runner's behavior against made-up files. It does
 not show that any wiring, servo, supply or board is right, and it changes no
-pass or stop criteria. When implemented, add the test file to the host-only
-list in `firmware/README.md` and to `docs/BENCH_TOOLS.md`.
+pass or stop criteria. The test file is listed in `firmware/README.md` and
+`docs/BENCH_TOOLS.md`.
 
 ## Open points (decided here unless the maintainer objects)
 
 - Re-uploading production in b4 stays mandatory, as in the quickstart.
 - Servo power off during the USB cycle is a precaution, not a criterion.
 - Partial files only feed STOP detection; the runner parses no analyzer text.
-- Implementation check: whether `serial_capture.py` prints a start line the
-  runner can quote before asking for the first tap. If not, the prompt says
-  to wait 3 s after launch. The tool is not changed for this.
+- Implementation check, decided: `serial_capture.py` prints nothing when a
+  capture starts (only a summary line at the end), so the tap prompt tells the
+  operator to wait about 3 s after launch. The tool is not changed for this.
