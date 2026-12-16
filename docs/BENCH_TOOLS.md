@@ -34,10 +34,19 @@ upload or serial monitor. Exit `0` means the requested sequence completed
 unfinished or upload outcome unknown, `2` refused, `3` stopped and `130`
 interrupted.
 
-The unfinished [Stage B runner](STAGE_B_RUNNER.md) implements b0–b3.
+The unfinished [Stage B runner](STAGE_B_RUNNER.md) implements b0–b11 for one
+session; resume and `--dry-run` rehearsal are not implemented.
 Use `python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE`
-in a terminal. It checks the saved Stage A logs, collects gates, saves the
-checklist and records the typed port. It ends before upload with exit `1`.
+in a terminal. It checks the saved Stage A logs, collects the typed gates, saves
+the checklist and takes the port you type. It retypes the port, then hands the
+terminal to `tools/bench.sh flash-main`, which asks for the typed upload word
+itself; the runner never answers it. It then takes bounded `serial_capture.py`
+captures (boot, taps `t1`–`t4`, a USB power cycle, `t5`), runs the log
+analyzers, asks the typed observations and the power gates, and prints a
+summary. A tap segment has one attempt: an empty, missing or incomplete tap
+capture ends the run unfinished (exit `1`). Exit `0` means serial evidence only.
+Exit `3` and every unfinished exit print the shutdown order, and say so while
+the servo supply may still be on.
 
 Both checklists print a resume note: confirmations apply to one run only. After any interruption (power loss, USB replug, port change, session restart) re-inspect the bench and pass every flag again; earlier runs' confirmations do not carry over. Valid recorded evidence (for example U2) remains evidence but must be rechecked, not discarded.
 
@@ -163,7 +172,7 @@ They open no serial port, flash nothing and touch no hardware. Hosted CI
 | `python3 tools/test_cad_manifest_check.py` | The CAD manifest check on edited copies of its inputs. | Checks table consistency only, not part fit. |
 | `python3 tools/test_serial_capture.py` | `serial_capture.py` against a stub `arduino-cli` and a plain file as the port: arguments, timestamps, the time bound, no overwrite and no shell. | Opens no serial port; says nothing about a real board or monitor. |
 | `python3 tools/test_stage_a_run.py` | Exercises s0–s5 on a pseudo-terminal, including upload prompts, bounded retries, observations, stops, interrupt cleanup, recovery, restore-only and rehearsals. | Uses a stub `arduino-cli`, canned logs and a plain file or FIFO for the port. |
-| `python3 tools/test_stage_b_run.py` | Exercises b0–b3 on a pseudo-terminal, including prerequisite failures, typed gates, checklist hashes and interruptions. | Uses a stub `arduino-cli`, saved synthetic logs and a plain file for the port. |
+| `python3 tools/test_stage_b_run.py` | Exercises b0–b11 on a pseudo-terminal: prerequisite failures, typed gates and port, the upload hand-off, bounded captures and retries, tap and observation stops, the combined file, power gates and interruptions. | Uses a stub `arduino-cli`, canned serial data, saved synthetic logs and plain files for the ports. It opens no real port and shows nothing about any wiring, servo, supply or board. |
 | `python3 tools/test_evidence_hash.py` | `evidence_hash.py` on made-up indexes: only missing hashes added, existing pins and all other fields unchanged, wrong or null pins and invalid indexes refused, no overwrite. | Tests tool behavior on made-up files. It does not show that any evidence is genuine. |
 
 CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware
