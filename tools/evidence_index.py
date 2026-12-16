@@ -36,21 +36,30 @@ def unique_object(pairs):
     return obj
 
 
+def relative_path(value):
+    if not isinstance(value, str) or not value or "\\" in value:
+        return None
+    rel = PurePosixPath(value)
+    if not rel.parts or rel.is_absolute() or ".." in rel.parts:
+        return None
+    return rel
+
+
 def check_artifact(unit, art, base, index_synthetic, seen, errors):
     where = f"{unit} artifact {art.get('path') if isinstance(art, dict) else art!r}"
     if not isinstance(art, dict) or set(art) - {"kind", "path", "sha256", "synthetic"} \
             or not {"kind", "path", "synthetic"} <= set(art):
         errors.append(f"{where}: needs kind, path, synthetic (optional sha256) only")
-        return None
+        return None, None
     if art["kind"] not in KINDS or not isinstance(art["synthetic"], bool) or not isinstance(art["path"], str):
         errors.append(f"{where}: invalid kind, path or synthetic")
-        return None
+        return None, None
     if index_synthetic and not art["synthetic"]:
         errors.append(f"{where}: real artifact inside a synthetic index")
-    rel = PurePosixPath(art["path"])
-    if not art["path"] or "\\" in art["path"] or rel.is_absolute() or ".." in rel.parts:
+    rel = relative_path(art["path"])
+    if rel is None:
         errors.append(f"{where}: path must be relative and stay under the index directory")
-        return None
+        return None, None
     path = (base / rel).resolve()
     if base not in path.parents:
         errors.append(f"{where}: path escapes the index directory")
@@ -61,13 +70,42 @@ def check_artifact(unit, art, base, index_synthetic, seen, errors):
             errors.append(f"{where}: file already used by {seen[path]}")
         seen[path] = unit
         data = path.read_bytes()
-        digest = art.get("sha256")
-        if digest is not None and (not isinstance(digest, str) or digest.lower() != hashlib.sha256(data).hexdigest()):
+        pinned = art.get("sha256")
+        digest = None
+        if pinned is not None or (unit == "U5" and art["kind"] == "csv"):
+            digest = hashlib.sha256(data).hexdigest()
+        if pinned is not None and (not isinstance(pinned, str) or pinned.lower() != digest):
             errors.append(f"{where}: sha256 mismatch")
         if not art["synthetic"] and b"SYNTHETIC" in data[:1024]:
             errors.append(f"{where}: content says SYNTHETIC but artifact is labelled real")
-        return path
-    return None
+        return path, digest
+    return None, None
+
+
+def check_packet_references(meta_path, synthetic, artifacts):
+    meta = json.loads(meta_path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(meta, dict) or meta.get("schema") != "u5-packet/1":
+        return ["U5 packet metadata must be a u5-packet/1 object"]
+    if meta.get("synthetic") is not synthetic:
+        return ["U5 packet metadata synthetic flag must match the index"]
+
+    errors = []
+    rounds = []
+    for key in ("initial_csv_sha256", "verify_csv_sha256"):
+        pinned = meta.get(key)
+        matches = [rel for kind, rel, digest in artifacts
+                   if kind == "csv" and isinstance(pinned, str) and pinned.lower() == digest]
+        if len(matches) != 1:
+            errors.append(f"U5 packet {key} must match exactly one eligible indexed U5 csv")
+        else:
+            rounds.append(matches[0])
+    if len(rounds) == 2 and rounds[0] == rounds[1]:
+        errors.append("U5 packet initial and verification references must name distinct CSVs")
+
+    photo = relative_path(meta.get("wiring_photo"))
+    if not any(kind == "photo" and rel == photo for kind, rel, _ in artifacts):
+        errors.append("U5 packet wiring_photo must match an eligible indexed U5 photo path")
+    return errors
 
 
 def analyze(unit, kind, path):
@@ -77,13 +115,15 @@ def analyze(unit, kind, path):
     return table.get(run.returncode, f"analyzer-exit-{run.returncode}")
 
 
-def validate(index, base):
+def validate(index, base, *, u5_meta=None):
     errors = []
     if not isinstance(index, dict) or set(index) != {"schema", "synthetic", "units"} \
             or index["schema"] != "bench-evidence-index/1" or not isinstance(index["synthetic"], bool) \
             or not isinstance(index["units"], dict):
         raise ValueError("index needs exactly schema 'bench-evidence-index/1', synthetic (bool), units (object)")
     synthetic, units, seen = index["synthetic"], index["units"], {}
+    statuses = {}
+    packet_artifacts = []
     for unit in units:
         if unit not in EVIDENCE:
             errors.append(f"unknown unit {unit!r} (expected {', '.join(EVIDENCE)})")
@@ -100,17 +140,19 @@ def validate(index, base):
         if status not in STATUSES:
             errors.append(f"{unit}: unknown status {status!r}")
             continue
+        statuses[unit] = status
         if status == "conditional" and unit not in CONDITIONAL:
             errors.append(f"{unit}: conditional is not documented for this unit")
         if status == "not_run" and arts:
             errors.append(f"{unit}: not_run must not list artifacts")
-        # Every entry is validated; a non-object entry is reported, never skipped.
-        found = [(a.get("kind") if isinstance(a, dict) else None,
-                  a.get("synthetic") if isinstance(a, dict) else None,
-                  check_artifact(unit, a, base, synthetic, seen, errors))
-                 for a in arts]
-        # A synthetic artifact counts only inside a synthetic (format-demo) index.
-        counted = [(k, p) for k, syn, p in found if p and (synthetic or syn is False)]
+        counted = []
+        for art in arts:
+            path, digest = check_artifact(unit, art, base, synthetic, seen, errors)
+            # A synthetic artifact counts only inside a synthetic (format-demo) index.
+            if path is not None and (synthetic or art["synthetic"] is False):
+                counted.append((art["kind"], path))
+                if unit == "U5" and u5_meta is not None:
+                    packet_artifacts.append((art["kind"], relative_path(art["path"]), digest))
         need = {} if status in ("not_run", "incomplete") else (
             EVIDENCE[unit] if status == "pass" else {PRIMARY[unit]: 1})
         for kind, count in need.items():
@@ -122,26 +164,33 @@ def validate(index, base):
                 if got != status:
                     errors.append(f"{unit}: claims {status} but analyzer reads {kind} as {got}")
         prereq = PREREQ.get(unit)
-        if prereq and status != "not_run" and (units.get(prereq) or {}).get("status") != "pass":
-            errors.append(f"{unit}: documented prerequisite {prereq} is not pass")
-    return errors, {u: units[u]["status"] for u in EVIDENCE if isinstance(units.get(u), dict)}
+        if prereq and status != "not_run":
+            required = units.get(prereq)
+            if not isinstance(required, dict) or required.get("status") != "pass":
+                errors.append(f"{unit}: documented prerequisite {prereq} is not pass")
+    if not errors and u5_meta is not None:
+        errors.extend(check_packet_references(u5_meta, synthetic, packet_artifacts))
+    return errors, statuses
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("index", help="UTF-8 JSON index file; paths resolve under its directory")
+    parser.add_argument("--u5-meta", type=Path, help="check U5 packet CSV hashes and wiring photo against the index")
     args = parser.parse_args()
     try:
         path = Path(args.index).resolve()
         index = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
-        errors, statuses = validate(index, path.parent)
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+        errors, statuses = validate(index, path.parent, u5_meta=args.u5_meta)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"INVALID: {error}")
         return 2
     if errors:
         print(*(f"INVALID: {e}" for e in errors), sep="\n")
         return 2
     print(*(f"{u}: {s}" for u, s in statuses.items()), sep="\n")
+    if args.u5_meta is not None:
+        print("CONSISTENT: U5 packet CSV hashes and wiring photo reference agree with the index")
     if index["synthetic"]:
         print("SYNTHETIC: format example only; no physical result is established")
         return 4
