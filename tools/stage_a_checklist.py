@@ -68,6 +68,11 @@ def main(argv=None):
         pf.ports(a.os, a.dev, lines, unconfirmed)
     given = set(a.confirm)
     port = a.port.strip()
+    bad_port = ""
+    if port and (port.upper() == "PORT" or not port.isprintable()):
+        # The guide's placeholder or control characters (which could forge checklist lines) are not a named port.
+        bad_port = "placeholder PORT" if port.upper() == "PORT" else "control characters"
+        port = ""
     missing = [k for k in CONFIRMATIONS if k not in given]
     if not port:
         missing.append("port")
@@ -82,7 +87,7 @@ def main(argv=None):
     for k, text in CONFIRMATIONS.items():
         print(f"[{'x' if k in given else ' '}] {k}: {text}")
     print(f"[{'x' if port else ' '}] port: " + (f"{port} (named by you; not opened or verified)" if port
-                                              else "not named; pass --port NAME for each upload"))
+                                              else (f"not named ({bad_port} given); " if bad_port else "not named; ") + "pass --port NAME for each upload"))
     ready = not findings and not missing
     if ready:
         print("\nRESULT: READY for U2 per docs/BENCH_WIRING.md (all confirmations given, no findings; not an acceptance)")
