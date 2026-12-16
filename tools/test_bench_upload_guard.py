@@ -178,6 +178,16 @@ class BenchUploadGuardTest(unittest.TestCase):
                 self.assertIn("argument(s)", out)
                 self.assertNotIn("dry run:", out)
 
+    def test_option_like_port_refused_before_build(self):
+        for cmd in ("u2", "flash-main", "u5", "u6", "monitor"):
+            for port in ("--foo", "-p", "-dash"):
+                for dry in ("1", None):
+                    with self.subTest(cmd=cmd, port=port, dry=dry):
+                        rc, out, calls = self.bench(cmd, port, answer="UPLOAD\n", dry=dry)
+                        self.assertEqual((rc, calls), (1, []), out)
+                        self.assertIn("looks like an option", out)
+                        self.assertNotIn("dry run:", out)
+
 
 if __name__ == "__main__":
     unittest.main()
