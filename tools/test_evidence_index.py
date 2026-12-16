@@ -19,7 +19,7 @@ U6 = dict(direction_a="upper", upper_press_sign=1, swing_deg=[13, 13], trials=20
 FILES = {"u2.log": "\n".join(U2), "u3.log": "\n".join(U3), "u4.json": json.dumps(U4),
          "u5a.csv": "meter_pack_v,adc_pin_v\n", "u5b.csv": "meter_pack_v,adc_pin_v,x\n",
          "u6.json": json.dumps(U6), "press.txt": "boot",
-         **{f"u{n}.{e}": e for n in range(2, 7) for e in ("jpg", "mp4")}}
+         **{f"u{n}.{e}": f"{e}{n}" for n in range(2, 7) for e in ("jpg", "mp4")}}
 ARTS = {"U2": ["log:u2.log", "photo:u2.jpg"], "U3": ["log:u3.log", "photo:u3.jpg", "video:u3.mp4"],
         "U4": ["record:u4.json", "photo:u4.jpg"], "U5": ["csv:u5a.csv", "csv:u5b.csv", "photo:u5.jpg"],
         "U6": ["record:u6.json", "photo:u6.jpg", "video:u6.mp4", "log:press.txt"]}
@@ -182,6 +182,17 @@ class EvidenceIndexTest(unittest.TestCase):
         # Unlisted extensions are accepted; content is never inspected.
         index = self.mutate(lambda u: u["U2"]["artifacts"][1].update(path="u2.dat"))
         self.check(index, 0, extra={"u2.dat": "x"})
+
+    def test_duplicate_media_bytes_different_paths(self):
+        # Demonstrated ambiguity: one capture copied under two names satisfied two slots.
+        index = self.mutate(lambda u: u["U3"]["artifacts"][1].update(path="copy.jpg"))
+        self.check(index, 2, "same bytes as", extra={"copy.jpg": "jpg2"})
+        # Empty media files and identical non-media (template) files are exempt.
+        index = self.mutate(lambda u: u["U3"]["artifacts"][1].update(path="e1.jpg"))
+        index["units"]["U3"]["artifacts"][2]["path"] = "e2.mp4"
+        self.check(index, 0, extra={"e1.jpg": "", "e2.mp4": ""})
+        index = self.mutate(lambda u: u["U5"]["artifacts"][1].update(path="same.csv"))
+        self.check(index, 0, extra={"same.csv": FILES["u5a.csv"]})
 
 
 if __name__ == "__main__":

@@ -55,6 +55,14 @@ mislabelled file would otherwise satisfy it. Other or missing extensions are
 accepted. The media format and content are not decoded or checked: its real format, resolution, length or
 subject are not checked, and a renamed file passes.
 
+## Duplicate media bytes
+
+Two `photo`/`video` artifacts with byte-identical, non-empty content under
+different paths are invalid: one capture would count twice toward `pass`.
+Empty files and other kinds (`log`, `record`, `csv`, which may legitimately
+share template content) are not compared. Only exact bytes are compared: a
+re-encoded, resized or edited copy of the same capture is not detected.
+
 ## Timestamps and order
 
 An artifact may carry an optional `recorded_at`: ISO 8601 with a UTC offset or
