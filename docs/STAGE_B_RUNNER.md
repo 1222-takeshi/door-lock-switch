@@ -133,7 +133,8 @@ and does not forbid it. It does not alter the pass lines.
 ### Bounds
 
 - Every segment is `--segment-seconds` (default 30, at most 60). Total serial
-  time over a full run is at most 12 captures, so at most 12 minutes at the cap.
+  time over a full run is at most 11 captures (`boot` and `cycle` up to three
+  attempts each, plus one each for `t1` to `t5`), so at most 11 minutes at the cap.
 - `boot` and `cycle` allow three attempts, as in Stage A, with capture only.
   A retry never repeats a tap.
 - **Tap segments allow one attempt.** A tap that happened while the capture was
@@ -189,8 +190,10 @@ Any of these ends the run as `STOPPED` with exit `3`. No later step runs.
 - preflight or doctor findings, or a prerequisite log analyzer exit other than `0`;
 - a port that vanishes during the run (outside the permitted replug retype);
 - a log analyzer exit `3` on any segment or cumulative file;
-- missing or empty capture output, an existing capture name, capture exit
-  outside `0` and `1`, or exhaustion of the three attempts;
+- missing or empty capture output for `boot` or `cycle`, an existing capture
+  name, capture exit outside `0` and `1`, or exhaustion of the three attempts.
+  A missing, empty or incomplete **tap** capture is not a STOP: it is an
+  unfinished run, exit `1`, as in the bounds above;
 - any `yes` to the observation hazards above;
 - a child leaving processes in its group, a changed commit or capture hash,
   or journal corruption.
@@ -259,7 +262,7 @@ never run. It states serial evidence only. A rehearsal prints no packet line.
 | Exit | Meaning |
 |---|---|
 | `0` | All steps done, `bench_log.py u3` exit `0`, no hazard answer. Serial evidence only. |
-| `1` | Unfinished without STOP: missing gate, incomplete log, unknown upload or a tap segment not saved. |
+| `1` | Unfinished without STOP: missing gate, incomplete log, unknown upload, or a tap capture that is empty, missing or incomplete (shutdown gates still run). |
 | `2` | Refused: no TTY, existing `--run-dir`, invalid port, bad `--segment-seconds`, missing input log, `BENCH_DRY_RUN` without `--dry-run`, or a checker or analyzer exit `2`. |
 | `3` | STOPPED. |
 | `130` | Interrupted. |
@@ -292,7 +295,7 @@ physical result, and the tests open no real port and flash nothing.
 | No auto port | No default or env port; invalid names refused; retype mismatch refused; a renamed port at replug needs a typed new name and is journaled. |
 | Upload guard | The stub upload sees a TTY and only the test's pty input writes `UPLOAD`; a source scan finds no `UPLOAD` literal sent to a child; no upload during a capture. |
 | Bounds | Seconds above 60 refused; `serial_capture.py` gets the capped value; fourth attempt for `boot` or `cycle` refused; a second attempt for any tap segment refused; names never repeat or overwrite. |
-| Taps | One child at a time; capture is not running while the operator is asked a question; an empty tap capture exits `1` and goes to shutdown, never retried. |
+| Taps | One child at a time; capture is not running while the operator is asked a question; an empty, missing or incomplete tap capture exits `1` and goes to shutdown, never retried and never `STOPPED`; an empty or missing `boot`/`cycle` capture is still STOP `3` once attempts are exhausted or the name exists. |
 | Combined file | Order and content equal the accepted attempts; exclusive create; excluded attempts listed; originals unchanged; a missing final newline repaired only in the copy. |
 | Happy path | Canned logs give analyzer exits `0`, runner exit `0`, hashes listed, packet line printed not run, text says serial evidence only. |
 | STOP from log | `[lock]` line, repeated `[boot]` or ROM reset in a segment or partial gives exit `3` and the ordered shutdown text. |
