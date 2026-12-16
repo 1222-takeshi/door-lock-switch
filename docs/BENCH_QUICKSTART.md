@@ -377,7 +377,8 @@ Manual steps and pass lines (`docs/U6_RECORD.md`, `docs/LIGHT_SWITCH.md`):
    (nominal about 2.6 mm with felt; record the measured value) and the paddle
    must move by hand through its full travel.
 4. Tip force: press the pad on the kitchen scale at the tuned swing; record
-   grams (design estimate about 5.5 N, rocker needs roughly 2-4 N).
+   grams (legacy design figure about 5.5 N, unreconciled
+   in docs/LIGHT_SWITCH.md; rocker needs roughly 2-4 N).
 5. 20 consecutive auto-cycle presses on the dummy: 20/20 toggles, no double
    toggles, no pad drag at rest. Count by eye or on video.
 Pass: all of step 5 and step 3 hold.
