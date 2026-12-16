@@ -194,6 +194,7 @@ python3 tools/bench_log.py u2 u2-capture.txt
 # After U2: restore the real build, then confirm [boot] ... [sleep].
 tools/bench.sh flash-main PORT
 python3 tools/serial_capture.py --port PORT --out restore-capture.txt --seconds 30
+python3 tools/restore_log.py restore-capture.txt
 
 # U3: start before the first tap, then do the taps and the USB power cycle by hand.
 python3 tools/serial_capture.py --port PORT --out u3-capture.txt --seconds 300
@@ -201,10 +202,33 @@ python3 tools/bench_log.py u3 u3-capture.txt
 ```
 
 For U3 the USB cable is unplugged during the power cycle. The monitor will
-probably end early then (exit `1`, partial file kept); if so, start a second
-capture with another file name after re-plugging and check each part on its own.
-The restore capture is for your own look only; `bench_log.py` has no check
-for it.
+probably end early then (exit `1`, partial file kept). Start a second capture
+with another file name after re-plugging. Neither part alone is expected to
+complete `bench_log.py u3`: the first lacks the post-power-cycle `[boot]` and
+`[sleep]`, and the second lacks the taps. Keep both originals unchanged, then
+make a new analysis file from copies, in capture order, and analyze that:
+
+```sh
+# Check the first file ends with a newline, or the last and first lines will join.
+# Pick a name that is not in use; "set -C" (noclobber) makes ">" refuse to
+# overwrite an existing file in any POSIX shell, and the "test -e" stops early.
+test -e u3-combined.txt && echo "u3-combined.txt exists; choose another name" || {
+  (set -C; cat u3-capture.txt u3-capture-2.txt > u3-combined.txt) &&
+  python3 tools/bench_log.py u3 u3-combined.txt
+}
+```
+
+If it reports the name exists, use a different one (for example
+`u3-combined-2.txt`) in both places; never delete or reuse an earlier combined
+file just to make the command run. The combined file is a derived working copy;
+the originals remain the record.
+Concatenation hides the unplugged gap, so the result shows the serial order
+only, not that the gap was a single power cycle. Judge that from your own
+observation.
+
+`restore_log.py` checks the restore capture (see
+[Analyze a saved restore log](#analyze-a-saved-restore-log)); it cannot show
+which build is running.
 
 ## U4 - deep-sleep current (about 30-45 min)
 
