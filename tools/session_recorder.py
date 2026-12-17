@@ -25,7 +25,7 @@ MODES = ("real", "synthetic")
 PACKETS = {"U4": ("u4_packet.py", 1), "U5": ("u5_packet.py", 3), "U6": ("u6_packet.py", 2)}
 RESTORE = ("pending", "unknown", "confirmed")
 KINDS = ("text", "decimal", "integer", "choice")
-OFFLINE_ENV = {"PATH": os.defpath, "LC_ALL": "C"}
+OFFLINE_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 INTEGER = re.compile(r"[+-]?[0-9]+")
@@ -424,14 +424,20 @@ def main():
     try:
         with open_session(args.run_dir or args.resume, unit=args.unit, mode=args.mode,
                           resume=args.resume is not None, notice=lambda msg: print(msg, file=sys.stderr)) as session:
-            if args.pause:
-                session.pause()
-            elif args.stop:
-                session.stop()
-            elif args.restore:
-                session.restore("core", args.restore)
-            print(json.dumps(session.report(), indent=2))
-            return 3 if session.stopped else 1
+            if session.unit == "U4":
+                from u4_session import record_u4
+
+                report = record_u4(session, pause=args.pause, stop=args.stop, restore=args.restore)
+            else:
+                if args.pause:
+                    session.pause()
+                elif args.stop:
+                    session.stop()
+                elif args.restore:
+                    session.restore("core", args.restore)
+                report = session.report()
+            print(json.dumps(report, indent=2))
+            return {"handoff ready": 0, "unfinished": 1, "stopped": 3}[report["state"]]
     except (Halt, OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
         print(f"Recorder refused: {error}", file=sys.stderr)
         return 2

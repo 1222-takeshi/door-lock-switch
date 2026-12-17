@@ -9,23 +9,24 @@ the existing tools govern measurement outcomes.
 ## Shared recorder core
 
 The shared recorder lives in `tools/session_recorder.py`. The CLI creates
-or resumes a run and prints its state as JSON. Use a new directory
+or resumes a run and prints its state as JSON on stdout. U4 prompts and
+operator messages go to stderr. Use a new directory
 with an existing parent outside the checkout. Select U4, U5 or U6 on
 creation and supply the original mode on every resume. The optional unit
 on resume must match the journal.
 [Issue #196](https://github.com/1222-takeshi/door-lock-switch/issues/196)
 
 ```sh
-python3 -B tools/session_recorder.py --unit U4 --mode synthetic --run-dir /tmp/u4-example --pause
+python3 -B tools/session_recorder.py --unit U4 --mode synthetic --run-dir /tmp/u4-example
 python3 -B tools/session_recorder.py --mode synthetic --resume /tmp/u4-example
 ```
 
 Use `--stop` to end measurement collection permanently. Use
 `--restore pending` before a temporary change and `--restore unknown` if
-its outcome is uncertain. Use `--restore confirmed` only after the owner's
-production restore confirmation. These states persist across resumes and
-can be recorded after STOP. Exit `1` means unfinished, `2` refused and
-`3` stopped.
+its outcome is uncertain. Use `--restore confirmed` to record production
+restoration separately, including after STOP. U4 asks for the USB transition
+and then the owner's `flash-main`, boot/sleep and USB removal confirmation.
+Exit `0` means handoff ready, `1` unfinished, `2` refused and `3` stopped.
 
 - Unit implementations can use `open_session()`, `answer()`, `prompt()`
   and `gate()`. Each event identifies its step or group. Roles identify
@@ -60,15 +61,12 @@ can be recorded after STOP. Exit `1` means unfinished, `2` refused and
   starting it. This Python API saves the report and diagnostics, exit
   and ordered input hashes.
 
-The U4, U5 and U6 sections below are the remaining design. Unit-specific
-prompts, prerequisite and stop decisions, measurement grouping and restart
-rules, and generation of unit-specific JSON and CSV still need unit
-implementations. This core only reports unfinished or stopped sessions,
-including when an offline packet produces a verdict.
+The CLI guides U4 from prerequisites to handoff. U5 and U6 can use the shared
+journal and are described below for future implementation.
 
 ## Session interface
 
-A future recorder takes a unit and a new run directory outside the
+The recorder takes a unit and a new run directory outside the
 checkout, or resumes an existing directory. It shows one step at a time,
 labels inputs with units and side or configuration, and offers explicit
 pause and STOP choices. Prompt for instrument readings, observations and
@@ -87,6 +85,16 @@ preserves observations and any available files and ends measurement prompts,
 even if there is too little data for a packet.
 
 ## U4 · Deep-sleep current
+
+Follow the [U4 quickstart](BENCH_QUICKSTART.md#u4---deep-sleep-current-about-30-45-min)
+at the bench. Enter `/pause` to save progress or `/stop` to end collection.
+During steady observations enter `/wake`, `/fuse`, `/unsettled` or `/high VALUE`
+(in mA) to record a documented stop. A current reading above 1.0 mA also records
+a STOP. Time the observation at the bench and enter each one-minute reading
+when prompted. On resume, confirm the active setup again. Enter `restart` at
+the configuration transition prompt if the saved setup has changed. An
+interrupted observation starts again at minute one. For LED or regulator
+details you cannot read, enter `unreadable`.
 
 - **Before steady readings:** confirm the production 6 h build and observed
   boot/sleep with USB only. Confirm GPIO35 tied LOW, the other inputs in
@@ -109,7 +117,10 @@ even if there is too little data for a packet.
   confirms `flash-main`, boot/sleep and USB removal per the quickstart.
 - Write `record.json` with `synthetic` and run `u4_packet.py record.json`,
   which calls `u4_current.py`. Retain the packet's pass, conditional or
-  fail. Keep timer observations distinct from the steady samples.
+  fail. Keep timer observations distinct from the steady samples. The JSON
+  status names any committed record and packet. A complete steady record
+  can produce a packet while the timer decision or restore is outstanding.
+  Handoff requires those items as well as the steady record and photos.
 
 ## U5 · Battery ADC calibration
 
@@ -208,7 +219,7 @@ even if there is too little data for a packet.
 
 ## Synthetic test plan
 
-Exercise the future recorder in temporary directories using scripted answers,
+Exercise the recorder in temporary directories using scripted answers,
 fixture attachments and existing U4/U6 fixtures and U5 sample CSVs. Use
 `PATH=/usr/bin:/bin` and the real offline validators. Mark synthetic sessions
 and emitted packets as synthetic from creation. Assert recorder child commands

@@ -7,6 +7,9 @@ from pathlib import Path
 import sys
 
 
+STEADY_FAIL_ABOVE_MA = Decimal("1.0")
+
+
 def field(record, name, valid, prefix=""):
     if name not in record:
         raise ValueError(f"MISSING {prefix}{name}")
@@ -46,7 +49,7 @@ def steady(record, config):
     readings = samples + reported
     low, high = min(readings), max(readings)
     band = "PASS"
-    if high > 1:
+    if high > STEADY_FAIL_ABOVE_MA:
         band = "FAIL"
     elif high > Decimal("0.2"):
         band = "CONDITIONAL"
