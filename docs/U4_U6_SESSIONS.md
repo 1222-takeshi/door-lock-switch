@@ -9,8 +9,8 @@ the existing tools govern measurement outcomes.
 ## Shared recorder core
 
 The shared recorder lives in `tools/session_recorder.py`. The CLI creates
-or resumes a run and prints its state as JSON on stdout. U4 prompts and
-operator messages go to stderr. Use a new directory
+or resumes a run and prints its state as JSON on stdout. U4 and U5 prompts
+and operator messages go to stderr. Use a new directory
 with an existing parent outside the checkout. Select U4, U5 or U6 on
 creation and supply the original mode on every resume. The optional unit
 on resume must match the journal.
@@ -61,8 +61,8 @@ Exit `0` means handoff ready, `1` unfinished, `2` refused and `3` stopped.
   starting it. This Python API saves the report and diagnostics, exit
   and ordered input hashes.
 
-The CLI guides U4 from prerequisites to handoff. U5 and U6 can use the shared
-journal and are described below for future implementation.
+The CLI guides U4 and U5 from prerequisites to handoff. U6 can use the shared
+journal and its guided flow is described below for future implementation.
 
 ## Session interface
 
@@ -124,19 +124,40 @@ details you cannot read, enter `unreadable`.
 
 ## U5 · Battery ADC calibration
 
+Follow the [U5 quickstart](BENCH_QUICKSTART.md#u5---battery-adc-calibration-about-30-45-min)
+at the bench. Start with a new run directory outside the checkout. Use
+`--mode synthetic` with a separate directory for a rehearsal.
+
+```sh
+python3 -B tools/session_recorder.py --unit U5 --mode real --run-dir /tmp/u5-run
+python3 -B tools/session_recorder.py --mode real --resume /tmp/u5-run
+```
+
+After completing the quickstart's `flash-main` restore, record the owner's
+confirmation with the original mode. This also works after STOP.
+
+```sh
+python3 -B tools/session_recorder.py --mode real --resume /tmp/u5-run --restore confirmed
+```
+
 - **Before each round:** confirm the actual divider is fitted as documented
   and share ground before connecting the adjustable supply. USB powers the
   ESP32. The adjustable supply feeds the divider input. Record measured
-  out-of-circuit R_TOP and R_BOT in ohms, meter and supply models, wiring
-  photo and the actual build's ADC_CAL and DIVIDER_RATIO. Save a pending
-  production restore before the owner begins the first temporary build.
+  out-of-circuit R_TOP and R_BOT in ohms, meter and supply models and the
+  wiring photo with the initial setup. Record the actual build's ADC_CAL
+  and DIVIDER_RATIO for each round. The recorder saves a pending production
+  restore before the owner begins the first temporary build.
 - At 4.0, 4.5, 5.0, 5.5, 6.0 and 6.6 V in each round, prompt for measured
-  pack V, pin V and three serial V readings. Show the documented
-  pin-voltage and missing-serial stops at collection time. Save completed
-  rows in order, using the existing five-column CSV format. Run
-  `bench.sh u5-calc` on the first round with the entered build constants and
-  resistor values. Preserve the output and surface its candidate and optional
-  ratio pairing. Candidate-mode exit 4 is a voltage stop.
+  pack V, pin V and three serial V readings. The recorder checks the
+  pin-voltage stop before collecting serial readings. Enter `none` at a
+  serial prompt if there are no `[u5]` lines. A blank pauses at an incomplete
+  point. A resume repeats that point in full after the physical confirmations.
+  If the same setup can no longer be confirmed, use a fresh run directory
+  to collect fresh rounds. Save completed rows in order using the existing
+  five-column CSV format. Run `bench.sh u5-calc` on the first round with the
+  entered build constants and resistor values. Preserve the output and
+  surface its candidate and optional ratio pairing. Candidate-mode exit 4
+  is a voltage stop.
 - After the operator confirms the candidate build and actual constants,
   collect an independent remeasurement of all six points. Run `u5-calc
   --verify` with the verification build values. Preserve both calculator
@@ -146,8 +167,10 @@ details you cannot read, enter `unreadable`.
   with both CSV SHA-256 values, the four build values and the setup fields
   above. Run `u5_packet.py meta.json round1.csv round2.csv`. It checks the
   pairing and distinct CSV contents and reruns the calculator. Its proposed
-  constants are review output. Record the owner's production restore
-  confirmation separately from the packet metadata.
+  constants are review output. The JSON status names committed CSVs,
+  calculator reports, metadata and packet. A packet can be saved while
+  restore is pending. Handoff requires both rounds, the wiring photo,
+  a valid packet for the selected mode and confirmed production restore.
 
 ## U6 · Printed rig and tuning
 
