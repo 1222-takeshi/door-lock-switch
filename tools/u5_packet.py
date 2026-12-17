@@ -38,6 +38,23 @@ def positive(value):
     return isinstance(value, Decimal) and value.is_finite() and value > 0
 
 
+def valid_build_value(value):
+    return positive(value) and Decimal("0.5") <= value <= 5  # bench.sh u5 range
+
+
+def candidate_pairs(text, initial_ratio):
+    cand = re.search(r"candidate = .* = (\d+\.\d+)$", text, re.M)
+    alt = re.search(r"DIVIDER_RATIO (\d+\.\d+) is built instead, the matching ADC_CAL candidate is (\d+\.\d+)", text)
+    pairs = [(initial_ratio, Decimal(cand.group(1)) if cand else None)]
+    if alt:
+        pairs.append(tuple(map(Decimal, alt.groups())))
+    return pairs
+
+
+def paired_adc_cal(pairs, ratio):
+    return next((cal for expected, cal in pairs if abs(ratio - expected) <= TOL), None)
+
+
 def check_meta(meta):
     if not isinstance(meta, dict):
         raise ValueError("metadata must be a JSON object")
@@ -45,7 +62,7 @@ def check_meta(meta):
     rules = [("schema", lambda v: v == "u5-packet/1"), ("synthetic", lambda v: isinstance(v, bool))]
     rules += [(k, lambda v: isinstance(v, str) and bool(v.strip())) for k in TEXT]
     rules += [(k, positive) for k in OHMS]
-    rules += [(k, lambda v: positive(v) and Decimal("0.5") <= v <= 5) for k in BUILD]  # bench.sh u5 range
+    rules += [(k, valid_build_value) for k in BUILD]
     for key, valid in rules:
         if key not in meta or not valid(meta[key]):
             issues.append(f"{'INVALID' if key in meta else 'MISSING'}: {key}")
@@ -87,14 +104,9 @@ def build(meta, paths, data):
     for name, (rc, _), ok in (("round 1", r1, (0, 4)), ("round 2", r2, (0, 3))):
         if rc not in ok:
             issues.append(f"INVALID: {name} calculator failed (exit {rc})")
-    want = None
     if r1[0] in (0, 4):
-        cand = re.search(r"candidate = .* = (\d+\.\d+)$", r1[1], re.M)
-        alt = re.search(r"DIVIDER_RATIO (\d+\.\d+) is built instead, the matching ADC_CAL candidate is (\d+\.\d+)", r1[1])
-        if abs(meta["verify_divider_ratio"] - meta["initial_divider_ratio"]) <= TOL:
-            want = Decimal(cand.group(1)) if cand else None
-        elif alt and abs(meta["verify_divider_ratio"] - Decimal(alt.group(1))) <= TOL:
-            want = Decimal(alt.group(2))
+        pairs = candidate_pairs(r1[1], meta["initial_divider_ratio"])
+        want = paired_adc_cal(pairs, meta["verify_divider_ratio"])
         if want is None or abs(meta["verify_adc_cal"] - want) > TOL:
             issues.append(f"INVALID: round order: verify build ADC_CAL {fmt(meta['verify_adc_cal'])} / DIVIDER_RATIO "
                           f"{fmt(meta['verify_divider_ratio'])} is not the round-1 candidate (rounds swapped?)")

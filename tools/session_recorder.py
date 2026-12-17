@@ -428,6 +428,10 @@ def main():
                 from u4_session import record_u4
 
                 report = record_u4(session, pause=args.pause, stop=args.stop, restore=args.restore)
+            elif session.unit == "U5":
+                from u5_session import record_u5
+
+                report = record_u5(session, pause=args.pause, stop=args.stop, restore=args.restore)
             else:
                 if args.pause:
                     session.pause()
