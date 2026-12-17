@@ -31,7 +31,7 @@ Exit `0` means handoff ready, `1` unfinished, `2` refused and `3` stopped.
 - Unit implementations can use `open_session()`, `answer()`, `prompt()`
   and `gate()`. Each event identifies its step or group. Roles identify
   fields and attachments such as `U4.b.photo`. Decimals are stored as
-  exact strings with a decimal type tag. Integers, explicit choices and
+  exact strings with a decimal type tag and refused beyond 1e±100. Integers, explicit choices and
   text keep their own types. Blank input leaves an unanswered role
   missing. Zero and `no` remain answers. Prompts accept `/pause` and
   `/stop`. EOF and Ctrl-C at a prompt save a pause.

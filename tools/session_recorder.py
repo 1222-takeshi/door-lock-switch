@@ -28,6 +28,7 @@ KINDS = ("text", "decimal", "integer", "choice")
 OFFLINE_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+MAX_DECIMAL_EXPONENT = 100
 INTEGER = re.compile(r"[+-]?[0-9]+")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 EVENT_KEYS = {"seq", "time", "step", "event"}
@@ -86,8 +87,10 @@ def parse_answer(kind, raw, choices=()):
             number = Decimal(value)
         except InvalidOperation as error:
             raise ValueError("Expected a finite decimal") from error
-        if number.is_finite():
+        # Absurd magnitudes would overflow later arithmetic or command lines and wedge the run.
+        if number.is_finite() and abs(number.adjusted()) <= MAX_DECIMAL_EXPONENT:
             return number
+        raise ValueError(f"Expected a finite decimal within 1e+/-{MAX_DECIMAL_EXPONENT}")
     if kind == "integer" and INTEGER.fullmatch(value):
         return int(value)
     expectation = ", ".join(choices) if kind == "choice" else kind
