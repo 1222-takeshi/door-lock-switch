@@ -61,8 +61,7 @@ Exit `0` means handoff ready, `1` unfinished, `2` refused and `3` stopped.
   starting it. This Python API saves the report and diagnostics, exit
   and ordered input hashes.
 
-The CLI guides U4 and U5 from prerequisites to handoff. U6 can use the shared
-journal and its guided flow is described below for future implementation.
+The CLI guides U4, U5 and U6 from prerequisites to handoff.
 
 ## Session interface
 
@@ -200,6 +199,13 @@ python3 -B tools/session_recorder.py --mode real --resume /tmp/u5-run --restore 
   `meta.json` for `u6_packet.py meta.json record.json`, with `synthetic` and
   the rig photo and video references. The packet invokes `u6_record.py`.
   Record the owner's production restore confirmation in the session.
+- A fault stop (heat, buzz, binding, contact, drag, unexpected motion or
+  reset) keeps the production restore pending. Handoff is ready once every
+  role is saved, restore is confirmed and the validator recorded a pass (`0`)
+  or fail (`3`). An invalid or incomplete record (`2`, for example a trial
+  other than 20 cycles) is not handed off. The JSON status shows
+  `validator_exit`, read from the saved packet because a synthetic packet
+  always exits `4`.
 
 ## Saved files and recovery
 

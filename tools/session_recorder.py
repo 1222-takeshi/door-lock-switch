@@ -433,13 +433,9 @@ def main():
 
                 report = record_u5(session, pause=args.pause, stop=args.stop, restore=args.restore)
             else:
-                if args.pause:
-                    session.pause()
-                elif args.stop:
-                    session.stop()
-                elif args.restore:
-                    session.restore("core", args.restore)
-                report = session.report()
+                from u6_session import record_u6
+
+                report = record_u6(session, pause=args.pause, stop=args.stop, restore=args.restore)
             print(json.dumps(report, indent=2))
             return {"handoff ready": 0, "unfinished": 1, "stopped": 3}[report["state"]]
     except (Halt, OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:

@@ -80,7 +80,7 @@ the upload command. Follow the quickstart for when to use each sketch.
 
 ## Saved records and packets
 
-Use `python3 -B tools/session_recorder.py` to guide a U4 or U5 recording and
+Use `python3 -B tools/session_recorder.py` to guide a U4, U5 or U6 recording and
 create or resume the shared U4–U6 journal. See the [recorder guide](U4_U6_SESSIONS.md)
 for the CLI, recovery and handoff.
 
@@ -177,6 +177,7 @@ They open no serial port, flash nothing and touch no hardware. Hosted CI
 | `python3 tools/test_session_recorder.py` | Checks the U4–U6 recorder core in temporary directories, including typed inputs, STOP and restore, file integrity, recovery and offline packet dispatch. | Uses synthetic inputs and makes no bench measurement. |
 | `python3 tools/test_u4_session.py` | Exercises U4 gates, sample windows, stops, timer restore and handoff with scripted answers and the offline packet tool. | Uses synthetic fixtures. |
 | `python3 tools/test_u5_session.py` | Exercises U5 setup gates, typed points, stops, resume, both calculator rounds, packet and restore handoff with scripted answers. | Uses synthetic fixtures. |
+| `python3 tools/test_u6_session.py` | Exercises U6 setup gates, the auto-cycle and 5 V warnings, stops, resume, the 20-cycle trial, packet verdicts and restore handoff with scripted answers. | Uses synthetic fixtures. |
 | `python3 tools/test_evidence_hash.py` | `evidence_hash.py` on made-up indexes: only missing hashes added, existing pins and all other fields unchanged, wrong or null pins and invalid indexes refused, no overwrite. | Tests tool behavior on made-up files. It does not show that any evidence is genuine. |
 
 CI runs the other synthetic tool tests, `tools/check_cad.sh` and the firmware
