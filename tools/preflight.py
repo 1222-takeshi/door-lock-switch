@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import sys
 
-FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "tools/bench.sh",
+FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "firmware/light_press.h", "tools/bench.sh",
          "tools/light_servo_bench/light_servo_bench.ino")
 SUPPORTED = ("linux", "darwin")
 # arduino-cli 1.6 defaults for directories.data and directories.user.

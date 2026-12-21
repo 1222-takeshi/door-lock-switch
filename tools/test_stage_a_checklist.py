@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 TOOL = Path(__file__).resolve().parent / "stage_a_checklist.py"
-FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "tools/bench.sh",
+FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "firmware/light_press.h", "tools/bench.sh",
          "tools/light_servo_bench/light_servo_bench.ino")
 ALL = ["--confirm", "photo", "--confirm", "board", "--confirm", "gpio35-gnd", "--confirm", "no-servo",
        "--port", "/dev/ttyUSB0"]

@@ -14,7 +14,7 @@ import unittest
 
 TOOL = Path(__file__).resolve().parent / "preflight.py"
 REAL_GIT = shutil.which("git")
-FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "tools/bench.sh",
+FILES = ("firmware/door_lock.ino", "firmware/battery_estimator.h", "firmware/light_press.h", "tools/bench.sh",
          "tools/light_servo_bench/light_servo_bench.ino")
 # Runs the tool under an audit hook; the log file is opened before the hook.
 AUDIT = """import json, os, runpy, sys

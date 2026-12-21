@@ -38,6 +38,7 @@
 // (see tests/test_battery.cpp). This sketch only measures voltages, keeps
 // the consumption accumulator, and passes values to that module.
 #include "battery_estimator.h"
+#include "light_press.h"
 
 // =====================================================================
 // パラメータ（実機で実測して調整すること。ここに集約）
@@ -145,7 +146,7 @@ RTC_DATA_ATTR static uint32_t g_lockCycleCount = 0;    // 施錠回数（積算�
 RTC_DATA_ATTR static float    g_consumedMah    = 0.0f; // 推定消費電荷の積算
 RTC_DATA_ATTR static float    g_lastBatteryPct = 100.0f;
 RTC_DATA_ATTR static uint32_t g_bootCount      = 0;
-RTC_DATA_ATTR static bool     g_lightNextUpper = true; // 次の照明操作で上側を押すか（初期値は上側）
+RTC_DATA_ATTR static bool     g_lightNextUpper = light_press::initialNextUpper(); // 次の照明操作で上側を押すか（初期値は上側）
 
 // =====================================================================
 // サーボ電源（FET）
@@ -374,9 +375,10 @@ static void sweepLightServo(int fromDeg, int toDeg) {
 }
 
 static void pushLightSwitch() {
-  const bool upper = g_lightNextUpper;
-  const int sign = upper ? LIGHT_UPPER_PRESS_SIGN : -LIGHT_UPPER_PRESS_SIGN;
-  const int pressAngle = LIGHT_SERVO_REST_ANGLE + sign * LIGHT_PRESS_DELTA_DEG;
+  const bool upper = light_press::pressUpper(g_lightNextUpper);
+  const int pressAngle = light_press::pressAngle(
+      upper, LIGHT_SERVO_REST_ANGLE, LIGHT_PRESS_DELTA_DEG,
+      LIGHT_UPPER_PRESS_SIGN);
 
   servoPower(true);
   g_lightServo.setPeriodHertz(50);
@@ -389,7 +391,7 @@ static void pushLightSwitch() {
   delay(200);
   g_lightServo.detach();
   servoPower(false);
-  g_lightNextUpper = !upper;  // 次回は反対側
+  g_lightNextUpper = light_press::nextUpperAfterCompletedPress(upper);  // 次回は反対側
   g_consumedMah += MAH_PER_LIGHT_PUSH;
   DBG("[light] 照明スイッチを押しました：");
   DBGLN(upper ? "上側" : "下側");

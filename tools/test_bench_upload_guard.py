@@ -18,6 +18,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 BENCH = HERE / "bench.sh"
 TRACKED = [HERE.parent / p for p in ("firmware/door_lock.ino", "firmware/battery_estimator.h",
+                                     "firmware/light_press.h",
                                      "tools/light_servo_bench/light_servo_bench.ino")]
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >>"$STUB_LOG"

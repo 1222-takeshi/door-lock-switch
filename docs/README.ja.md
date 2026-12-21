@@ -36,6 +36,7 @@ English: [../README.md](../README.md)
 
 - `firmware/door_lock.ino` - ESP32ファームウェア（Arduino core）
 - `firmware/battery_estimator.h` - 残量推定モジュール（純C++）
+- `firmware/light_press.h` - 照明押しの状態ルールモジュール（純C++）
 - `firmware/tests/` - 推定モジュールのホストテスト
 - `docs/BENCH_QUICKSTART.md` - ベンチ単位U1〜U6、`tools/bench.sh` - 補助スクリプト
 - `docs/EVIDENCE_INDEX.md` - ベンチ証跡の索引の検証（`tools/evidence_index.py`）

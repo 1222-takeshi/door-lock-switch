@@ -89,7 +89,7 @@ check_toolchain() {
 
 cmd_doctor() {
   rc=0
-  for f in firmware/door_lock.ino firmware/battery_estimator.h tools/light_servo_bench/light_servo_bench.ino; do
+  for f in firmware/door_lock.ino firmware/battery_estimator.h firmware/light_press.h tools/light_servo_bench/light_servo_bench.ino; do
     [ -f "$repo/$f" ] || { printf 'missing repo file: %s\n' "$f"; rc=1; }
   done
   check_toolchain || rc=1
@@ -104,9 +104,10 @@ cmd_doctor() {
 stage_main() {
   need_source "$repo/firmware/door_lock.ino"
   need_source "$repo/firmware/battery_estimator.h"
+  need_source "$repo/firmware/light_press.h"
   mk_tmp
   d="$TMP/$1/door_lock"; mkdir -p "$d"
-  cp "$repo/firmware/battery_estimator.h" "$d/"
+  cp "$repo/firmware/battery_estimator.h" "$repo/firmware/light_press.h" "$d/"
   if [ $# -ge 3 ]; then
     LC_ALL=C sed -e "$2" "$repo/firmware/door_lock.ino" >"$d/door_lock.ino"
     grep -qF -- "$3" "$d/door_lock.ino" || die "variant edit did not apply (firmware/door_lock.ino changed?); nothing built"

@@ -27,7 +27,7 @@ export TMPDIR="$work_dir"
 stage="ESP32 sketch compile"
 # Arduino requires the primary .ino file and its sketch directory to share a name.
 mkdir "$work_dir/door_lock"
-cp firmware/door_lock.ino firmware/battery_estimator.h "$work_dir/door_lock/"
+cp firmware/door_lock.ino firmware/battery_estimator.h firmware/light_press.h "$work_dir/door_lock/"
 arduino-cli compile --fqbn esp32:esp32:esp32 \
     --build-path "$work_dir/esp32" "$work_dir/door_lock"
 printf 'PASS: ESP32 sketch compile\n'
