@@ -26,8 +26,9 @@ class FirmwareSafetyTest(unittest.TestCase):
                                     "-I", tmp, source, "-o", variant], check=True)
                     subprocess.run([variant, "notify"], check=True, timeout=5, cwd=tmp)
             for case in ("open", "already", "early", "missing", "settled",
-                         "timeout", "late", "light", "notify",
-                         "reset_short", "reset_long"):
+                         "timeout", "late", "light",
+                         "light_held", "light_rtc_loss", "light_low_battery",
+                         "notify", "reset_short", "reset_long"):
                 with self.subTest(case=case):
                     subprocess.run([binary, case], check=True, timeout=5, cwd=tmp)
 

@@ -90,13 +90,17 @@ ESP32 は deep sleep が常態で、次の4要因で起床し、処理後に再�
   each sleep. Every wake runs `pushLightSwitch()`, which toggles
   `g_lightNextUpper` and adds to the consumed charge, so the light servo keeps
   alternating rocker sides and drains the battery until the input is released.
-  The simulated tests do not model a held pin. This is documented, not fixed;
-  a fix needs bench evidence of the real wake behaviour first.
+  The host simulator includes a held-pin scenario asserting this documented
+  behaviour (bounded per press, unbounded across wakes). This is documented,
+  not fixed; a fix needs bench evidence of the real wake behaviour first.
 
 Run `python3 tools/test_firmware_safety.py` with host `g++` to exercise the
-sketch with simulated inputs. These checks cannot verify switch placement,
-one-way travel or manual operation during power loss or a power stage fault.
-See the [mechanical assumptions and fault cases](../docs/THUMB_TURN_STUDY.md).
+sketch with simulated inputs. The light-path fault scenarios (`light_held`,
+`light_rtc_loss`, `light_low_battery`) assert only the documented light-press
+state rules: bounded press cycles, state self-correction and no double toggle.
+They do not verify switch placement, one-way travel, manual operation during
+power loss or a power stage fault. See the
+[mechanical assumptions and fault cases](../docs/THUMB_TURN_STUDY.md).
 
 ## Firmware build check
 
@@ -197,6 +201,12 @@ cover the following behavior.
 | `percentFromConsumedMah` | `testConsumedMah` checks both capacities, depletion, clamping and invalid capacities. `testAdjacentBoundaries` checks negative consumption and values around capacity. `testNonfiniteInputs` covers invalid consumption and capacity. |
 | `estimatePercent` | `testHybridTakesSmaller` checks both limiting estimates and a tie with the load check skipped. `testLoadCollapse` and `testAdjacentBoundaries` check the skip sentinel and collapse boundary. `testHybridWithActiveLoad` checks a caller-supplied threshold and both limiting estimates under healthy load. `testNonfiniteInputs` covers invalid estimator inputs, including a nonfinite threshold with the load check active and skipped. |
 | `levelFromPercent` | `testLevels` and `testAdjacentLevelBoundaries` check all three levels with default and custom thresholds, including values at and immediately around each cutoff. `testNonfiniteInputs` checks invalid percentages and thresholds. |
+
+[`light_press.h`](light_press.h) contains the standalone light-press side,
+sign, angle and completion-flip rules. The `light_held`, `light_rtc_loss` and
+`light_low_battery` cases in [`tests/test_safety.cpp`](tests/test_safety.cpp)
+exercise those rules through the sketch, including the bounded press cycle,
+RTC state initialisation, interruption retry and mismatch self-correction.
 
 The host suite covers the profile factories and classifier directly. The
 sketch-local profile selection (`activeProfile`, `cellCount`), threshold
