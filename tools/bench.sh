@@ -104,9 +104,10 @@ cmd_doctor() {
 stage_main() {
   need_source "$repo/firmware/door_lock.ino"
   need_source "$repo/firmware/battery_estimator.h"
+  need_source "$repo/firmware/light_press.h"
   mk_tmp
   d="$TMP/$1/door_lock"; mkdir -p "$d"
-  cp "$repo/firmware/battery_estimator.h" "$d/"
+  cp "$repo/firmware/battery_estimator.h" "$repo/firmware/light_press.h" "$d/"
   if [ $# -ge 3 ]; then
     LC_ALL=C sed -e "$2" "$repo/firmware/door_lock.ino" >"$d/door_lock.ino"
     grep -qF -- "$3" "$d/door_lock.ino" || die "variant edit did not apply (firmware/door_lock.ino changed?); nothing built"

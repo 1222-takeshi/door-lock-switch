@@ -109,7 +109,7 @@ class RunnerTest(unittest.TestCase):
                      "serial_capture.py", "bench_log.py", "restore_log.py"):
             shutil.copy(HERE / name, self.tools)
         self.fixture(self.repo / "firmware/door_lock.ino", "// TIMER_WAKEUP_US = 6ULL * 3600ULL * 1000000ULL;\n")
-        for name in ("firmware/battery_estimator.h",
+        for name in ("firmware/battery_estimator.h", "firmware/light_press.h",
                      "tools/light_servo_bench/light_servo_bench.ino"):
             self.fixture(self.repo / name, "// synthetic fixture\n")
         self.fixture(self.home / "data/packages/esp32/hardware/esp32/4.0.0/platform.txt", "")
