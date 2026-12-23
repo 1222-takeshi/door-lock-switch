@@ -1,3 +1,4 @@
+from math import cos, radians
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,18 @@ SCRIPT = Path(__file__).with_name("arm_sensitivity.py")
 
 def run(*args):
     return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True)
+
+
+def parse_sweep_table(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells[0] == "shaft_off (mm)" or set(cells[0]) == {"-"}:
+            continue
+        rows.append(cells)
+    return rows
 
 
 class ArmSensitivityTest(unittest.TestCase):
@@ -51,6 +64,132 @@ class ArmSensitivityTest(unittest.TestCase):
                 result = run(opt, bad)
                 self.assertEqual(result.returncode, 2, (opt, bad))
                 self.assertIn("INVALID", result.stderr + result.stdout)
+
+    def test_sweep_default_table_and_discrepancy_preserved(self):
+        out = run("--sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        rows = parse_sweep_table(text)
+        # Default grid: 3 shaft_off x 3 foam x 3 print x 3 torque = 81 rows.
+        self.assertEqual(len(rows), 81)
+        by_key = {tuple(row[:4]): row[4:] for row in rows}
+        # Nominal combination matches single-input geometry and 3.8 N wall-direction projection.
+        self.assertEqual(
+            by_key[("0", "0", "0", "1")],
+            ["2.62", "1.42", "4.60", "11.00", "yes", "3.80"],
+        )
+        # 1 mm foam tape alone pushes required swing slightly past 15 deg for nominal 1.75 mm depth.
+        self.assertEqual(
+            by_key[("0", "1", "0", "1")],
+            ["3.62", "2.42", "8.13", "15.17", "no", "3.38"],
+        )
+        # 0.5 mm foam tape lands inside the existing 11-15 deg range.
+        self.assertEqual(
+            by_key[("0", "0.5", "0", "1")],
+            ["3.12", "1.92", "6.33", "13.02", "yes", "3.60"],
+        )
+        # +1 mm shaft offset with -0.5 mm print tolerance eliminates tilted-half rest clearance.
+        self.assertEqual(
+            by_key[("+1", "0", "-0.5", "1")],
+            ["1.12", "-0.08", "-0.26", "5.47", "no", "4.32"],
+        )
+        # Count of combinations inside the existing 11-15 deg tuning range.
+        in_range = sum(1 for row in rows if row[8] == "yes")
+        self.assertEqual(in_range, 27)
+        self.assertIn("Summary: 27 / 81 combinations keep required swing inside the existing 11-15 deg tuning range.", text)
+        # Discrepancy with legacy 5.5 N figure is preserved, not reconciled.
+        self.assertIn("not the contact normal force", text)
+        self.assertIn("would need phi = 54 deg, above the rest angle 45", text)
+        self.assertIn("along-face projection at phi = 36 deg (swing 9 deg)", text)
+        self.assertIn("unreconciled, not confirmed or replaced here", text)
+        self.assertIn("not a tolerance", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+
+    def test_sweep_individual_axes_and_negative_list_cli(self):
+        # Verify both space-separated negative lists and = syntax work.
+        out = run(
+            "--sweep",
+            "--shaft-offsets", "-1,0,1",
+            "--foam-tapes", "0",
+            "--print-tols=-0.5,0,0.5",
+            "--torque-scales", "0.8,1,1.2",
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(len(rows), 27)
+        by_key = {tuple(row[:4]): row[4:] for row in rows}
+        # Torque scale changes wall_F linearly without altering geometry or tuned-range flag.
+        self.assertEqual(by_key[("0", "0", "0", "0.8")], ["2.62", "1.42", "4.60", "11.00", "yes", "3.04"])
+        self.assertEqual(by_key[("0", "0", "0", "1")],   ["2.62", "1.42", "4.60", "11.00", "yes", "3.80"])
+        self.assertEqual(by_key[("0", "0", "0", "1.2")], ["2.62", "1.42", "4.60", "11.00", "yes", "4.56"])
+        # +1 mm shaft offset moves shaft 1 mm closer to wall in the fixed cradle (same as -1 mm shaft_y).
+        self.assertEqual(by_key[("+1", "0", "0", "1")], ["1.62", "0.42", "1.31", "7.24", "no", "4.16"])
+        self.assertEqual(by_key[("-1", "0", "0", "1")], ["3.62", "2.42", "8.13", "15.17", "no", "3.38"])
+        # Print tolerance shifts shaft-to-rocker spacing 1:1.
+        self.assertEqual(by_key[("0", "0", "-0.5", "1")], ["2.12", "0.92", "2.93", "9.08", "no", "3.98"])
+        self.assertEqual(by_key[("0", "0", "+0.5", "1")], ["3.12", "1.92", "6.33", "13.02", "yes", "3.60"])
+
+    def test_sweep_tuned_range_boundaries_and_swing_option(self):
+        # Exact upper boundary of 11-15 deg: foam = 26 * (cos(30) - cos(34)) = 0.961686... mm
+        exact_15_foam = 26.0 * (cos(radians(30.0)) - cos(radians(34.0)))
+        out = run(
+            "--sweep",
+            "--shaft-offsets", "0",
+            "--foam-tapes", f"0,{exact_15_foam:.12f},{exact_15_foam + 0.02:.6f}",
+            "--print-tols", "0",
+            "--torque-scales", "1",
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows[0][7:9], ["11.00", "yes"])
+        self.assertEqual(rows[1][7:9], ["15.00", "yes"])
+        self.assertEqual(rows[2][8], "no")
+
+        # Using --swing 12 sets nominal target press depth at 12 deg while keeping 11-15 deg marker.
+        out12 = run(
+            "--sweep", "--swing", "12",
+            "--shaft-offsets", "0", "--foam-tapes", "0", "--print-tols", "0", "--torque-scales", "1",
+        )
+        self.assertEqual(out12.returncode, 0, out12.stderr)
+        row12 = parse_sweep_table(out12.stdout)[0]
+        self.assertEqual(row12[7:9], ["12.00", "yes"])
+
+    def test_sweep_unreachable_geometry(self):
+        out = run(
+            "--sweep",
+            "--shaft-offsets", "0",
+            "--foam-tapes", "10",
+            "--print-tols", "0",
+            "--torque-scales", "1",
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        row = parse_sweep_table(out.stdout)[0]
+        self.assertEqual(row[6:], ["n/a", "n/a", "no", "n/a"])
+
+    def test_sweep_invalid_options(self):
+        cases = (
+            ("--shaft-offsets", "0"),                  # missing --sweep
+            ("--foam-tapes", "0"),                     # missing --sweep
+            ("--print-tols", "0"),                     # missing --sweep
+            ("--torque-scales", "1"),                  # missing --sweep
+            ("--sweep", "--delta", "1"),               # single-input option in sweep mode
+            ("--sweep", "--delta-deg", "1"),           # single-input option in sweep mode
+            ("--sweep", "--swing", "50"),              # exceeds nominal spoke_angle 45
+            ("--sweep", "--foam-tapes", "-0.5"),       # negative foam thickness
+            ("--sweep", "--foam-tapes", "0,-1"),       # negative foam item
+            ("--sweep", "--torque-scales", "0"),       # zero torque scale
+            ("--sweep", "--torque-scales", "-1"),      # negative torque scale
+            ("--sweep", "--shaft-offsets", ""),        # empty list
+            ("--sweep", "--shaft-offsets", "0,"),      # trailing comma
+            ("--sweep", "--print-tols", "nan"),        # non-finite
+            ("--sweep", "--torque-scales", "inf"),     # non-finite
+            ("--sweep", "--shaft-offsets", "abc"),     # non-numeric
+        )
+        for argv in cases:
+            result = run(*argv)
+            self.assertEqual(result.returncode, 2, argv)
+            self.assertIn("INVALID", result.stderr + result.stdout, argv)
 
 
 if __name__ == "__main__":

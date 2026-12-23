@@ -1,9 +1,12 @@
 """Read-only: show how the two-spoke arm's pad-to-rocker geometry moves with its inputs.
 
   python3 tools/arm_sensitivity.py [--delta MM] [--delta-deg DEG] [--swing DEG]
+  python3 tools/arm_sensitivity.py --sweep [--swing DEG]
+      [--shaft-offsets MM,...] [--foam-tapes MM,...]
+      [--print-tols MM,...] [--torque-scales SCALE,...]
 
-Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
-(arm_two_spoke.scad). Felt 2 mm, rocker face 9 mm and out-tilted half face
+Reads shaft_y, shaft_offset_y (wall_bracket.scad) and spoke_angle, pad_radius,
+pad_r (arm_two_spoke.scad). Felt 2 mm, rocker face 9 mm and out-tilted half face
 10.2 mm are the docs/LIGHT_SWITCH.md stroke-budget figures (not in CAD).
 
 Formulas (Y out from the wall, phi = spoke angle from -Y, swing s toward the wall):
@@ -13,6 +16,21 @@ Formulas (Y out from the wall, phi = spoke angle from -Y, swing s toward the wal
   press depth    = tilted_face - pad_front_y(phi = spoke_angle - s)
   d(front)/d(shaft_y) = 1; d/d(pad_radius) = -cos(phi); d/d(pad_r or felt) = -1;
   d/d(phi) = pad_radius * sin(phi) per rad (about 0.32 mm/deg at 45 deg, 26 mm).
+
+Unit-variation sweep (--sweep): varies four inputs in a Cartesian grid using the
+same geometry and force projection model:
+  - servo shaft offset delta (mm from CAD shaft_offset_y = 5.2 mm; in the fixed
+    bracket cradle, body_y = shaft_y + shaft_offset_y stays fixed so +delta
+    moves the shaft toward the wall: shaft_y decreases by delta),
+  - foam-tape thickness under the bracket (mm >= 0; shifts shaft_y out by +foam),
+  - print tolerance (mm net Y-stackup offset; + shifts shaft_y out / wider rest
+    clearance, - shifts closer to the wall / tighter clearance),
+  - servo supply/torque scale (> 0 multiplier on nominal 1.8 kg cm at 4.8 V).
+Target press depth is the nominal depth at --swing (default 11 deg -> 1.75 mm).
+Each row reports rest clearance (flat and out-tilted faces), first-touch swing
+to the out-tilted half, required swing for the target depth, whether required
+swing lies inside the existing 11-15 deg firmware/docs tuning range, and the
+wall-direction force projection (F_t * sin phi) at the required swing.
 
 Force (three different quantities; do not read one as another). Frame: shaft axis X,
 pad centre at (Y, Z) = (-R cos phi, R sin phi) from the shaft, pad = disc of radius
@@ -38,6 +56,7 @@ is written or rendered. Exit 0 on success, 2 on unreadable CAD or invalid option
 
 import argparse
 from decimal import Decimal, DecimalException
+from itertools import product
 from math import acos, asin, cos, degrees, radians, sin
 from pathlib import Path
 import re
@@ -49,8 +68,16 @@ TORQUE_KG_CM = 1.8  # SG90-class nominal at 4.8 V, from docs/LIGHT_SWITCH.md
 DOC_NORMAL_N = 5.5  # docs/LIGHT_SWITCH.md "component normal to the rocker face", unreconciled
 MU_EXAMPLES = (0.3, 0.5, 1.0)  # illustrative only; no friction value is recorded in the repo
 G = 9.80665
-SOURCES = (("wall_bracket.scad", ("shaft_y",)),
+TUNED_SWING_MIN = 11.0  # existing firmware/docs tuning range (docs/LIGHT_SWITCH.md, door_lock.ino)
+TUNED_SWING_MAX = 15.0
+SWING_EPS = 1e-9
+DEFAULT_SHAFT_OFFSETS = "-1,0,1"    # mm delta from CAD shaft_offset_y (PRINTING.md ~1 mm check)
+DEFAULT_FOAM_TAPES = "0,0.5,1"      # mm under bracket (docs/LIGHT_SWITCH.md 0 to ~1 mm)
+DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm normal)
+DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
+SOURCES = (("wall_bracket.scad", ("shaft_y", "shaft_offset_y")),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
+SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales")
 
 
 def read_inputs():
@@ -71,6 +98,29 @@ def front_y(v, swing=0.0):
     return v["shaft_y"] - (v["pad_radius"] * cos(phi) + v["pad_r"] + v["felt"])
 
 
+def swing_for_front_y(v, target_y):
+    cos_phi = (v["shaft_y"] - target_y - (v["pad_r"] + v["felt"])) / v["pad_radius"]
+    if 1.0 < cos_phi <= 1.0 + 1e-12:
+        cos_phi = 1.0
+    elif -1.0 - 1e-12 <= cos_phi < -1.0:
+        cos_phi = -1.0
+    if cos_phi < -1.0 or cos_phi > 1.0:
+        return None
+    return v["spoke_angle"] - degrees(acos(cos_phi))
+
+
+def wall_force_projection(v, swing, torque_scale=1.0):
+    torque = TORQUE_KG_CM * torque_scale * G * 10  # N mm
+    f_t = torque / v["pad_radius"]
+    phi = radians(v["spoke_angle"] - swing)
+    return f_t * sin(phi)
+
+
+def in_tuned_range(req_swing):
+    return (req_swing is not None
+            and (TUNED_SWING_MIN - SWING_EPS) <= req_swing <= (TUNED_SWING_MAX + SWING_EPS))
+
+
 def metrics(v, swing):
     return {
         "rest pad-to-flat-face clearance": front_y(v) - FLAT_FACE,
@@ -89,6 +139,63 @@ def positive(text, what, parser):
     return float(number)
 
 
+def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=True):
+    parts = text.split(",")
+    values = []
+    for raw in parts:
+        item = raw.strip()
+        if not item:
+            parser.exit(2, f"INVALID: {what} {text!r} (empty list item)\n")
+        try:
+            number = Decimal(item)
+            if not number.is_finite():
+                raise ValueError
+            if not allow_negative and number < 0:
+                raise ValueError
+            if not allow_zero and number == 0:
+                raise ValueError
+        except (DecimalException, ValueError):
+            if not allow_negative and not allow_zero:
+                need = "finite values > 0"
+            elif not allow_negative:
+                need = "finite values >= 0"
+            else:
+                need = "finite values"
+            parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated {need})\n")
+        values.append(float(number))
+    return values
+
+
+def normalize_argv(argv):
+    """Attach negative-leading values (e.g. '-1,0,1') to sweep list options."""
+    out = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
+                and argv[i + 1].startswith("-")
+                and not argv[i + 1].startswith("--")
+                and argv[i + 1] != "-h"):
+            out.append(f"{arg}={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(arg)
+        i += 1
+    return out
+
+
+def discrepancy_note(v):
+    torque = TORQUE_KG_CM * G * 10
+    f_t = torque / v["pad_radius"]
+    ratio = DOC_NORMAL_N / f_t
+    return (f"docs/LIGHT_SWITCH.md quotes about {DOC_NORMAL_N:g} N 'normal to the rocker face'. "
+            f"That is not the wall-directed projection above (a projection of {DOC_NORMAL_N:g} N "
+            f"would need phi = {degrees(asin(ratio)):.0f} deg, above the rest angle {v['spoke_angle']:g}); "
+            f"it equals the along-face projection at phi = {degrees(acos(ratio)):.0f} deg "
+            f"(swing {v['spoke_angle'] - degrees(acos(ratio)):.0f} deg). "
+            f"The figure is unreconciled, not confirmed or replaced here.")
+
+
 def print_force(v, swing):
     radius, disc = v["pad_radius"], v["pad_r"] + v["felt"]
     torque = TORQUE_KG_CM * G * 10  # N mm
@@ -103,27 +210,167 @@ def print_force(v, swing):
     print("    contact normal with sliding friction mu (T/(R sin phi + mu (R cos phi + disc radius))), "
           "mu NOT measured, illustration only: "
           + ", ".join(f"mu {m:g}: {torque / (radius * sin(phi) + m * lever):.1f} N" for m in MU_EXAMPLES))
-    ratio = DOC_NORMAL_N / f_t
-    note = (f"    note: docs/LIGHT_SWITCH.md quotes about {DOC_NORMAL_N:g} N 'normal to the rocker face'. That is not the wall-directed "
-            f"projection above (a projection of {DOC_NORMAL_N:g} N would need phi = {degrees(asin(ratio)):.0f} deg, above the rest "
-            f"angle {v['spoke_angle']:g}); it equals the along-face projection at phi = {degrees(acos(ratio)):.0f} deg "
-            f"(swing {v['spoke_angle'] - degrees(acos(ratio)):.0f} deg). The figure is unreconciled, not confirmed or replaced here.")
-    print(note)
+    print(f"    note: {discrepancy_note(v)}")
 
 
-def main():
+def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales):
+    rows = []
+    for shaft_off, foam, print_tol, torque_scale in product(
+        shaft_offsets, foam_tapes, print_tols, torque_scales
+    ):
+        varied = dict(nominal, shaft_y=nominal["shaft_y"] - shaft_off + foam + print_tol)
+        rest_flat = front_y(varied) - FLAT_FACE
+        rest_tilt = front_y(varied) - TILTED_FACE
+        touch_swing = swing_for_front_y(varied, TILTED_FACE)
+        req_swing = swing_for_front_y(varied, target_y)
+        in_range = in_tuned_range(req_swing)
+        wall_f = wall_force_projection(varied, req_swing, torque_scale) if req_swing is not None else None
+        rows.append({
+            "shaft_offset": shaft_off,
+            "foam_tape": foam,
+            "print_tol": print_tol,
+            "torque_scale": torque_scale,
+            "rest_flat": rest_flat,
+            "rest_tilt": rest_tilt,
+            "touch_swing": touch_swing,
+            "req_swing": req_swing,
+            "in_tuned_range": in_range,
+            "wall_force": wall_f,
+        })
+    return rows
+
+
+def _fmt_signed(value):
+    if abs(value) < 5e-10:
+        return "0"
+    return f"{value:+g}"
+
+
+def _fmt_num(value):
+    if value is None:
+        return "n/a"
+    if abs(value) < 5e-10:
+        value = 0.0
+    return f"{value:.2f}"
+
+
+def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales):
+    target_y = front_y(nominal, swing)
+    target_depth = TILTED_FACE - target_y
+    torque = TORQUE_KG_CM * G * 10
+    rows = sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales)
+
+    print("Two-spoke arm unit-variation parameter sweep, from the arm and bracket CAD.")
+    print("Descriptive only: not a tolerance, acceptance criterion, fit claim or print approval.")
+    print(f"Rocker faces from docs/LIGHT_SWITCH.md: flat {FLAT_FACE:g}, out-tilted half {TILTED_FACE:g}; felt {FELT:g}.")
+    print("Nominal: "
+          + ", ".join(f"{k} {nominal[k]:g}" for k in ("shaft_y", "shaft_offset_y", "spoke_angle", "pad_radius", "pad_r"))
+          + f"; torque {TORQUE_KG_CM:g} kg cm ({torque:.0f} N mm) at scale 1.")
+    print(f"Target press depth into out-tilted half: {target_depth:.2f} mm "
+          f"(nominal depth at swing {swing:g} deg; target pad front Y = {target_y:.2f} mm).")
+    print("Model: effective shaft_y = shaft_y - shaft_off + foam + print "
+          "(fixed bracket cradle: +shaft_off moves shaft toward wall; +foam and +print move shaft away from wall).")
+    print("Negative rest clearance or negative swing = pad already past that face at rest; "
+          "n/a = face unreachable even at phi = 0 deg.")
+    print(f"in_11_15 marks required swing inside the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg "
+          "firmware/docs tuning range only (not a new criterion or threshold).\n")
+
+    headers = (
+        "shaft_off (mm)",
+        "foam (mm)",
+        "print (mm)",
+        "torque (x)",
+        "rest_flat (mm)",
+        "rest_tilt (mm)",
+        "touch (deg)",
+        "req (deg)",
+        "in_11_15",
+        "wall_F (N)",
+    )
+    table_rows = []
+    for row in rows:
+        table_rows.append((
+            _fmt_signed(row["shaft_offset"]),
+            f"{0.0 if abs(row['foam_tape']) < 5e-10 else row['foam_tape']:g}",
+            _fmt_signed(row["print_tol"]),
+            f"{row['torque_scale']:g}",
+            _fmt_num(row["rest_flat"]),
+            _fmt_num(row["rest_tilt"]),
+            _fmt_num(row["touch_swing"]),
+            _fmt_num(row["req_swing"]),
+            "yes" if row["in_tuned_range"] else "no",
+            _fmt_num(row["wall_force"]),
+        ))
+    widths = [max(len(headers[i]), *(len(r[i]) for r in table_rows)) for i in range(len(headers))]
+    print("| " + " | ".join(headers[i].rjust(widths[i]) for i in range(len(headers))) + " |")
+    print("| " + " | ".join("-" * widths[i] for i in range(len(headers))) + " |")
+    for r in table_rows:
+        print("| " + " | ".join(r[i].rjust(widths[i]) for i in range(len(headers))) + " |")
+
+    in_count = sum(1 for row in rows if row["in_tuned_range"])
+    print(f"\nSummary: {in_count} / {len(rows)} combinations keep required swing inside "
+          f"the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg tuning range.")
+    print("Force note: wall_F is the tangential-force projection on the wall direction "
+          "(T/R * sin phi) at the required swing, not the contact normal force.")
+    print(f"  {discrepancy_note(nominal)}")
+    print("\nMeasure the real servo, arm, felt, tape and mounting; this is not a measurement.")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--delta", default="1", help="length change, mm (default 1)")
-    parser.add_argument("--delta-deg", default="1", help="spoke angle change, deg (default 1)")
-    parser.add_argument("--swing", default="11", help="press swing for the depth row, deg (default 11)")
-    args = parser.parse_args()
-    d = positive(args.delta, "--delta", parser)
-    dd = positive(args.delta_deg, "--delta-deg", parser)
+    parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
+    parser.add_argument("--delta-deg", default=None, help="spoke angle change for single-input mode, deg (default 1)")
+    parser.add_argument("--swing", default="11", help="press swing for depth/target depth, deg (default 11)")
+    parser.add_argument("--sweep", action="store_true",
+                        help="print a descriptive unit-variation parameter sweep table")
+    parser.add_argument("--shaft-offsets", default=None,
+                        help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
+    parser.add_argument("--foam-tapes", default=None,
+                        help=f"comma-separated foam-tape thicknesses under bracket, mm >= 0 (default {DEFAULT_FOAM_TAPES})")
+    parser.add_argument("--print-tols", default=None,
+                        help=f"comma-separated print Y-stackup tolerances, mm (default {DEFAULT_PRINT_TOLS})")
+    parser.add_argument("--torque-scales", default=None,
+                        help=f"comma-separated servo supply/torque multipliers > 0 (default {DEFAULT_TORQUE_SCALES})")
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    args = parser.parse_args(normalize_argv(raw_argv))
+
+    sweep_opts_given = any(getattr(args, name) is not None
+                           for name in ("shaft_offsets", "foam_tapes", "print_tols", "torque_scales"))
+    if sweep_opts_given and not args.sweep:
+        parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales require --sweep\n")
+    if args.sweep and (args.delta is not None or args.delta_deg is not None):
+        parser.exit(2, "INVALID: --delta/--delta-deg apply to single-input mode, not --sweep\n")
+
     swing = positive(args.swing, "--swing", parser)
     try:
         nominal = read_inputs()
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
+
+    if args.sweep:
+        if swing > nominal["spoke_angle"]:
+            parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+        shaft_offsets = parse_number_list(
+            DEFAULT_SHAFT_OFFSETS if args.shaft_offsets is None else args.shaft_offsets,
+            "--shaft-offsets", parser, allow_negative=True, allow_zero=True,
+        )
+        foam_tapes = parse_number_list(
+            DEFAULT_FOAM_TAPES if args.foam_tapes is None else args.foam_tapes,
+            "--foam-tapes", parser, allow_negative=False, allow_zero=True,
+        )
+        print_tols = parse_number_list(
+            DEFAULT_PRINT_TOLS if args.print_tols is None else args.print_tols,
+            "--print-tols", parser, allow_negative=True, allow_zero=True,
+        )
+        torque_scales = parse_number_list(
+            DEFAULT_TORQUE_SCALES if args.torque_scales is None else args.torque_scales,
+            "--torque-scales", parser, allow_negative=False, allow_zero=False,
+        )
+        print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales)
+        return 0
+
+    d = positive("1" if args.delta is None else args.delta, "--delta", parser)
+    dd = positive("1" if args.delta_deg is None else args.delta_deg, "--delta-deg", parser)
 
     base = metrics(nominal, swing)
     print("Two-spoke arm pad/rocker sensitivity, one input at a time (mm), from the arm and bracket CAD.")
