@@ -2,6 +2,7 @@ from math import cos, radians
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("arm_sensitivity.py")
@@ -38,6 +39,24 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertIn("not a tolerance", text)
         for word in ("PASS", "FAIL", "WARN", "OK:"):
             self.assertNotIn(word, text)
+
+    def test_single_input_mode_does_not_require_sweep_cad_parameter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "tools" / SCRIPT.name
+            script.parent.mkdir()
+            script.write_text(SCRIPT.read_text())
+            cad = root / "cad" / "light_switch"
+            cad.mkdir(parents=True)
+            (cad / "wall_bracket.scad").write_text("shaft_y = 37;\n")
+            (cad / "arm_two_spoke.scad").write_text("spoke_angle = 45;\npad_radius = 26;\npad_r = 5;\n")
+            command = [sys.executable, "-I", str(script)]
+            original = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(original.returncode, 0, original.stderr)
+            self.assertEqual(original.stdout, run().stdout)
+            sweep = subprocess.run([*command, "--sweep"], capture_output=True, text=True)
+            self.assertEqual(sweep.returncode, 2)
+            self.assertIn("cannot read shaft_offset_y", sweep.stderr)
 
     def test_force_quantities_are_distinct_and_discrepancy_shown(self):
         text = run().stdout  # swing 11 deg -> spoke angle 34 deg, T = 1.8 kg cm, R = 26 mm
@@ -99,6 +118,7 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertIn("Summary: 27 / 81 combinations keep required swing inside the existing 11-15 deg tuning range.", text)
         # Discrepancy with legacy 5.5 N figure is preserved, not reconciled.
         self.assertIn("not the contact normal force", text)
+        self.assertIn("At nominal torque (scale 1), docs/LIGHT_SWITCH.md quotes", text)
         self.assertIn("would need phi = 54 deg, above the rest angle 45", text)
         self.assertIn("along-face projection at phi = 36 deg (swing 9 deg)", text)
         self.assertIn("unreconciled, not confirmed or replaced here", text)
@@ -158,14 +178,18 @@ class ArmSensitivityTest(unittest.TestCase):
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",
-            "--shaft-offsets", "0",
+            "--shaft-offsets", "0,60",
             "--foam-tapes", "10",
             "--print-tols", "0",
             "--torque-scales", "1",
         )
         self.assertEqual(out.returncode, 0, out.stderr)
-        row = parse_sweep_table(out.stdout)[0]
-        self.assertEqual(row[6:], ["n/a", "n/a", "no", "n/a"])
+        too_far, too_close = parse_sweep_table(out.stdout)
+        self.assertGreater(float(too_far[5]), 0)
+        self.assertLess(float(too_close[5]), 0)
+        for row in (too_far, too_close):
+            self.assertEqual(row[6:], ["n/a", "n/a", "no", "n/a"])
+        self.assertIn("n/a means no angle places the pad at that face or target", out.stdout)
 
     def test_sweep_invalid_options(self):
         cases = (
@@ -185,11 +209,18 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--sweep", "--print-tols", "nan"),        # non-finite
             ("--sweep", "--torque-scales", "inf"),     # non-finite
             ("--sweep", "--shaft-offsets", "abc"),     # non-numeric
+            ("--sweep", "--swing", "1e-999"),          # positive decimal rounds to zero
+            ("--sweep", "--torque-scales", "1e-999"),  # positive decimal rounds to zero
+            ("--sweep", "--shaft-offsets", "1e999"),   # decimal overflows float
+            ("--sweep", "--torque-scales", "1e308"),   # wall projection overflows
+            ("--sweep", "--shaft-offsets=-1e308", "--foam-tapes", "1e308"),  # stack-up overflows
         )
         for argv in cases:
-            result = run(*argv)
-            self.assertEqual(result.returncode, 2, argv)
-            self.assertIn("INVALID", result.stderr + result.stdout, argv)
+            with self.subTest(argv=argv):
+                result = run(*argv)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("INVALID", result.stderr)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

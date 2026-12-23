@@ -5,9 +5,10 @@
       [--shaft-offsets MM,...] [--foam-tapes MM,...]
       [--print-tols MM,...] [--torque-scales SCALE,...]
 
-Reads shaft_y, shaft_offset_y (wall_bracket.scad) and spoke_angle, pad_radius,
-pad_r (arm_two_spoke.scad). Felt 2 mm, rocker face 9 mm and out-tilted half face
-10.2 mm are the docs/LIGHT_SWITCH.md stroke-budget figures (not in CAD).
+Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
+(arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
+face 9 mm and out-tilted half face 10.2 mm are the docs/LIGHT_SWITCH.md
+stroke-budget figures (not in CAD).
 
 Formulas (Y out from the wall, phi = spoke angle from -Y, swing s toward the wall):
   pad_reach(phi) = pad_radius * cos(phi) + pad_r + felt     (pad surface toward wall)
@@ -57,7 +58,7 @@ is written or rendered. Exit 0 on success, 2 on unreadable CAD or invalid option
 import argparse
 from decimal import Decimal, DecimalException
 from itertools import product
-from math import acos, asin, cos, degrees, radians, sin
+from math import acos, asin, cos, degrees, isfinite, radians, sin
 from pathlib import Path
 import re
 import sys
@@ -75,14 +76,16 @@ DEFAULT_SHAFT_OFFSETS = "-1,0,1"    # mm delta from CAD shaft_offset_y (PRINTING
 DEFAULT_FOAM_TAPES = "0,0.5,1"      # mm under bracket (docs/LIGHT_SWITCH.md 0 to ~1 mm)
 DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm normal)
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
-SOURCES = (("wall_bracket.scad", ("shaft_y", "shaft_offset_y")),
+SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales")
 
 
-def read_inputs():
+def read_inputs(sweep=False):
     values = {}
     for fname, names in SOURCES:
+        if sweep and fname == "wall_bracket.scad":
+            names += ("shaft_offset_y",)
         text = (CAD / fname).read_text()
         for name in names:
             found = re.findall(rf"^{name}\s*=\s*(-?\d+(?:\.\d+)?)\s*;", text, re.M)
@@ -110,10 +113,10 @@ def swing_for_front_y(v, target_y):
 
 
 def wall_force_projection(v, swing, torque_scale=1.0):
-    torque = TORQUE_KG_CM * torque_scale * G * 10  # N mm
+    torque = TORQUE_KG_CM * G * 10  # N mm
     f_t = torque / v["pad_radius"]
     phi = radians(v["spoke_angle"] - swing)
-    return f_t * sin(phi)
+    return f_t * sin(phi) * torque_scale
 
 
 def in_tuned_range(req_swing):
@@ -132,11 +135,14 @@ def metrics(v, swing):
 def positive(text, what, parser):
     try:
         number = Decimal(text)
-        if not number.is_finite() or number <= 0:
+        if not number.is_finite():
+            raise ValueError
+        value = float(number)
+        if not isfinite(value) or value <= 0:
             raise ValueError
     except (DecimalException, ValueError):
         parser.exit(2, f"INVALID: {what} {text!r} (need a finite value > 0)\n")
-    return float(number)
+    return value
 
 
 def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=True):
@@ -154,6 +160,9 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
                 raise ValueError
             if not allow_zero and number == 0:
                 raise ValueError
+            value = float(number)
+            if not isfinite(value) or (value == 0 and number != 0):
+                raise ValueError
         except (DecimalException, ValueError):
             if not allow_negative and not allow_zero:
                 need = "finite values > 0"
@@ -162,7 +171,7 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
             else:
                 need = "finite values"
             parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated {need})\n")
-        values.append(float(number))
+        values.append(value)
     return values
 
 
@@ -203,7 +212,7 @@ def print_force(v, swing):
     phi = radians(v["spoke_angle"] - swing)
     print(f"  force, nominal {TORQUE_KG_CM:g} kg cm = {torque:.0f} N mm, spoke angle {v['spoke_angle'] - swing:g} deg at swing {swing:g} deg:")
     print(f"    tangential force at pad centre (T/R, along the arc): {f_t:.1f} N")
-    print(f"    its projection on the wall direction (x sin phi), not the contact force: {f_t * sin(phi):.1f} N")
+    print(f"    its projection on the wall direction (x sin phi), not the contact force: {wall_force_projection(v, swing):.1f} N")
     print(f"    its projection along the rocker face (x cos phi): {f_t * cos(phi):.1f} N")
     print(f"    contact normal, frictionless (T/(R sin phi); contact force acts along the face normal): {torque / (radius * sin(phi)):.1f} N")
     lever = radius * cos(phi) + disc
@@ -218,13 +227,18 @@ def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_
     for shaft_off, foam, print_tol, torque_scale in product(
         shaft_offsets, foam_tapes, print_tols, torque_scales
     ):
-        varied = dict(nominal, shaft_y=nominal["shaft_y"] - shaft_off + foam + print_tol)
+        shaft_y = nominal["shaft_y"] - shaft_off + foam + print_tol
+        if not isfinite(shaft_y):
+            raise ValueError("combined shaft, foam and print offsets overflow")
+        varied = dict(nominal, shaft_y=shaft_y)
         rest_flat = front_y(varied) - FLAT_FACE
         rest_tilt = front_y(varied) - TILTED_FACE
         touch_swing = swing_for_front_y(varied, TILTED_FACE)
         req_swing = swing_for_front_y(varied, target_y)
         in_range = in_tuned_range(req_swing)
         wall_f = wall_force_projection(varied, req_swing, torque_scale) if req_swing is not None else None
+        if wall_f is not None and not isfinite(wall_f):
+            raise ValueError(f"wall force overflows at torque scale {torque_scale:g}")
         rows.append({
             "shaft_offset": shaft_off,
             "foam_tape": foam,
@@ -270,10 +284,10 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
           f"(nominal depth at swing {swing:g} deg; target pad front Y = {target_y:.2f} mm).")
     print("Model: effective shaft_y = shaft_y - shaft_off + foam + print "
           "(fixed bracket cradle: +shaft_off moves shaft toward wall; +foam and +print move shaft away from wall).")
-    print("Negative rest clearance or negative swing = pad already past that face at rest; "
-          "n/a = face unreachable even at phi = 0 deg.")
+    print("Negative swing is a backward extrapolation: the pad is already past that face or target at rest. "
+          "n/a means no angle places the pad at that face or target in this model.")
     print(f"in_11_15 marks required swing inside the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg "
-          "firmware/docs tuning range only (not a new criterion or threshold).\n")
+          "firmware/docs tuning range before display rounding (not a new criterion or threshold).\n")
 
     headers = (
         "shaft_off (mm)",
@@ -312,7 +326,7 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
           f"the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg tuning range.")
     print("Force note: wall_F is the tangential-force projection on the wall direction "
           "(T/R * sin phi) at the required swing, not the contact normal force.")
-    print(f"  {discrepancy_note(nominal)}")
+    print(f"  At nominal torque (scale 1), {discrepancy_note(nominal)}")
     print("\nMeasure the real servo, arm, felt, tape and mounting; this is not a measurement.")
 
 
@@ -343,7 +357,7 @@ def main(argv=None):
 
     swing = positive(args.swing, "--swing", parser)
     try:
-        nominal = read_inputs()
+        nominal = read_inputs(sweep=args.sweep)
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
@@ -366,7 +380,10 @@ def main(argv=None):
             DEFAULT_TORQUE_SCALES if args.torque_scales is None else args.torque_scales,
             "--torque-scales", parser, allow_negative=False, allow_zero=False,
         )
-        print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales)
+        try:
+            print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
         return 0
 
     d = positive("1" if args.delta is None else args.delta, "--delta", parser)
