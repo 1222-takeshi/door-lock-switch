@@ -4,7 +4,8 @@ Run the commands from the repository root. Each Python tool has `--help`.
 The index covers bench setup commands and tools that report host findings,
 operator confirmations or results from saved files. For bench procedure, pass
 and stop criteria, and what to send back, see the [bench quickstart](BENCH_QUICKSTART.md)
-and [staged wiring guide](BENCH_WIRING.md).
+and [staged wiring guide](BENCH_WIRING.md). For the end-to-end bench session
+flow across these tools, see the [session runbook](SESSION_RUNBOOK.md).
 
 ## Preflight and wiring checklists
 
