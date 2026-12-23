@@ -2,12 +2,13 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
 static std::string scenario;
 struct PowerCut {};
-static bool cutAtPressHold = false;
+static bool cutMidTravel = false;
 static int wakeCause = 0;               // ESP_SLEEP_WAKEUP_* set per scenario
 static uint64_t wakeExt1Status = 0;
 static int batteryAdcMilliVolts = 2700;
@@ -91,8 +92,12 @@ static unsigned toggleCount = 0;
 
 void delay(uint32_t ms) {
   nowMs += ms;
-  if (cutAtPressHold && ms == LIGHT_PUSH_HOLD_MS) {
-    cutAtPressHold = false;
+  // Cut at half swing: docs/LIGHT_SWITCH.md puts the toggle near 11 degrees,
+  // so the rocker has not moved over yet.
+  if (cutMidTravel && attached && ms == LIGHT_SWEEP_STEP_MS &&
+      std::abs(angles.back() - LIGHT_SERVO_REST_ANGLE) ==
+          LIGHT_PRESS_DELTA_DEG / 2) {
+    cutMidTravel = false;
     throw PowerCut();
   }
   if (!attached || angles.empty()) return;
@@ -172,24 +177,25 @@ static void setupPress(bool pressedUpper) {
 }
 
 // Runs one press through the sketch. An interrupted press throws a power cut
-// during the hold, before the completion flip, detach and power-off.
+// mid-travel, before the completion flip, detach and power-off.
 static bool pressViaFirmware(bool interrupt) {
   const bool pressedUpper = light_press::pressUpper(g_lightNextUpper);
   const float consumedBefore = g_consumedMah;
   const size_t start = angles.size();
   const uint32_t pressStart = nowMs;
   if (interrupt) {
-    cutAtPressHold = true;
+    cutMidTravel = true;
     bool aborted = false;
     try {
       pushLightSwitch();
     } catch (const PowerCut&) {
       aborted = true;
     }
-    assert(aborted && !cutAtPressHold && powered && attached);
+    assert(aborted && !cutMidTravel && powered && attached);
     assert(angles.back() == light_press::pressAngle(
                                pressedUpper, LIGHT_SERVO_REST_ANGLE,
-                               LIGHT_PRESS_DELTA_DEG, LIGHT_UPPER_PRESS_SIGN));
+                               LIGHT_PRESS_DELTA_DEG / 2,
+                               LIGHT_UPPER_PRESS_SIGN));
     // A power cut resets RAM and cuts the servo rail; RTC state is retained.
     attached = false;
     powered = false;
