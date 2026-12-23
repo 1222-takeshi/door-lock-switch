@@ -3,8 +3,8 @@
 [Start here for the first USB connection and staged wiring](BENCH_WIRING.md).
 See the [bench tools index](BENCH_TOOLS.md) for preflight, checklists, record
 packets, evidence checks and their exit codes, and the
-[end-to-end session runbook](SESSION_RUNBOOK.md) for the full Stage A through
-battery-operation flow.
+[end-to-end session runbook](SESSION_RUNBOOK.md) for the Stage A through U6
+flow and the battery-operation handoff.
 
 Short, self-contained sessions for the owner. Each one says what you need,
 what to run, what you must do by hand, the pass line, when to stop, and

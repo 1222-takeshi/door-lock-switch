@@ -3,7 +3,7 @@
 Single flow assembling the existing bench guides, runners, recorders, and
 validators from first USB connection (Stage A / U2) through production restore,
 Stage B wiring and U3, recorded U4–U6 sessions, evidence bundle checks, and the
-start of battery operation.
+handoff to the wall trial and battery operation.
 
 - **Scope:** light-switch electronics and pusher (units U1–U6) through initial
   battery operation. The thumb-turn door lock (MG946R) side is on hold
@@ -26,7 +26,9 @@ start of battery operation.
   - Rehearsal modes (`--dry-run` in Stage A/B runners, `--mode synthetic` in
     `tools/session_recorder.py`, `BENCH_DRY_RUN=1` in `tools/bench.sh`) use
     separate directories and never establish a physical result
-    ([BENCH_TOOLS.md](BENCH_TOOLS.md)).
+    ([BENCH_TOOLS.md](BENCH_TOOLS.md)). Resume a runner rehearsal with
+    `--dry-run`. A standalone `serial_capture.py` still opens the port
+    when `BENCH_DRY_RUN=1` is set.
 
 ## Flow overview
 
@@ -34,13 +36,13 @@ start of battery operation.
 |---|---|---|---|
 | 1 | Stage A: first USB connection and U2 (includes U1 compile) | `python3 tools/stage_a_run.py --run-dir NEW` | First; USB-only, no servo or battery |
 | 2 | Production restore (end of Stage A) | `stage_a_run.py` steps s4–s5 (or `--restore-only`) | Immediately after U2 (and after any U2 stop before proceeding) |
-| 3 | Stage B wiring and remote photo review | [BENCH_WIRING.md](BENCH_WIRING.md) Section B, `tools/stage_b_checklist.py` | Only after U2 pass + production restore + remote review |
+| 3 | Stage B wiring and remote photo review | [BENCH_WIRING.md](BENCH_WIRING.md) Section B, `tools/stage_b_checklist.py` | Wire after U2 passes and production restore is verified. Submit the new wiring photo for review. |
 | 4 | U3: wake, alternating light servo, USB power cycle | `python3 tools/stage_b_run.py --run-dir NEW --u2-log FILE --restore-log FILE` | Only after Stage B wiring review and explicit `u3-go` |
 | 5 | U4: deep-sleep current | `python3 -B tools/session_recorder.py --unit U4 --mode real --run-dir NEW` | U4, U5, U6 may run in any order once prerequisites hold |
 | 6 | U5: battery ADC calibration | `python3 -B tools/session_recorder.py --unit U5 --mode real --run-dir NEW` | U4, U5, U6 may run in any order once prerequisites hold |
 | 7 | U6: printed rig, direction, swing, force, 20/20 | `python3 -B tools/session_recorder.py --unit U6 --mode real --run-dir NEW` | Requires approved print set A + assembly; any order with U4/U5 |
 | 8 | Evidence bundle assembly and cross-check | `tools/evidence_index.py`, `tools/u5_crosscheck.py`, `tools/evidence_hash.py` | After U2–U6 records are collected |
-| 9 | Start of battery operation | [firmware/README.md](../firmware/README.md), [POWER_BUDGET.md](POWER_BUDGET.md), [ASSEMBLY.md](ASSEMBLY.md) §6, [LIGHT_SWITCH.md](LIGHT_SWITCH.md) | Only after U4–U6 review, tuned firmware flash, and wall trial (see [Gaps](#gaps)) |
+| 9 | Wall trial and battery-operation handoff | [firmware/README.md](../firmware/README.md), [POWER_BUDGET.md](POWER_BUDGET.md), [ASSEMBLY.md](ASSEMBLY.md) §6, [LIGHT_SWITCH.md](LIGHT_SWITCH.md) | U6 must pass before the wall trial. See [Gaps](#gaps) for the battery-operation handoff. |
 
 ---
 
@@ -56,8 +58,9 @@ start of battery operation.
   while USB is unplugged. **No servo, no battery, no divider, no FET, no
   printed rig, no lock hardware.** Leave GPIO34 floating (ignore printed
   battery percentages).
-- Both faces of the board and its markings photographed; board connected over
-  USB; all other serial monitors closed.
+- Both faces of the board and its markings photographed. Identify the board
+  and verify the port with the remote operator per the wiring guide. Connect
+  the board over USB and close all other serial monitors.
 - Interactive terminal (TTY) and a new `--run-dir` outside the checkout if
   using the Stage A runner.
 
@@ -91,13 +94,14 @@ start of battery operation.
   python3 tools/bench_log.py u2 u2-capture.txt
   ```
   (Press the board's EN/reset button once after starting capture if the initial
-  `[boot]` line was missed; hold BOOT if upload stalls at "Connecting...".)
+  `[boot]` line was missed. If asked by the remote operator, hold BOOT when an
+  upload stalls at "Connecting..." until the upload starts.)
 
 ### Exit evidence
 
 - U1: `tools/bench.sh doctor` (`doctor: OK`) and `tools/bench.sh u1`
-  (`U1: both sketches compile`), exit `0`; record `FQBN` if non-default and OS
-  version.
+  (`U1: both sketches compile`), exit `0`. Save both full outputs, the OS
+  version and the `FQBN` if non-default.
 - U2 serial log (`u2-capture-01.txt` or saved capture) from reset through the
   second `[timer]` wake and `[sleep]`, with `python3 tools/bench_log.py u2 FILE`
   exiting `0` (`COMPLETE`).
@@ -113,9 +117,9 @@ start of battery operation.
 
 - **Triggers:** preflight/doctor/u1 failure; missing or vanished port; no
   serial output; repeated `[boot]` without `[sleep]`; any `[lock]` line other
-  than door-open skip; ROM reset or brownout (`bench_log.py u2` exit `3`);
-  empty/missing capture or 3 incomplete attempts; board getting hot, unusual
-  smell, buzzing, or motion.
+  than door-open skip; unexpected ROM reset or brownout (`bench_log.py u2`
+  exit `3`); a capture, child-process or integrity STOP listed in the Stage A
+  runner guide; or board getting hot, unusual smell, buzzing, or motion.
 - **Immediate action:** switch off any servo power (none should be attached),
   unplug USB, disconnect any external power, and report observations and saved
   logs ([STAGE_A_RUNNER.md](STAGE_A_RUNNER.md#stop-conditions)).
@@ -124,10 +128,11 @@ start of battery operation.
   Step 2 completes. Do **not** proceed to Stage B. After re-inspecting the
   bench and confirming no hardware hazard, run Step 2 (`--restore-only` or
   `tools/bench.sh flash-main PORT`).
-- **Unknown upload (exit `1`):** do not repeat blindly. On resume,
+- **Unknown upload (exit `1`):** follow the same shutdown and report. On resume,
   `stage_a_run.py` offers an observation capture or one explicit retry with
   `python3 tools/stage_a_run.py --resume DIR --allow-reupload s2` (requires a
   typed reason, fresh confirmations, retyped port, and typed `UPLOAD`).
+  Even a complete observation capture leaves the upload outcome unknown.
 
 ---
 
@@ -177,9 +182,10 @@ start of battery operation.
 - Saved restore capture (`restore-capture-01.txt` or saved log) analyzed by
   `python3 tools/restore_log.py FILE` exiting `0` (`[boot]` then `[sleep]`, no
   `[timer]`, no unexpected reset or `[lock]`).
-- Physical observations recorded with no hazard; `stage_a_run.py` clears
-  `restore_pending`, exits `0`, and prints the suggested `u2_packet.py` command
-  with file hashes.
+- Physical observations recorded with no hazard. A successful real Stage A
+  run clears `restore_pending` and exits `0`. The runner lists capture hashes
+  and suggests the `u2_packet.py` command only for a completed full real run.
+  Stage B still requires saved evidence of a U2 pass after a restore-only run.
 - Stage A evidence (U2 log, restore log, interval, board markings, photos, and
   optional `u2_packet.py` output) sent for remote review before Stage B.
 
@@ -187,8 +193,9 @@ start of battery operation.
 
 - **Triggers:** `restore_log.py` exit `3` (second `[boot]`, unexpected ROM
   reset or brownout, unexpected `[lock]`, deep-sleep wake banner, or a
-  `[timer]` line suggesting the 60 s build is still loaded); 3 incomplete
-  captures; unknown s4 upload (exit `1`); or physical hazard.
+  `[timer]` line suggesting the 60 s build is still loaded); a Stage A capture,
+  child-process or integrity STOP; unknown s4 upload (exit `1`); or physical
+  hazard.
 - **Immediate action:** unplug USB, disconnect any external power, treat the
   board as still carrying the 60 s build, and report. Do not rewire for Stage B
   until `flash-main` and a clean restore capture succeed.
@@ -243,8 +250,9 @@ start of battery operation.
 - Wiring inspected for shorts and polarity and photographed.
 - Remote photo review completed (reference recorded) **and** explicit
   instruction to start U3 received.
-- USB may be reconnected for board power **with external 5 V servo power kept
-  OFF** while waiting for Step 4.
+- After inspection and photography, reconnect USB for board power with
+  **external 5 V servo power OFF** while waiting for remote review and U3
+  instructions.
 
 ### What to do on a stop
 
@@ -252,8 +260,10 @@ start of battery operation.
   suitability/current rating; suspected short or reversed polarity; any wire
   changed after the photo review.
 - **Immediate action:** keep USB unplugged and external 5 V OFF; do not power
-  the board or servo; send photos of both board faces/markings, servo label and
-  connector, supply label, and wiring; obtain a new review before powering.
+  the board or servo while identification, shorts or polarity are in doubt.
+  Send the board, servo, supply and wiring photos for review. If wires changed
+  after review, re-inspect and photograph the wiring, get a new review and
+  start a new Stage B run.
 
 ---
 
@@ -262,8 +272,9 @@ start of battery operation.
 ### Entry conditions
 
 - Step 3 complete: wiring finished, photographed, remotely reviewed, and
-  explicit `u3-go` instruction received. If any wire changed after photo review,
-  return to Step 3 first.
+  explicit instruction to start U3 received. The runner records that
+  instruction at the `u3-go` gate. If any wire changed after photo review,
+  return to Step 3 and use a new run directory.
 - Saved Stage A regular files (not symlinks): `U2_LOG` (passes
   `tools/bench_log.py u2` exit `0`) and `RESTORE_LOG` (passes
   `tools/restore_log.py` exit `0`).
@@ -289,21 +300,27 @@ start of battery operation.
     all typed gates (including `photo-review` + reference and `u3-go` +
     reference) and saves `stage-b-checklist-01.txt`; re-flashes production
     firmware via `tools/bench.sh flash-main PORT` (b4); captures servo-off
-    `boot` (b5); gates `servo-power-on` (b6); runs taps `t1`–`t4` (b7, one
-    attempt each); gates `servo-power-off`, USB power cycle, port retype, and
-    `cycle` capture (b8); gates `servo-power-on` and `t5` (b9); builds and
+    `boot` and checks it with `tools/restore_log.py` (b5); gates
+    `servo-power-on` (b6); runs taps `t1`–`t4` (b7, one attempt each);
+    gates `servo-power-off`, USB power cycle, and port retype, then captures
+    `cycle` and checks it with `tools/restore_log.py` (b8); gates
+    `servo-power-on` and captures `t5` (b9); builds and
     analyzes `u3-combined-01.txt` with `tools/bench_log.py u3` (b10); gates
     `servo-power-off` and `power-down` and records final notes (b11).
   - Rehearsal: add `--dry-run` in a separate directory. Resume: `--resume DIR`.
-- **Standalone alternative:** run `tools/stage_b_checklist.py` with all nine
-  flags, `tools/bench.sh flash-main PORT`, two `tools/serial_capture.py`
-  captures split across the USB power cycle, combine copies safely into a new
-  file without overwriting originals per
+- **Standalone alternative:** after review and explicit instructions, run
+  the Stage B checklist, save its output, and follow the U3 quickstart.
+  Flash production with `tools/bench.sh flash-main PORT`. Tap GPIO33 for
+  under a second and wait for `[sleep]` between taps. Do four taps, power-cycle
+  the board over USB, then tap once more. Split the `tools/serial_capture.py` captures
+  at the USB cycle and retain the post-cycle `[boot]` and `[sleep]`. Combine
+  copies in a new file as described in
   [BENCH_QUICKSTART.md](BENCH_QUICKSTART.md#analyze-a-saved-u2-or-u3-serial-log),
-  and run `python3 tools/bench_log.py u3 u3-combined.txt`.
-- **Optional U3 packet** (hand-written UTF-8 `meta.json` with `synthetic: false`,
-  U2 metadata fields, `u2_record`, `stage_b_checklist`, `video`,
-  `first_press_direction`, and `supply`; see [BENCH_TOOLS.md](BENCH_TOOLS.md)):
+  then run `python3 tools/bench_log.py u3 u3-combined.txt`.
+- **Optional U3 packet.** Write a UTF-8 `meta.json` with `synthetic: false`,
+  `commit`, `board`, `port`, `u2_record`, `production_restore_log`,
+  `stage_b_checklist`, `photo`, `video`, `first_press_direction`, and `supply`.
+  See [BENCH_TOOLS.md](BENCH_TOOLS.md#saved-records-and-packets).
   ```sh
   python3 tools/u3_packet.py meta.json /path/to/u3-combined-01.txt
   ```
@@ -314,8 +331,9 @@ start of battery operation.
   combined log): alternating `[light] ... 上側` and `下側` across four taps,
   clean USB power cycle (`[boot]` / `[sleep]`), and fifth tap returning to
   `上側`, with no unexpected `[lock]`, reset, or brownout.
-- Saved `stage-b-checklist-01.txt`, all original segment captures and hashes,
-  and `u3-combined-01.txt` (derived copy; originals kept untouched).
+- With the runner, save `stage-b-checklist-01.txt`, all original segment
+  captures and hashes, and `u3-combined-01.txt`. For a standalone run, keep
+  the checklist output, original captures and combined analysis copy.
 - Operator physical observations recorded: horn moved to centre (90 deg),
   swung ~12 deg, held ~0.3 s, and returned on each tap; no movement without a
   tap; first press direction viewed from the horn side (clockwise or
@@ -329,11 +347,13 @@ start of battery operation.
 
 - **Triggers:** preflight/doctor or Stage A log failure; vanished port (outside
   the planned b8 replug); analyzer exit `3` on any segment or cumulative file
-  (`[lock]`, repeated `[boot]`, ROM reset, brownout); 3 failed `boot`/`cycle`
-  captures; any physical hazard (heat/smell, buzzing/binding/pushing against a
-  stop, movement without a tap, press repeating after button release, ESP32
-  reset during a press).
-- **Immediate ordered shutdown** (especially when the runner prints
+  (unexpected `[lock]`, repeated `[boot]`, unexpected ROM reset, brownout);
+  a `boot`/`cycle` capture, child-process or integrity STOP listed in the
+  Stage B runner guide; any physical hazard (heat, unusual smell, buzzing,
+  binding, pushing against a stop, movement without a tap, press repeating
+  after button release, or ESP32 reset during a press).
+- **Immediate ordered shutdown** on STOP, interruption, unknown upload or
+  any unfinished run (including when the runner prints
   `SERVO SUPPLY MAY STILL BE ON - SWITCH IT OFF`):
   1. Switch the external 5 V servo supply **OFF**.
   2. Unplug USB.
@@ -342,9 +362,10 @@ start of battery operation.
      ([STAGE_B_RUNNER.md](STAGE_B_RUNNER.md#stop-conditions)).
 - **Unfinished tap or unknown upload (exit `1`, not STOP):**
   - Tap segments (`t1`–`t5`) allow **one attempt only**. An empty, missing, or
-    incomplete tap capture ends unfinished and goes straight to shutdown;
-    `--resume DIR` never adds or repeats taps once taps have started. Start a
-    fresh `--run-dir` with all gates re-confirmed.
+    incomplete tap capture ends unfinished and goes straight to shutdown.
+    Start a fresh `--run-dir` with all gates re-confirmed to retry the taps.
+    If all taps and the cycle were saved, resume can finish analysis and
+    shutdown without further taps.
   - For an unknown b4 upload only, retry once with
     `python3 tools/stage_b_run.py --resume DIR --allow-reupload b4` (typed
     reason, fresh gates, retyped port, typed `UPLOAD`).
@@ -354,7 +375,8 @@ start of battery operation.
 ## Steps 5–7 · Recorded U4, U5, and U6 sessions (`tools/session_recorder.py`)
 
 Units U4, U5, and U6 are self-contained and may be run in **any order**,
-subject to each unit's entry conditions
+subject to each unit's entry conditions. Their step numbers are for navigation.
+The only unit-to-unit prerequisite in the index is a U2 pass before U3
 ([EVIDENCE_INDEX.md](EVIDENCE_INDEX.md), [U4_U6_SESSIONS.md](U4_U6_SESSIONS.md)).
 
 **Important boundary:** `tools/session_recorder.py` is strictly offline. It
@@ -363,10 +385,13 @@ records, and invokes only the offline packet/calculator tools
 (`u4_packet.py`, `bench.sh u5-calc`, `u5_packet.py`, `u6_packet.py`). It never
 opens a serial port, never flashes firmware, and never monitors serial output;
 you run `tools/bench.sh` and `tools/serial_capture.py` yourself at the bench
-and record the results in the session.
+and record the results in the session. Start the recorder before following the
+bench commands for your unit so its prompts track the setup and any temporary
+flash.
 
-Common recorder commands (each unit uses its own new directory outside the
-checkout; use `--mode synthetic` in a separate directory for rehearsals):
+Common recorder commands (each unit uses its own new directory with an
+existing parent outside the checkout; use `--mode synthetic` in a separate
+directory for rehearsals and supply the original mode when resuming):
 
 ```sh
 python3 -B tools/session_recorder.py --unit U4 --mode real --run-dir /path/outside/repo/u4-run
@@ -376,8 +401,11 @@ python3 -B tools/session_recorder.py --mode real --resume /path/outside/repo/u4-
 
 Exit codes: `0` handoff ready, `1` unfinished/paused, `2` refused/invalid, `3`
 stopped. Enter `/pause` to pause or `/stop` to stop collection at any prompt;
-use `--restore pending|unknown|confirmed` to track production firmware
-restoration separately, including after STOP.
+use `--restore pending` before a temporary build, `--restore unknown` when
+its outcome is uncertain, and `--restore confirmed` after physically
+restoring production firmware. The guided unit flows save the pending state
+before prompting for a temporary upload. Restoration can also be recorded
+after STOP.
 
 ---
 
@@ -418,12 +446,14 @@ restoration separately, including after STOP.
   # Before steady readings (USB only, pin supply disconnected):
   tools/bench.sh flash-main PORT
   tools/bench.sh monitor PORT
-  # Optional timer peak ONLY AFTER all steady readings (last measured config only):
+  # Optional timer peak ONLY AFTER all steady readings (last measured config only).
+  # With USB only, pin supply disconnected:
   tools/bench.sh u2 PORT
-  tools/bench.sh monitor PORT
-  # Mandatory restore after optional timer peak:
+  tools/bench.sh monitor PORT   # confirm [sleep], quit monitor, then unplug USB
+  # Measure the timer peak using the pin supply through the meter, then
+  # switch it off and disconnect it before reconnecting USB for restore:
   tools/bench.sh flash-main PORT
-  tools/bench.sh monitor PORT
+  tools/bench.sh monitor PORT   # confirm boot/sleep, quit monitor, then unplug USB
   ```
 - **Session recorder** (writes `record.json` and runs `tools/u4_packet.py`,
   which runs `tools/u4_current.py`):
@@ -447,7 +477,8 @@ restoration separately, including after STOP.
 - Optional timer-peak entry recorded as `"skipped"`, `"not measurable"`, or
   measured peak mA + duration s on the last measured configuration (`c`, or `b`
   if `c` is `"not built"`), with `timer.flash_main_restored: true` confirmed if
-  the 60 s build was flashed.
+  the 60 s build was flashed. Use the recorder's restore prompts to confirm
+  USB removal as well as the flash and boot/sleep check.
 
 ### What to do on a stop
 
@@ -488,15 +519,14 @@ restoration separately, including after STOP.
   and [U4_U6_SESSIONS.md](U4_U6_SESSIONS.md) (U5 section).
 - **Bench commands (run manually at the bench):**
   ```sh
-  # Round 1 (tracked ADC_CAL=1.00): press EN 3 times at each of the 6 voltages
+  # Round 1 (tracked ADC_CAL=1.00), then collect all six rows:
   tools/bench.sh u5 PORT
   tools/bench.sh monitor PORT
-
-  # Round 2 (candidate printed by u5-calc): remeasure ALL 6 voltages
-  tools/bench.sh u5 PORT --cal <candidate>   # add --ratio <R> only if also testing DIVIDER_RATIO
+  # Quit the monitor before the next upload.
+  # Round 2: substitute the matching ADC_CAL candidate printed by u5-calc.
+  tools/bench.sh u5 PORT --cal CANDIDATE   # use --ratio R for a different divider ratio
   tools/bench.sh monitor PORT
-
-  # Mandatory restore after Round 2 (or after any STOP):
+  # After verification or a STOP, close the monitor and restore production.
   tools/bench.sh flash-main PORT
   tools/bench.sh monitor PORT
   ```
@@ -509,7 +539,17 @@ restoration separately, including after STOP.
   # After flash-main restore and boot/sleep check:
   python3 -B tools/session_recorder.py --mode real --resume /path/outside/repo/u5-run --restore confirmed
   ```
-- Standalone offline tools: `tools/bench.sh u5-calc`,
+- At every voltage in both rounds, record pack and pin voltages and press EN
+  three times to collect three `[u5] volts=` readings. Follow the pin-voltage
+  stop below before collecting serial readings.
+- In a standalone run, save the five-column CSV from the quickstart.
+  After Round 1, run
+  `tools/bench.sh u5-calc round1.csv --rtop R_TOP_OHMS --rbot R_BOT_OHMS`
+  to obtain the candidate for Round 2. If using an adjusted divider ratio,
+  use the matching ADC_CAL candidate. After collecting all six Round 2 rows
+  independently, run
+  `tools/bench.sh u5-calc round2.csv --verify --cal CANDIDATE --ratio RATIO`
+  with the actual Round 2 build constants. The optional offline packet is
   `python3 tools/u5_packet.py meta.json round1.csv round2.csv`.
 
 ### Exit evidence
@@ -519,8 +559,8 @@ restoration separately, including after STOP.
   measured `r_top_ohm` and `r_bot_ohm`, meter and supply models, both rounds'
   build constants, CSV SHA-256 pins, and wiring photo), copied wiring photo,
   saved `u5_packet.py` report, and confirmed production restore.
-- Pass line (`tools/bench.sh u5-calc round2.csv --verify --cal <candidate>`):
-  every remeasured point within `0.10 V` of meter (`RESULT: PASS`, exit `0`;
+- Pass line: the median of the three serial readings at each remeasured
+  Round 2 point is within `0.10 V` of the meter reading (`RESULT: PASS`, exit `0`;
   `u5_packet.py` exit `0` prints a proposed constants diff without editing
   `firmware/door_lock.ino`). Round-1 errors never count; constants are updated
   by the PM, not during the bench session.
@@ -587,13 +627,20 @@ restoration separately, including after STOP.
   # The only stop is removing servo power or USB. Keep hands and cables clear.
   tools/bench.sh u6 PORT
   tools/bench.sh monitor PORT   # serial keys: a/b single press, +/- swing 2 deg, r report
-  # Capture a boot log during a press (optional helper, after closing other monitors):
+  # Save a press boot log for the record. To use this capture helper,
+  # first close the monitor and use a fresh output file.
   python3 tools/serial_capture.py --port PORT --out press-serial.txt --seconds 30
 
-  # Mandatory restore after U6 (or after any STOP):
+  # Stop the bench sketch and close the monitor or capture before restoring.
+  # Restore after U6 or after a STOP once the bench is safe:
   tools/bench.sh flash-main PORT
   tools/bench.sh monitor PORT
   ```
+- Follow the U6 quickstart for direction A, swing and clearance checks.
+  Start at the bench default of 11 degrees and increase in 2-degree steps
+  if a press falls short. Record both sides' clearance and scale readings,
+  then count a consecutive 20-cycle run on the dummy rocker. Keep the
+  required press boot log and the cycle video.
 - **Session recorder** (derives `upper_press_sign` from direction A, converts
   scale grams to newtons with `0.00981`, copies photos/video/press boot log,
   generates `record.json` and `meta.json`, and runs `tools/u6_packet.py` ->
@@ -647,9 +694,14 @@ restoration separately, including after STOP.
 
 - Saved real artifacts from Steps 1–7 (U2, U3, U4, U5, U6) exist in their run
   directories, with `synthetic: false` and no `SYNTHETIC` markers.
-- A `bench-evidence-index/1` `index.json` has been authored pointing (by
-  relative paths) to the saved artifacts for all units U2–U6
-  ([EVIDENCE_INDEX.md](EVIDENCE_INDEX.md); see [Gap 1](#gaps)).
+- Author a `bench-evidence-index/1` `index.json` with the status for every
+  unit U2–U6 and paths relative to the index directory, with all indexed
+  files under that directory. Follow the per-status artifact requirements in
+  [EVIDENCE_INDEX.md](EVIDENCE_INDEX.md#rules).
+- For the U5 bundle checks, the two CSV hashes in the U5 metadata must
+  identify the indexed CSVs and `wiring_photo` must equal the indexed
+  photo's relative path. If the bundle layout changes that path, use a copy
+  of the recorder metadata with the bundle path and retain the original.
 
 ### Tool or document to use
 
@@ -657,20 +709,24 @@ restoration separately, including after STOP.
   [BENCH_TOOLS.md](BENCH_TOOLS.md#evidence-checks).
 - Commands:
   ```sh
-  # Pin any unhashed artifacts into a new index copy (never overwrites):
+  # Optional: pin unhashed artifacts in a new copy in the same directory.
   python3 tools/evidence_hash.py /path/to/index.json --out /path/to/index-pinned.json
   # Validate index structure, hashes, analyzers (U2/U3/U4/U6) and U5 bundle references:
   python3 tools/evidence_index.py /path/to/index-pinned.json --u5-meta /path/to/u5-meta.json
   # Cross-check U5 index status against u5_packet.py and u5-calc:
   python3 tools/u5_crosscheck.py /path/to/index-pinned.json /path/to/u5-meta.json
   ```
+  If skipping hash pinning, use the original `index.json` in the last two
+  commands.
 
 ### Exit evidence
 
 - `evidence_index.py` exits `0` (valid real index with every unit U2–U6
   recorded; read the reported statuses—exit `0` includes recorded fail or
   conditional outcomes, whereas exit `1` means unperformed/incomplete units).
-- `u5_crosscheck.py` exits `0` (real U5 pass agrees with `u5_packet.py`).
+- `u5_crosscheck.py` exits `0` when a real U5 pass agrees with
+  `u5_packet.py`, `3` when a real U5 fail agrees, or `1` when U5 is
+  unperformed or incomplete. Preserve each unit's reported status.
 - Human review completed for every item the index does **not** enforce:
   production restore logs (`restore_log.py` / `u2_packet.py`), photo and video
   contents, per-configuration U4 photos, U2 interval and board marking, U3
@@ -679,175 +735,87 @@ restoration separately, including after STOP.
 
 ### What to do on a stop
 
-- **Triggers:** exit `2` (invalid schema, missing/symlinked/escaped file, hash
-  mismatch, mislabelled photo/video extension, duplicate media bytes, U3
-  timestamp earlier than U2, analyzer/status disagreement, or U5 metadata
-  mismatch) or exit `4` (synthetic label/marker present in a real bundle).
-- **Action:** do not edit original capture/record files or relabel synthetic
-  files as real. Fix only the index reference/status error or collect missing
-  real evidence in a fresh run, then re-run the checks.
+- **Triggers:** exit `2` for an invalid input such as a missing or escaping
+  path, bad hash, mislabelled media extension, duplicate nonempty media bytes,
+  U3 timestamp earlier than the earliest U2 timestamp, analyzer/status
+  disagreement, U5 metadata mismatch, or a synthetic marker in a real-labelled
+  artifact. Exit `4` identifies a valid synthetic example.
+- **Action:** preserve the original captures and records. Correct the bundle
+  references or claims to match the saved evidence, or collect missing real
+  evidence before rerunning the checks.
 
 ---
 
-## Step 9 · Start of battery operation (light-switch side)
+## Step 9 · Wall trial and battery-operation handoff
 
-Several links between completed U1–U6 bench units and unattended battery
-operation are **not** yet covered by repository tools or procedures; see
-[Gaps](#gaps) before attempting this step. What the existing documents define
-is summarized here.
-
-### Entry conditions
-
-- U2–U6 real bench evidence reviewed and accepted (Step 8), including:
-  - **U4 power-budget decision:** steady deep-sleep current meets the
-    [POWER_BUDGET.md](POWER_BUDGET.md) pass line (<= 0.2 mA), or an explicit
-    decision has been made on the conditional band (0.2–1.0 mA) / board power
-    path ([ROADMAP.md](../ROADMAP.md) M1, [firmware/README.md](../firmware/README.md)).
-  - **Firmware constants updated** in [firmware/door_lock.ino](../firmware/door_lock.ino)
-    by the maintainer/PM from U5 (`ADC_CAL`, optional `DIVIDER_RATIO`), U6
-    (`LIGHT_PRESS_DELTA_DEG`, `LIGHT_UPPER_PRESS_SIGN`), and the chosen pack
-    (`BATTERY_TYPE`: AA x4 alkaline 6 V or NiMH x5), then compiled and checked
-    (`tools/bench.sh u1`, `./tools/build_check.sh`,
-    `python3 tools/test_firmware_safety.py`, `python3 tools/doc_consistency.py`)
-    and flashed with `tools/bench.sh flash-main PORT`.
-  - **Wall trial passed** ([ASSEMBLY.md](ASSEMBLY.md) §6,
-    [LIGHT_SWITCH.md](LIGHT_SWITCH.md)): bracket mounted beside the real wall
-    switch (right side) with re-peelable adhesive strips (tested on an
-    inconspicuous area first); 20/20 consecutive toggles on the real rocker;
-    manual operation at rest with normal effort and full travel; no double
-    toggles; trace-free removal verified.
-  - **Battery-mode hardware wired and checked with power off**
-    ([firmware/README.md](../firmware/README.md),
-    [firmware/door_lock.ino](../firmware/door_lock.ino),
-    [BENCH_QUICKSTART.md](BENCH_QUICKSTART.md)):
-    - Battery pack (AA x4 alkaline 6 V or NiMH x5) with voltage divider
-      (`R_TOP`/`R_BOT` -> GPIO34).
-    - FET-gated servo power rail on GPIO27 (`SERVO_POWER_ACTIVE_HIGH` matching
-      circuit polarity, bulk capacitor on servo rail, verified 0 V on servo
-      rail in deep sleep so manual operation stays free).
-    - While the thumb-turn lock side stays on hold: GPIO35 pulled LOW to GND
-      via external 10 kOhm resistor (door reads open so `runLockSequence()`
-      never runs), GPIO36 pulled HIGH to 3.3 V via external 10 kOhm resistor,
-      light button on GPIO33 to 3.3 V.
-    - USB disconnected before applying battery power.
-
-### Tool or document to use
-
-- [firmware/README.md](../firmware/README.md) ("配線の考え方", "パラメータ調整手順",
-  "実機で最初に確認すべきこと", and "Static safety audit (#103)").
-- [firmware/door_lock.ino](../firmware/door_lock.ino) and
-  [firmware/battery_estimator.h](../firmware/battery_estimator.h).
-- [POWER_BUDGET.md](POWER_BUDGET.md), [ASSEMBLY.md](ASSEMBLY.md) §6,
-  [LIGHT_SWITCH.md](LIGHT_SWITCH.md), and [ROADMAP.md](../ROADMAP.md) (M2–M3).
-- Build/flash commands: `tools/bench.sh u1`, `./tools/build_check.sh`,
-  `tools/bench.sh flash-main PORT` (while on USB only, battery disconnected).
-
-### Exit evidence
-
-- Production firmware with tuned U5/U6 constants flashed and verified before
-  disconnecting USB.
-- Wall-trial acceptance criteria met ([LIGHT_SWITCH.md](LIGHT_SWITCH.md)) and
-  [POWER_BUDGET.md](POWER_BUDGET.md) lifetime estimate updated from U4 + U6.
-- On battery power-up: status LED on GPIO2 blinks the expected initial battery
-  level (1 = OK >= 40%, 2 = Low >= 15%, 3 = Replace < 15%) and returns to deep
-  sleep; servo rail measures 0 V in deep sleep; a short tap of GPIO33 toggles
-  the light (first press after power loss is upper per
-  [LIGHT_SWITCH.md](LIGHT_SWITCH.md)) and returns to rest clear of the rocker
-  with normal manual switch feel.
-- If notify-only WiFi low-battery alerts are enabled (`WIFI_NOTIFY_ENABLED`,
-  `WIFI_SSID`, `WIFI_PASSWORD`, `https://` `NOTIFY_URL`), verified with a
-  forced-low test while confirming no receive/unlock path exists
-  ([ROADMAP.md](../ROADMAP.md) M2, [firmware/README.md](../firmware/README.md)).
-
-### What to do on a stop
-
-- **Triggers:** servo rail remains energized during sleep (FET polarity or
-  fault), arm contacts/drags rocker at rest or impedes manual switch operation,
-  ESP32 browns out or resets during a press, light button sticks HIGH causing
-  repeated alternating wakes (known limitation #117 in
-  [firmware/README.md](../firmware/README.md)), unexpected heat/smell/buzzing,
-  or wallpaper/adhesive damage during wall trial.
-- **Immediate action:** disconnect the battery pack immediately (never leave an
-  unattended faulted rig on the wall or on battery), confirm the wall rocker
-  operates freely by hand, remove the wall unit if mechanics are in doubt, and
-  record observations before reconnecting USB to diagnose.
+- **Wall trial:** after U6 passes, follow [ASSEMBLY.md §6](ASSEMBLY.md#6-wall-trial)
+  and the [CAD wall-trial instructions](../cad/light_switch/README.md#wall-trial-v1-after-the-rig-passes).
+  Test the re-peelable adhesive in an inconspicuous spot, then mount the
+  bracket to the right of the real switch. Apply the
+  [acceptance criteria](LIGHT_SWITCH.md#acceptance-criteria-fixed-before-testing):
+  20/20 consecutive toggles, no double toggles, full manual travel with
+  normal effort at rest, and trace-free removal. The roadmap also calls for
+  a repeated-push soak ([M2](../ROADMAP.md#m2---light-switch-pusher-first-priority-issue-7)).
+- **Firmware tuning:** send back the U5 and U6 results for review. The PM
+  applies the reviewed ADC calibration and any divider-ratio change per the
+  U5 quickstart. The U6 validator proposes swing and upper-press sign only
+  when its conditions are met. See the parameter-adjustment instructions in
+  [firmware/README.md](../firmware/README.md) and the existing
+  [light-press state checks](LIGHT_SWITCH.md#bench-tests-with-u3u6).
+- **Power decisions:** use the U4 steady-current bands and U6 measurements
+  as described in [POWER_BUDGET.md](POWER_BUDGET.md). The firmware guide
+  describes the pack profiles, divider and GPIO27-controlled servo rail.
+  Its first-hardware-check list includes verifying FET polarity and no
+  voltage on the servo rail during sleep. The ESP32 battery power path
+  still needs a design. Keep USB disconnected whenever powering the ESP32
+  through a supply pin, as in the [U4 quickstart](BENCH_QUICKSTART.md#u4---deep-sleep-current-about-30-45-min).
+- **Light-button behavior:** the first press after full power loss is upper.
+  Depending on rocker position, that press can leave the light unchanged and
+  the following press resumes normal alternation. Tap GPIO33 and release it.
+  A held or stuck button can repeatedly wake the board and drain the battery
+  ([LIGHT_SWITCH.md](LIGHT_SWITCH.md#state-and-rules),
+  [firmware/README.md](../firmware/README.md#static-safety-audit-103)).
+- **Remaining work:** the roadmap calls for a forced-low test of notify-only
+  WiFi alerts in [M2](../ROADMAP.md#m2---light-switch-pusher-first-priority-issue-7)
+  and pack-voltage logging in [M3](../ROADMAP.md#m3---battery-estimation-validation-issue-6).
+  See the gaps below for the handoffs still missing a procedure or record.
 
 ---
 
 ## Gaps
 
-Where the existing repository pieces do **not** connect cleanly, no invented
-step or tool has been added. The gaps below remain open:
+1. **Manual evidence assembly.** Stage A and B suggest packet commands for
+   completed real runs. The operator writes their metadata and invokes the
+   commands. The operator also assembles the index across runs and reconciles
+   the U5 wiring photo path when moving evidence into a bundle. The index
+   does not check production restore or the other manual evidence named in
+   [EVIDENCE_INDEX.md](EVIDENCE_INDEX.md#not-enforced).
 
-1. **Manual bridge from Stage A/B runners and U4–U6 recorders to packet metadata
-   and `evidence_index.py`:**
-   - `tools/stage_a_run.py` and `tools/stage_b_run.py` print suggested
-     `u2_packet.py` / `u3_packet.py` commands, but do not write `meta.json` or
-     invoke the packet tools ([STAGE_A_RUNNER.md](STAGE_A_RUNNER.md),
-     [STAGE_B_RUNNER.md](STAGE_B_RUNNER.md)).
-   - Nothing automatically combines the separate Stage A, Stage B, U4, U5, and
-     U6 run directories into a `bench-evidence-index/1` `index.json`.
-   - `tools/evidence_index.py` does not invoke `tools/restore_log.py`, does not
-     verify that production firmware was restored after U2, U4 (optional timer
-     step), U5, or U6, and does not audit non-file "Send back" items
-     ([EVIDENCE_INDEX.md](EVIDENCE_INDEX.md#limitations)).
+2. **Manual hardware actions and restore checks for U4–U6.** The
+   [recorders](U4_U6_SESSIONS.md) consume saved readings and files. The
+   operator performs uploads and captures and confirms production restore.
+   No recorder runs a serial restore check.
 
-2. **No guided upload/capture runner for U4, U5, or U6:**
-   - Unlike `stage_a_run.py` and `stage_b_run.py`, `tools/session_recorder.py`
-     is offline-only: it never runs `tools/bench.sh` uploads (`flash-main`,
-     `u2`, `u5`, `u6`), never runs `tools/serial_capture.py` (for example for
-     the U6 press boot log or post-unit restore logs), and cannot run
-     `tools/restore_log.py` to back its `--restore confirmed` attestation
-     ([U4_U6_SESSIONS.md](U4_U6_SESSIONS.md)).
+3. **Battery power-path design and verification procedure.** The
+   [firmware guide](../firmware/README.md) describes the servo FET rail,
+   calls for a sleep-voltage check and leaves the ESP32 battery supply
+   design open. U4 configuration (c) can be recorded as `not built`.
+   A schematic, parts selection and procedure for verifying the complete
+   battery and servo power paths are still missing.
+   [POWER_BUDGET.md](POWER_BUDGET.md#event-costs) also leaves light-press
+   current and duration to be measured at U6. The U6 record and recorder have
+   no dedicated fields for those measurements.
 
-3. **No schematic, BOM, or bench verification unit for the FET servo-power rail
-   or the ESP32 battery power path:**
-   - [firmware/README.md](../firmware/README.md) notes that powering the ESP32
-     from battery without a high-quiescent dev-board regulator must be designed
-     separately, and describes the GPIO27 MOSFET + bulk-capacitor rail only at
-     block level; [BENCH_QUICKSTART.md](BENCH_QUICKSTART.md) allows U4
-     configuration `(c)` to be `"not built"`.
-   - There is no schematic, selected MOSFET/regulator BOM, wiring guide, or
-     bench unit that verifies FET polarity, 0 V servo rail during sleep, or
-     loaded battery brown-out margin on AA x4 / NiMH x5 packs.
+4. **Wall-trial and battery-startup records.** The wall-trial instructions
+   give the mounting steps and acceptance criteria. There is no dedicated
+   record sheet, validator or evidence-index entry for that trial. Battery
+   startup has no end-to-end checklist, and the light-switch-only build has
+   no documented way to perform the firmware's battery-replacement reset
+   gesture if the GPIO32 lock button is absent.
 
-4. **No post-tuning verification step between applying U5/U6 constants and
-   deploying to the wall/battery:**
-   - `u5_packet.py` and `u6_record.py` print proposed constant changes, and
-     [BENCH_QUICKSTART.md](BENCH_QUICKSTART.md) assigns editing
-     `firmware/door_lock.ino` to the PM.
-   - There is no documented bench check or runner for re-verifying the
-     **tuned production firmware** (using GPIO33 button taps rather than
-     `tools/light_servo_bench`) on the dummy rig, including the three
-     open-loop state checks in [LIGHT_SWITCH.md](LIGHT_SWITCH.md).
-
-5. **No wall-trial runbook, record sheet, validator, or evidence-index slot:**
-   - [ASSEMBLY.md](ASSEMBLY.md) §6 and [LIGHT_SWITCH.md](LIGHT_SWITCH.md) state
-     the wall-trial acceptance criteria, but no session runner, record format,
-     validator, or evidence-index entry exists for the wall trial.
-
-6. **No enclosure/cable design or battery-operation startup checklist:**
-   - [LIGHT_SWITCH.md](LIGHT_SWITCH.md) places the ESP32 and battery box in a
-     separate case connected by a cable to the wall bracket, but `cad/` only
-     contains `cad/light_switch/` parts for the bracket, arm, and dummy rocker
-     (no enclosure or cable-routing design).
-   - No battery-startup checklist exists for confirming `BATTERY_TYPE` and
-     `DEBUG_SERIAL` before deployment, confirming idle pulls on GPIO35/GPIO36,
-     or handling the battery-replacement reset gesture (holding GPIO32 HIGH for
-     > 5 s in [firmware/door_lock.ino](../firmware/door_lock.ino)) when GPIO32
-     has no button fitted in a light-switch-only build.
-
-7. **No procedure or tooling for the forced-low WiFi notification test or M3
-   field battery logging:**
-   - [ROADMAP.md](../ROADMAP.md) (M2 and M3) and
-     [firmware/README.md](../firmware/README.md) call for a forced-low test of
-     notify-only WiFi alerts and for logging pack voltage over real battery
-     life to fit [firmware/battery_estimator.h](../firmware/battery_estimator.h)
-     and [POWER_BUDGET.md](POWER_BUDGET.md) event costs, but no test procedure,
-     logging mechanism (when off USB), or record format exists yet.
-
-8. **Held light-button wake-loop limitation (#117) is unresolved:**
-   - [firmware/README.md](../firmware/README.md) documents that GPIO33 is not
-     debounced or waited on for release, so a stuck or held button wakes the
-     board continuously and drains the battery; a fix is intentionally deferred
-     until bench wake evidence is collected.
+5. **Field installation and follow-up.** The wall design specifies a separate
+   ESP32 and battery case connected by cable, with no enclosure or
+   cable-routing design in [the CAD directory](../cad/light_switch/).
+   The firmware guide covers notification setup and the roadmap calls for a
+   forced-low notification test and field battery logging. The test
+   procedure and off-USB logging and record formats remain open.
