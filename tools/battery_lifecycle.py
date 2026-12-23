@@ -1,0 +1,600 @@
+"""Read-only: replay daily-use scenarios through the firmware battery estimator constants.
+
+  python3 tools/battery_lifecycle.py [--profile {all,alkaline,nimh}] [--sleep-ma MA]
+                                     [--light-presses N] [--timer-wakes N]
+                                     [--notifications N] [--lock-cycles N]
+                                     [--root DIR]
+
+Reads the pack profiles, discharge curves, event-cost placeholders, timer interval,
+and level thresholds directly from firmware/battery_estimator.h and
+firmware/door_lock.ino (also summarized in docs/POWER_BUDGET.md), then mirrors the
+estimator logic from firmware/battery_estimator.h without adding a new discharge
+model.
+
+All reported day counts are estimates based on placeholder event costs, not
+measured battery lifetime. Notifications apply only once the estimator level
+reaches Low or Replace (mirroring door_lock.ino notifyBatteryIfNeeded()).
+Descriptive only: no pass/fail verdict or acceptance criterion is implied.
+Nothing is edited. Exit 0 on success, 2 on invalid option or unreadable firmware.
+"""
+
+import argparse
+from dataclasses import dataclass
+from decimal import Decimal, DecimalException
+from enum import Enum
+from pathlib import Path
+import re
+import sys
+
+ESTIMATOR_HEADER = "firmware/battery_estimator.h"
+FIRMWARE_SKETCH = "firmware/door_lock.ino"
+MAX_CLI_VALUE = Decimal("1000000000")
+DAY_LOOP_THRESHOLD = 50000
+
+
+class Level(Enum):
+    OK = "OK"
+    LOW = "Low"
+    REPLACE = "Replace"
+
+
+@dataclass(frozen=True)
+class CurvePoint:
+    cell_volts: Decimal
+    percent: Decimal
+
+
+@dataclass(frozen=True)
+class Profile:
+    key: str
+    label: str
+    curve: tuple
+    cells: int
+    capacity_mah: Decimal
+
+
+@dataclass(frozen=True)
+class EstimatorConstants:
+    alkaline: Profile
+    nimh: Profile
+    mah_per_light_push: Decimal
+    mah_per_timer_wake: Decimal
+    mah_per_notify: Decimal
+    mah_per_lock_cycle: Decimal
+    level_ok_min: Decimal
+    level_low_min: Decimal
+    load_cell_min_v: Decimal
+    default_timer_wakes_per_day: Decimal
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    light_presses_per_day: Decimal
+    timer_wakes_per_day: Decimal
+    notifications_per_day: Decimal
+    lock_cycles_per_day: Decimal = Decimal(0)
+    sleep_ma: Decimal = Decimal(0)
+
+
+@dataclass(frozen=True)
+class SimulationResult:
+    scenario: Scenario
+    profile: Profile
+    ok_daily_mah: Decimal
+    low_daily_mah: Decimal
+    days_to_low: object
+    days_to_replace: object
+    percent_at_low: object
+    percent_at_replace: object
+    consumed_at_low: object
+    consumed_at_replace: object
+
+
+def _strip_line_comments(text):
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _parse_float_literal(raw, name, source):
+    cleaned = re.sub(r"[fFlL]+$", "", raw.strip())
+    try:
+        value = Decimal(cleaned)
+    except DecimalException as exc:
+        raise ValueError(f"cannot parse {name} ({raw!r}) from {source}") from exc
+    if not value.is_finite():
+        raise ValueError(f"nonfinite {name} ({raw!r}) in {source}")
+    return value
+
+
+def _parse_uint_product(expr, name, source):
+    value = Decimal(1)
+    for part in expr.split("*"):
+        cleaned = re.sub(r"[uUlL]+$", "", part.strip())
+        if not re.fullmatch(r"\d+", cleaned):
+            raise ValueError(f"cannot parse {name} ({expr!r}) from {source}")
+        value *= Decimal(cleaned)
+    return value
+
+
+def _parse_curve(text, func_name):
+    pattern = rf"inline\s+const\s+CurvePoint\*\s+{func_name}\s*\([^)]*\)\s*\{{(.*?)\n\}}"
+    matches = re.findall(pattern, text, re.S)
+    if len(matches) != 1:
+        raise ValueError(f"cannot read {func_name} from {ESTIMATOR_HEADER}")
+    pairs = re.findall(r"\{\s*([+-]?\d+(?:\.\d+)?f?)\s*,\s*([+-]?\d+(?:\.\d+)?f?)\s*\}", matches[0])
+    if not pairs:
+        raise ValueError(f"empty curve in {func_name} ({ESTIMATOR_HEADER})")
+    return tuple(
+        CurvePoint(
+            cell_volts=_parse_float_literal(v, f"{func_name}.cellVolts", ESTIMATOR_HEADER),
+            percent=_parse_float_literal(p, f"{func_name}.percent", ESTIMATOR_HEADER),
+        )
+        for v, p in pairs
+    )
+
+
+def _parse_profile(text, func_name, curve_func, key, label):
+    curve = _parse_curve(text, curve_func)
+    pattern = rf"inline\s+Profile\s+{func_name}\s*\(\s*\)\s*\{{(.*?)\n\}}"
+    matches = re.findall(pattern, text, re.S)
+    if len(matches) != 1:
+        raise ValueError(f"cannot read {func_name} from {ESTIMATOR_HEADER}")
+    ret = re.findall(r"return\s+Profile\s*\(\s*curve\s*,\s*n\s*,\s*(\d+)\s*,\s*([+-]?\d+(?:\.\d+)?f?)\s*\)\s*;", matches[0])
+    if len(ret) != 1:
+        raise ValueError(f"cannot read Profile arguments in {func_name} ({ESTIMATOR_HEADER})")
+    cells = int(ret[0][0])
+    capacity = _parse_float_literal(ret[0][1], f"{func_name}.capacityMah", ESTIMATOR_HEADER)
+    return Profile(key=key, label=label, curve=curve, cells=cells, capacity_mah=capacity)
+
+
+def _parse_header_level_defaults(text):
+    pattern = (
+        r"inline\s+Level\s+levelFromPercent\s*\(\s*float\s+\w+\s*,"
+        r"\s*float\s+okMinPercent\s*=\s*([+-]?\d+(?:\.\d+)?f?)\s*,"
+        r"\s*float\s+lowMinPercent\s*=\s*([+-]?\d+(?:\.\d+)?f?)\s*\)"
+    )
+    matches = re.findall(pattern, text, re.S)
+    if len(matches) != 1:
+        raise ValueError(f"cannot read levelFromPercent defaults from {ESTIMATOR_HEADER}")
+    ok_min = _parse_float_literal(matches[0][0], "okMinPercent", ESTIMATOR_HEADER)
+    low_min = _parse_float_literal(matches[0][1], "lowMinPercent", ESTIMATOR_HEADER)
+    return ok_min, low_min
+
+
+def _parse_ino_const(text, name):
+    matches = re.findall(rf"static\s+const\s+\w+\s+{name}\s*=\s*([^;]+);", text)
+    if len(matches) != 1:
+        raise ValueError(f"cannot read {name} from {FIRMWARE_SKETCH}")
+    return matches[0].strip()
+
+
+def load_constants(root=None):
+    base = Path(root) if root is not None else Path(__file__).resolve().parent.parent
+    header_text = _strip_line_comments((base / ESTIMATOR_HEADER).read_text(encoding="utf-8"))
+    ino_text = _strip_line_comments((base / FIRMWARE_SKETCH).read_text(encoding="utf-8"))
+
+    alkaline = _parse_profile(header_text, "alkalineAaX4Profile", "alkalineCurve",
+                              "alkaline", "Alkaline AA x4")
+    nimh = _parse_profile(header_text, "nimhAaX5Profile", "nimhCurve",
+                          "nimh", "NiMH AA x5")
+    header_ok, header_low = _parse_header_level_defaults(header_text)
+
+    mah_light = _parse_float_literal(_parse_ino_const(ino_text, "MAH_PER_LIGHT_PUSH"),
+                                     "MAH_PER_LIGHT_PUSH", FIRMWARE_SKETCH)
+    mah_timer = _parse_float_literal(_parse_ino_const(ino_text, "MAH_PER_TIMER_WAKE"),
+                                     "MAH_PER_TIMER_WAKE", FIRMWARE_SKETCH)
+    mah_notify = _parse_float_literal(_parse_ino_const(ino_text, "MAH_PER_NOTIFY"),
+                                      "MAH_PER_NOTIFY", FIRMWARE_SKETCH)
+    mah_lock = _parse_float_literal(_parse_ino_const(ino_text, "MAH_PER_LOCK_CYCLE"),
+                                    "MAH_PER_LOCK_CYCLE", FIRMWARE_SKETCH)
+    level_ok = _parse_float_literal(_parse_ino_const(ino_text, "LEVEL_OK_MIN"),
+                                    "LEVEL_OK_MIN", FIRMWARE_SKETCH)
+    level_low = _parse_float_literal(_parse_ino_const(ino_text, "LEVEL_LOW_MIN"),
+                                     "LEVEL_LOW_MIN", FIRMWARE_SKETCH)
+    load_min = _parse_float_literal(_parse_ino_const(ino_text, "LOAD_CELL_MIN_V"),
+                                    "LOAD_CELL_MIN_V", FIRMWARE_SKETCH)
+    timer_us = _parse_uint_product(_parse_ino_const(ino_text, "TIMER_WAKEUP_US"),
+                                   "TIMER_WAKEUP_US", FIRMWARE_SKETCH)
+    if timer_us <= 0:
+        raise ValueError(f"TIMER_WAKEUP_US must be > 0 in {FIRMWARE_SKETCH}")
+    timer_wakes_per_day = Decimal("86400000000") / timer_us
+
+    if level_ok != header_ok or level_low != header_low:
+        raise ValueError(
+            f"level thresholds differ between {ESTIMATOR_HEADER} "
+            f"({header_ok}/{header_low}) and {FIRMWARE_SKETCH} ({level_ok}/{level_low})"
+        )
+
+    return EstimatorConstants(
+        alkaline=alkaline,
+        nimh=nimh,
+        mah_per_light_push=mah_light,
+        mah_per_timer_wake=mah_timer,
+        mah_per_notify=mah_notify,
+        mah_per_lock_cycle=mah_lock,
+        level_ok_min=level_ok,
+        level_low_min=level_low,
+        load_cell_min_v=load_min,
+        default_timer_wakes_per_day=timer_wakes_per_day,
+    )
+
+
+def _to_decimal(value):
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, bool):
+        raise TypeError("bool is not a valid numeric value")
+    return Decimal(str(value))
+
+
+# ---------------------------------------------------------------------
+# Exact mirror of firmware/battery_estimator.h
+# ---------------------------------------------------------------------
+
+def percent_from_cell_volts(profile, cell_volts):
+    v = _to_decimal(cell_volts)
+    if not v.is_finite():
+        return Decimal(0)
+    curve = profile.curve
+    if v >= curve[0].cell_volts:
+        return curve[0].percent
+    for i in range(1, len(curve)):
+        if v >= curve[i].cell_volts:
+            v0, p0 = curve[i - 1].cell_volts, curve[i - 1].percent
+            v1, p1 = curve[i].cell_volts, curve[i].percent
+            return p1 + (p0 - p1) * (v - v1) / (v0 - v1)
+    return curve[-1].percent
+
+
+def percent_from_pack_volts(profile, pack_volts):
+    v = _to_decimal(pack_volts)
+    if not v.is_finite() or profile.cells <= 0:
+        return Decimal(0)
+    return percent_from_cell_volts(profile, v / Decimal(profile.cells))
+
+
+def percent_from_consumed_mah(profile, consumed_mah):
+    consumed = _to_decimal(consumed_mah)
+    cap = _to_decimal(profile.capacity_mah)
+    if not consumed.is_finite() or not cap.is_finite() or cap <= 0:
+        return Decimal(0)
+    if consumed <= 0:
+        return Decimal(100)
+    pct = Decimal(100) - Decimal(100) * consumed / cap
+    return Decimal(0) if pct < 0 else pct
+
+
+def estimate_percent(profile, rest_pack_volts, loaded_cell_volts, consumed_mah, load_cell_min_volts):
+    loaded = _to_decimal(loaded_cell_volts)
+    load_min = _to_decimal(load_cell_min_volts)
+    if not loaded.is_finite():
+        return Decimal(0)
+    if loaded >= 0 and (not load_min.is_finite() or loaded < load_min):
+        return Decimal(0)
+    by_volts = percent_from_pack_volts(profile, rest_pack_volts)
+    by_count = percent_from_consumed_mah(profile, consumed_mah)
+    return by_volts if by_volts < by_count else by_count
+
+
+def level_from_percent(pct, ok_min_percent=Decimal("40"), low_min_percent=Decimal("15")):
+    p = _to_decimal(pct)
+    ok_min = _to_decimal(ok_min_percent)
+    low_min = _to_decimal(low_min_percent)
+    if not p.is_finite() or not ok_min.is_finite() or not low_min.is_finite():
+        return Level.REPLACE
+    if p >= ok_min:
+        return Level.OK
+    if p >= low_min:
+        return Level.LOW
+    return Level.REPLACE
+
+
+# ---------------------------------------------------------------------
+# Daily-use lifecycle replay simulation
+# ---------------------------------------------------------------------
+
+def default_scenarios(constants, sleep_ma=Decimal(0)):
+    t = constants.default_timer_wakes_per_day
+    return (
+        Scenario("Idle (timer only, notify off)", Decimal(0), t, Decimal(0), sleep_ma=sleep_ma),
+        Scenario("Light use (2 presses/day, notify off)", Decimal(2), t, Decimal(0), sleep_ma=sleep_ma),
+        Scenario("Moderate use (4 presses/day, notify off)", Decimal(4), t, Decimal(0), sleep_ma=sleep_ma),
+        Scenario("Moderate use + 1 notify/day on Low", Decimal(4), t, Decimal(1), sleep_ma=sleep_ma),
+        Scenario("Moderate use + notify every timer wake", Decimal(4), t, t, sleep_ma=sleep_ma),
+        Scenario("Heavy use (10 presses/day, notify off)", Decimal(10), t, Decimal(0), sleep_ma=sleep_ma),
+        Scenario("Heavy use + notify every timer wake", Decimal(10), t, t, sleep_ma=sleep_ma),
+        Scenario("Infrequent timer (1 wake/day, notify off)", Decimal(4), Decimal(1), Decimal(0), sleep_ma=sleep_ma),
+        Scenario("Frequent timer (12 wakes/day, notify off)", Decimal(4), Decimal(12), Decimal(0), sleep_ma=sleep_ma),
+        Scenario("Frequent timer + notify every wake", Decimal(4), Decimal(12), Decimal(12), sleep_ma=sleep_ma),
+    )
+
+
+def _first_day_matching(predicate, step_mah, target_mah):
+    """Find the smallest integer day >= 1 where predicate(day) is True."""
+    approx = int(target_mah // step_mah) + 1 if step_mah > 0 else 1
+    if approx <= DAY_LOOP_THRESHOLD:
+        day = 1
+        while not predicate(day):
+            day += 1
+        return day
+    lo = 1
+    hi = max(1, approx)
+    while not predicate(hi):
+        hi *= 2
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if predicate(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def simulate_lifecycle(profile, scenario, constants):
+    """Replay a daily-use scenario through the mirrored battery estimator.
+
+    Uses the estimator's coulomb-count path (rest pack voltage at the top of
+    the profile curve so no unmeasured discharge voltage model is invented, and
+    loaded_cell_volts = -1 to skip the under-load collapse check, matching
+    door_lock.ino timer wakes). Notifications apply only once the level reaches
+    Low or Replace, matching notifyBatteryIfNeeded().
+    """
+    for name, raw in (
+        ("light_presses_per_day", scenario.light_presses_per_day),
+        ("timer_wakes_per_day", scenario.timer_wakes_per_day),
+        ("notifications_per_day", scenario.notifications_per_day),
+        ("lock_cycles_per_day", scenario.lock_cycles_per_day),
+        ("sleep_ma", scenario.sleep_ma),
+    ):
+        val = _to_decimal(raw)
+        if not val.is_finite() or val < 0:
+            raise ValueError(f"INVALID {name}: {raw!r} (need a finite value >= 0)")
+
+    base_daily = (
+        _to_decimal(scenario.sleep_ma) * Decimal(24)
+        + _to_decimal(scenario.light_presses_per_day) * constants.mah_per_light_push
+        + _to_decimal(scenario.timer_wakes_per_day) * constants.mah_per_timer_wake
+        + _to_decimal(scenario.lock_cycles_per_day) * constants.mah_per_lock_cycle
+    )
+    notify_daily = _to_decimal(scenario.notifications_per_day) * constants.mah_per_notify
+    low_daily = base_daily + notify_daily
+
+    if base_daily <= 0:
+        return SimulationResult(
+            scenario=scenario,
+            profile=profile,
+            ok_daily_mah=Decimal(0),
+            low_daily_mah=notify_daily,
+            days_to_low=None,
+            days_to_replace=None,
+            percent_at_low=None,
+            percent_at_replace=None,
+            consumed_at_low=None,
+            consumed_at_replace=None,
+        )
+
+    rest_pack_volts = Decimal(profile.cells) * profile.curve[0].cell_volts
+    skip_load = Decimal(-1)
+
+    def eval_level(consumed):
+        pct = estimate_percent(profile, rest_pack_volts, skip_load, consumed, constants.load_cell_min_v)
+        lv = level_from_percent(pct, constants.level_ok_min, constants.level_low_min)
+        return pct, lv
+
+    # Phase 1: replay days in OK state (no Low/Replace notifications yet).
+    ok_budget = profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100)
+    day_low = _first_day_matching(
+        lambda d: eval_level(Decimal(d) * base_daily)[1] != Level.OK,
+        base_daily,
+        ok_budget,
+    )
+    consumed_at_low = Decimal(day_low) * base_daily
+    pct_at_low, lv_at_low = eval_level(consumed_at_low)
+
+    if lv_at_low == Level.REPLACE:
+        return SimulationResult(
+            scenario=scenario,
+            profile=profile,
+            ok_daily_mah=base_daily,
+            low_daily_mah=low_daily,
+            days_to_low=day_low,
+            days_to_replace=day_low,
+            percent_at_low=pct_at_low,
+            percent_at_replace=pct_at_low,
+            consumed_at_low=consumed_at_low,
+            consumed_at_replace=consumed_at_low,
+        )
+
+    # Same-day Low notifications after crossing into Low (mirroring door_lock.ino).
+    consumed_after_low_day = consumed_at_low + notify_daily
+    pct_after_low_day, lv_after_low_day = eval_level(consumed_after_low_day)
+    if lv_after_low_day == Level.REPLACE:
+        return SimulationResult(
+            scenario=scenario,
+            profile=profile,
+            ok_daily_mah=base_daily,
+            low_daily_mah=low_daily,
+            days_to_low=day_low,
+            days_to_replace=day_low,
+            percent_at_low=pct_at_low,
+            percent_at_replace=pct_after_low_day,
+            consumed_at_low=consumed_at_low,
+            consumed_at_replace=consumed_after_low_day,
+        )
+
+    # Phase 2: replay days in Low state (base events + Low/Replace notifications).
+    replace_budget = profile.capacity_mah * (Decimal(100) - constants.level_low_min) / Decimal(100)
+    remaining_budget = max(Decimal(0), replace_budget - consumed_after_low_day)
+    extra_days = _first_day_matching(
+        lambda m: eval_level(consumed_after_low_day + Decimal(m) * low_daily)[1] == Level.REPLACE,
+        low_daily,
+        remaining_budget,
+    )
+    day_replace = day_low + extra_days
+
+    # Check whether base events alone or notifications pushed it into Replace on day_replace.
+    consumed_mid = consumed_after_low_day + Decimal(extra_days - 1) * low_daily + base_daily
+    pct_mid, lv_mid = eval_level(consumed_mid)
+    if lv_mid == Level.REPLACE:
+        consumed_at_replace, pct_at_replace = consumed_mid, pct_mid
+    else:
+        consumed_at_replace = consumed_mid + notify_daily
+        pct_at_replace, _ = eval_level(consumed_at_replace)
+
+    return SimulationResult(
+        scenario=scenario,
+        profile=profile,
+        ok_daily_mah=base_daily,
+        low_daily_mah=low_daily,
+        days_to_low=day_low,
+        days_to_replace=day_replace,
+        percent_at_low=pct_at_low,
+        percent_at_replace=pct_at_replace,
+        consumed_at_low=consumed_at_low,
+        consumed_at_replace=consumed_at_replace,
+    )
+
+
+def _fmt_num(value):
+    d = _to_decimal(value).normalize()
+    if d == 0:
+        return "0"
+    text = format(d, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def format_report(results_by_scenario, constants, profiles, sleep_ma):
+    lines = [
+        "Battery lifecycle simulation (ESTIMATES ONLY — based on placeholder event costs; not measured lifetime).",
+        "Uses existing firmware/battery_estimator.h profiles and firmware/door_lock.ino constants as-is.",
+        f"Profiles: {', '.join(f'{p.label} ({_fmt_num(p.capacity_mah)} mAh, {p.cells} cells)' for p in profiles)}.",
+        (
+            f"Placeholder event costs (firmware/door_lock.ino, docs/POWER_BUDGET.md): "
+            f"light press {_fmt_num(constants.mah_per_light_push)} mAh, "
+            f"timer wake {_fmt_num(constants.mah_per_timer_wake)} mAh, "
+            f"WiFi notify (Low/Replace only) {_fmt_num(constants.mah_per_notify)} mAh, "
+            f"lock cycle (on hold) {_fmt_num(constants.mah_per_lock_cycle)} mAh."
+        ),
+        (
+            f"Level thresholds: OK >= {_fmt_num(constants.level_ok_min)}%, "
+            f"Low >= {_fmt_num(constants.level_low_min)}%, "
+            f"Replace < {_fmt_num(constants.level_low_min)}%."
+        ),
+    ]
+    if sleep_ma > 0:
+        lines.append(
+            f"Standing sleep drain: {_fmt_num(sleep_ma)} mA ({_fmt_num(sleep_ma * Decimal(24))} mAh/day) included."
+        )
+    else:
+        lines.append(
+            "Standing sleep drain: 0 mA (excluded; pass --sleep-ma to include measured U4 deep-sleep current, "
+            "e.g. 0.2 mA U4 pass line)."
+        )
+    lines.append(
+        "Model note: replays coulomb-count consumption through the mirrored estimator (non-limiting rest voltage, "
+        "under-load check skipped); notifications apply only once Low/Replace is reached; no self-discharge, "
+        "voltage sag, temperature or cutoff derating."
+    )
+
+    for scenario, results in results_by_scenario:
+        parts = [
+            f"light {_fmt_num(scenario.light_presses_per_day)}/day",
+            f"timer {_fmt_num(scenario.timer_wakes_per_day)}/day",
+            f"notify {_fmt_num(scenario.notifications_per_day)}/day on Low/Replace",
+        ]
+        if scenario.lock_cycles_per_day > 0:
+            parts.append(f"lock {_fmt_num(scenario.lock_cycles_per_day)}/day")
+        if scenario.sleep_ma > 0:
+            parts.append(f"sleep {_fmt_num(scenario.sleep_ma)} mA")
+        first = results[0]
+        lines.append("")
+        lines.append(f"Scenario: {scenario.name} ({', '.join(parts)})")
+        lines.append(
+            f"  daily drain (placeholder estimate): OK phase {_fmt_num(first.ok_daily_mah)} mAh/day, "
+            f"Low phase {_fmt_num(first.low_daily_mah)} mAh/day"
+        )
+        for res in results:
+            if res.days_to_low is None:
+                lines.append(
+                    f"  {res.profile.label} ({_fmt_num(res.profile.capacity_mah)} mAh): "
+                    f"Low unbounded, Replace unbounded"
+                )
+            else:
+                window = res.days_to_replace - res.days_to_low
+                lines.append(
+                    f"  {res.profile.label} ({_fmt_num(res.profile.capacity_mah)} mAh): "
+                    f"Low day {res.days_to_low}, Replace day {res.days_to_replace} "
+                    f"(Low->Replace {window} days)"
+                )
+
+    lines.append("")
+    lines.append(
+        "Descriptive estimate only (placeholder event costs); measure real deep-sleep current (U4), "
+        "light-press charge (U6), and pack discharge on hardware before treating as expected service life."
+    )
+    return "\n".join(lines)
+
+
+def _nonnegative_decimal(text, opt_name, parser):
+    try:
+        value = Decimal(text)
+        if not value.is_finite() or value < 0 or value > MAX_CLI_VALUE:
+            raise ValueError
+    except (DecimalException, ValueError):
+        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value >= 0 and <= {MAX_CLI_VALUE})\n")
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--profile", choices=("all", "alkaline", "nimh"), default="all",
+                        help="battery profile to simulate (default: all)")
+    parser.add_argument("--sleep-ma", default="0",
+                        help="optional constant deep-sleep current in mA (default: 0)")
+    parser.add_argument("--light-presses", default=None,
+                        help="custom scenario: light presses per day (>= 0)")
+    parser.add_argument("--timer-wakes", default=None,
+                        help="custom scenario: timer wakes per day (>= 0; default from firmware)")
+    parser.add_argument("--notifications", default=None,
+                        help="custom scenario: WiFi notifications per day once Low/Replace (>= 0; default 0)")
+    parser.add_argument("--lock-cycles", default=None,
+                        help="custom scenario: lock cycles per day (>= 0; default 0, lock on hold)")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
+                        help="repository root containing firmware/ sources")
+    args = parser.parse_args(argv)
+
+    sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
+    custom_flags = (args.light_presses, args.timer_wakes, args.notifications, args.lock_cycles)
+    custom_mode = any(flag is not None for flag in custom_flags)
+
+    try:
+        constants = load_constants(args.root)
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"INVALID: {error}\n")
+
+    if custom_mode:
+        light = _nonnegative_decimal(args.light_presses, "--light-presses", parser) if args.light_presses is not None else Decimal(0)
+        timer = (_nonnegative_decimal(args.timer_wakes, "--timer-wakes", parser)
+                 if args.timer_wakes is not None else constants.default_timer_wakes_per_day)
+        notify = _nonnegative_decimal(args.notifications, "--notifications", parser) if args.notifications is not None else Decimal(0)
+        locks = _nonnegative_decimal(args.lock_cycles, "--lock-cycles", parser) if args.lock_cycles is not None else Decimal(0)
+        scenarios = (Scenario("Custom scenario", light, timer, notify, lock_cycles_per_day=locks, sleep_ma=sleep_ma),)
+    else:
+        scenarios = default_scenarios(constants, sleep_ma=sleep_ma)
+
+    all_profiles = {"alkaline": (constants.alkaline,), "nimh": (constants.nimh,),
+                    "all": (constants.alkaline, constants.nimh)}
+    profiles = all_profiles[args.profile]
+
+    results_by_scenario = [
+        (scenario, tuple(simulate_lifecycle(profile, scenario, constants) for profile in profiles))
+        for scenario in scenarios
+    ]
+    print(format_report(results_by_scenario, constants, profiles, sleep_ma))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
