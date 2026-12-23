@@ -161,7 +161,7 @@ class RunnerTest(unittest.TestCase):
                      "bench.sh", "preflight.py", "bench_log.py", "restore_log.py"):
             shutil.copy(HERE / name, self.tools)
         self.write(self.tools / "serial_capture.py", CAPTURE_WRAPPER.format(real=str(HERE / "serial_capture.py")))
-        for name in ("firmware/door_lock.ino", "firmware/battery_estimator.h",
+        for name in ("firmware/door_lock.ino", "firmware/battery_estimator.h", "firmware/light_press.h",
                      "tools/light_servo_bench/light_servo_bench.ino"):
             self.write(self.repo / name, "// synthetic fixture\n")
         # Put the fixture first for subprocesses even on hosts with a system CLI.
