@@ -1,0 +1,393 @@
+// Host tests for the light wake path in door_lock.ino (Issue #209).
+// Build and run with tools/build_check.sh. Assertions must be enabled.
+
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+struct DeepSleep {};
+struct PowerCut {};
+enum class CutAt { None, Outbound, Returning };
+
+struct ServoCommand {
+  int angle;
+  uint32_t atMs;
+};
+
+std::vector<ServoCommand> commands;
+uint32_t nowMs = 0;
+uint32_t lightDeadlineMs = 0;
+bool powered = false;
+bool attached = false;
+bool railEnabledThisWake = false;
+bool reachedPressAngle = false;
+CutAt cutAt = CutAt::None;
+
+int wakeCause = 0;
+uint64_t wakeExt1Status = 0;
+uint64_t ext1Mask = 0;
+int ext1Mode = -1;
+bool lightButtonHeld = false;
+int batteryAdcMilliVolts = 2700;
+int adcReads = 0;
+int ledBlinks = 0;
+
+// Ideal rocker fixture from docs/LIGHT_SWITCH.md. Servo commands drive the
+// model, with a full stroke pressing the corresponding half in.
+bool rockerUpperIn = false;
+unsigned rockerChanges = 0;
+
+}  // namespace
+
+#define RTC_DATA_ATTR
+enum {
+  LOW,
+  HIGH,
+  OUTPUT,
+  INPUT,
+  INPUT_PULLDOWN,
+  ADC_11db,
+  WIFI_STA,
+  WIFI_OFF,
+  WL_CONNECTED,
+  ESP_EXT1_WAKEUP_ANY_HIGH,
+  ESP_SLEEP_WAKEUP_EXT1,
+  ESP_SLEEP_WAKEUP_TIMER
+};
+using gpio_num_t = int;
+using esp_sleep_wakeup_cause_t = int;
+
+void pinMode(int, int) {}
+void analogReadResolution(int) {}
+void analogSetPinAttenuation(int, int) {}
+int analogReadMilliVolts(int) {
+  ++adcReads;
+  return batteryAdcMilliVolts;
+}
+void rtc_gpio_pulldown_en(int) {}
+void esp_sleep_enable_ext1_wakeup(uint64_t mask, int mode) {
+  ext1Mask = mask;
+  ext1Mode = mode;
+}
+void esp_sleep_enable_timer_wakeup(uint64_t) {}
+int esp_sleep_get_wakeup_cause() { return wakeCause; }
+uint64_t esp_sleep_get_ext1_wakeup_status() { return wakeExt1Status; }
+void esp_deep_sleep_start();
+
+struct {
+  void begin(int) {}
+  void print(...) {}
+  void println(...) {}
+  void flush() {}
+} Serial;
+
+struct String {
+  String(const char*) {}
+  String(int) {}
+  String operator+(String) const { return *this; }
+};
+
+struct {
+  void mode(int) { assert(false); }
+  void begin(const char*, const char*) { assert(false); }
+  int status() { assert(false); return WL_CONNECTED; }
+  void disconnect(bool) { assert(false); }
+} WiFi;
+
+struct WiFiClientSecure {
+  void setInsecure() { assert(false); }
+};
+
+struct HTTPClient {
+  bool begin(WiFiClientSecure&, const char*) { assert(false); return false; }
+  void addHeader(const char*, const char*) { assert(false); }
+  int POST(String) { assert(false); return 0; }
+  void end() { assert(false); }
+};
+
+uint32_t millis() { return nowMs; }
+void delay(uint32_t ms);
+int digitalRead(int pin);
+void digitalWrite(int pin, int value);
+
+struct Servo {
+  void setPeriodHertz(int) {}
+  void attach(int pin, int, int);
+  void write(int angle);
+  void detach() {
+    assert(attached);
+    attached = false;
+  }
+};
+
+// A configured target exposes accidental low-battery notification.
+#define NOTIFY_CFG_ENABLED true
+#define NOTIFY_CFG_SSID "test-ssid"
+#define NOTIFY_CFG_PASSWORD "test-pass"
+#define NOTIFY_CFG_URL "https://example.invalid/hook"
+
+#include "../door_lock.ino"
+
+namespace {
+
+const uint64_t lightWakeBit = 1ULL << PIN_LIGHT_BUTTON;
+const bool powerOnNextUpper = g_lightNextUpper;
+
+int pressAngle(bool upper) {
+  const int swing = LIGHT_UPPER_PRESS_SIGN * LIGHT_PRESS_DELTA_DEG;
+  return LIGHT_SERVO_REST_ANGLE + (upper ? swing : -swing);
+}
+
+}  // namespace
+
+void Servo::attach(int pin, int, int) {
+  assert(pin == PIN_LIGHT_SERVO);
+  assert(powered && !attached);
+  attached = true;
+}
+
+void Servo::write(int angle) {
+  assert(powered && attached);
+  commands.push_back({angle, nowMs});
+  if (angle == pressAngle(true) || angle == pressAngle(false)) {
+    reachedPressAngle = true;
+    const bool pressedUpper = angle == pressAngle(true);
+    if (rockerUpperIn != pressedUpper) {
+      rockerUpperIn = pressedUpper;
+      ++rockerChanges;
+    }
+  }
+}
+
+void delay(uint32_t ms) {
+  nowMs += ms;
+  if (lightDeadlineMs != 0) assert(nowMs <= lightDeadlineMs);
+  if (cutAt != CutAt::None && attached && !commands.empty() &&
+      std::abs(commands.back().angle - LIGHT_SERVO_REST_ANGLE) ==
+          LIGHT_PRESS_DELTA_DEG / 2 &&
+      reachedPressAngle == (cutAt == CutAt::Returning)) {
+    throw PowerCut{};
+  }
+}
+
+int digitalRead(int pin) {
+  if (pin == PIN_LIGHT_BUTTON) return lightButtonHeld ? HIGH : LOW;
+  if (pin == PIN_LOCK_BUTTON || pin == PIN_DOOR_SENSOR) return LOW;
+  assert(pin == PIN_LOCK_STATE);
+  return HIGH;
+}
+
+void digitalWrite(int pin, int value) {
+  if (pin == PIN_STATUS_LED && value == HIGH) ++ledBlinks;
+  if (pin == PIN_SERVO_POWER_EN) {
+    powered = (value == HIGH) == SERVO_POWER_ACTIVE_HIGH;
+    railEnabledThisWake |= powered;
+    if (!powered) assert(!attached);
+  }
+}
+
+void esp_deep_sleep_start() {
+  assert(!powered && !attached);
+  // Simulate only the light input. The next held-button wake depends on
+  // the actual mask and mode the sketch registered for this sleep.
+  wakeExt1Status = ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH &&
+                           digitalRead(PIN_LIGHT_BUTTON) == HIGH
+                       ? ext1Mask & lightWakeBit
+                       : 0;
+  wakeCause = wakeExt1Status ? ESP_SLEEP_WAKEUP_EXT1 : 0;
+  throw DeepSleep{};
+}
+
+namespace {
+
+void simulateColdBoot() {
+  // Restore the RTC globals to their power-on values. The rocker stays put.
+  g_lockCycleCount = 0;
+  g_consumedMah = 0.0f;
+  g_lastBatteryPct = 100.0f;
+  g_bootCount = 0;
+  g_lightNextUpper = powerOnNextUpper;
+  wakeCause = 0;
+  wakeExt1Status = 0;
+}
+
+void resetFixture() {
+  nowMs = 0;
+  lightDeadlineMs = 0;
+  cutAt = CutAt::None;
+  lightButtonHeld = false;
+  batteryAdcMilliVolts = 2700;
+  adcReads = 0;
+  ledBlinks = 0;
+  rockerUpperIn = false;
+  rockerChanges = 0;
+  simulateColdBoot();
+}
+
+void startLightWake() {
+  // Inject the wake latch for a new press. A momentary press may already
+  // be released by the time setup reads the pin.
+  wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+  wakeExt1Status = lightWakeBit;
+}
+
+void runWake() {
+  commands.clear();
+  reachedPressAngle = false;
+  railEnabledThisWake = false;
+  ext1Mask = 0;
+  ext1Mode = -1;
+  try {
+    setup();
+  } catch (const DeepSleep&) {
+    return;
+  }
+  assert(false);  // setup must finish by entering deep sleep.
+}
+
+void assertCompletedMotion(bool upper) {
+  const auto peak = std::find_if(commands.begin(), commands.end(),
+                                 [upper](const ServoCommand& command) {
+                                   return command.angle == pressAngle(upper);
+                                 });
+  assert(peak != commands.end() && peak + 1 != commands.end());
+  assert(commands.front().angle == LIGHT_SERVO_REST_ANGLE);
+  assert(commands.back().angle == LIGHT_SERVO_REST_ANGLE);
+  const int outwardStep = upper ? LIGHT_UPPER_PRESS_SIGN : -LIGHT_UPPER_PRESS_SIGN;
+  for (auto command = commands.begin() + 1; command != commands.end(); ++command) {
+    const int step = command <= peak ? outwardStep : -outwardStep;
+    assert(command->angle - (command - 1)->angle == step);
+  }
+  assert((peak + 1)->atMs - peak->atMs >= LIGHT_SWEEP_STEP_MS + LIGHT_PUSH_HOLD_MS);
+}
+
+void runLightWake(bool upper, CutAt interruption = CutAt::None) {
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+  assert(g_lightNextUpper == upper);
+  const float consumedBefore = g_consumedMah;
+  const float batteryBefore = g_lastBatteryPct;
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+
+  // Bound simulated time by the sketch's debug startup, rail settling,
+  // rest delays, two sweeps and press hold (setup and pushLightSwitch).
+  lightDeadlineMs = nowMs + (DEBUG_SERIAL ? 50u : 0u) + 30u + 2u * 200u +
+                    2u * LIGHT_PRESS_DELTA_DEG * LIGHT_SWEEP_STEP_MS +
+                    LIGHT_PUSH_HOLD_MS;
+  cutAt = interruption;
+  bool interrupted = false;
+  try {
+    runWake();
+  } catch (const PowerCut&) {
+    interrupted = true;
+  }
+  cutAt = CutAt::None;
+  lightDeadlineMs = 0;
+
+  assert(interrupted == (interruption != CutAt::None));
+  assert(railEnabledThisWake);
+  assert(adcReads == adcBefore && ledBlinks == blinksBefore);
+  assert(g_lastBatteryPct == batteryBefore);
+  if (interrupted) {
+    assert(powered && attached);
+    // Half an odd swing is rounded toward rest by the fault injector.
+    assert(commands.back().angle ==
+           LIGHT_SERVO_REST_ANGLE + (pressAngle(upper) - LIGHT_SERVO_REST_ANGLE) / 2);
+    assert(g_lightNextUpper == upper && g_consumedMah == consumedBefore);
+    // Inject a reboot with RTC memory retained and the servo unpowered.
+    powered = false;
+    attached = false;
+    return;
+  }
+
+  assertCompletedMotion(upper);
+  assert(g_lightNextUpper == !upper);
+  assert(g_consumedMah == consumedBefore + MAH_PER_LIGHT_PUSH);
+}
+
+void testHeldLightButtonAcrossWakes() {
+  // firmware/README.md, known limitation #117.
+  resetFixture();
+  lightButtonHeld = true;
+  startLightWake();
+  runLightWake(true);
+  runLightWake(false);
+  runLightWake(true);
+  assert(wakeExt1Status == lightWakeBit);
+  assert(rockerUpperIn && rockerChanges == 3);
+}
+
+void testRtcStateLossMidSequence() {
+  // docs/LIGHT_SWITCH.md, power restored after a battery change.
+  resetFixture();
+  startLightWake();
+  runLightWake(true);
+
+  simulateColdBoot();
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  runWake();
+  assert(adcReads > adcBefore && ledBlinks > blinksBefore);
+  assert(!railEnabledThisWake && commands.empty());
+  assert(g_lightNextUpper);
+
+  startLightWake();
+  runLightWake(true);
+  assert(rockerUpperIn && rockerChanges == 1);  // Upper was already in.
+  startLightWake();
+  runLightWake(false);
+  assert(!rockerUpperIn && rockerChanges == 2);
+
+  simulateColdBoot();
+  runWake();
+  startLightWake();
+  runLightWake(true);
+  assert(rockerUpperIn && rockerChanges == 3);  // Lower was in at reset.
+}
+
+void testLowBatteryAtPressTime() {
+  // setup measures the test battery at cold boot. Only the light button
+  // fires on the following wakes, so they skip battery I/O.
+  resetFixture();
+  batteryAdcMilliVolts = 2240;
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(notifyConfigured());
+
+  startLightWake();
+  runLightWake(true);
+  startLightWake();
+  runLightWake(false);
+}
+
+void testPowerCutMidPress() {
+  // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
+  resetFixture();
+  startLightWake();
+  runLightWake(true, CutAt::Outbound);
+  startLightWake();
+  runLightWake(true);
+
+  // The state must still be pending after reaching the press angle.
+  startLightWake();
+  runLightWake(false, CutAt::Returning);
+  startLightWake();
+  runLightWake(false);
+}
+
+}  // namespace
+
+int main() {
+  assert(powerOnNextUpper);  // Check the sketch's actual static initializer.
+  testHeldLightButtonAcrossWakes();
+  testRtcStateLossMidSequence();
+  testLowBatteryAtPressTime();
+  testPowerCutMidPress();
+  std::printf("PASS: light fault scenario tests\n");
+}

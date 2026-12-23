@@ -43,4 +43,14 @@ g++ -std=c++11 -Wall -Wextra -I firmware firmware/tests/test_light_press.cpp -o 
 stage="host light press tests"
 "$work_dir/test_light_press"
 printf 'PASS: host light press tests\n'
+
+stage="host light fault test build"
+mkdir -p "$work_dir/stubs/driver"
+for header in Arduino.h ESP32Servo.h WiFi.h HTTPClient.h WiFiClientSecure.h esp_sleep.h driver/rtc_io.h; do
+    : > "$work_dir/stubs/$header"
+done
+g++ -std=c++11 -Wall -Wextra -I "$work_dir/stubs" -I firmware firmware/tests/test_light_faults.cpp -o "$work_dir/test_light_faults"
+stage="host light fault tests"
+"$work_dir/test_light_faults"
+printf 'PASS: host light fault tests\n'
 printf 'PASS: firmware build check\n'
