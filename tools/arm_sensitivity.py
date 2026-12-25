@@ -4,6 +4,7 @@
   python3 tools/arm_sensitivity.py --sweep [--swing DEG]
       [--shaft-offsets MM,...] [--foam-tapes MM,...]
       [--print-tols MM,...] [--torque-scales SCALE,...]
+      [--rest-angle-offsets DEG,...]
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -18,15 +19,18 @@ Formulas (Y out from the wall, phi = spoke angle from -Y, swing s toward the wal
   d(front)/d(shaft_y) = 1; d/d(pad_radius) = -cos(phi); d/d(pad_r or felt) = -1;
   d/d(phi) = pad_radius * sin(phi) per rad (about 0.32 mm/deg at 45 deg, 26 mm).
 
-Unit-variation sweep (--sweep): varies four inputs in a Cartesian grid using the
-same geometry and force projection model:
+Unit-variation sweep (--sweep): varies inputs in a Cartesian grid using the same
+geometry and force projection model:
   - servo shaft offset delta (mm from CAD shaft_offset_y = 5.2 mm; in the fixed
     bracket cradle, body_y = shaft_y + shaft_offset_y stays fixed so +delta
     moves the shaft toward the wall: shaft_y decreases by delta),
   - foam-tape thickness under the bracket (mm >= 0; shifts shaft_y out by +foam),
   - print tolerance (mm net Y-stackup offset; + shifts shaft_y out / wider rest
     clearance, - shifts closer to the wall / tighter clearance),
-  - servo supply/torque scale (> 0 multiplier on nominal 1.8 kg cm at 4.8 V).
+  - servo supply/torque scale (> 0 multiplier on nominal 1.8 kg cm at 4.8 V),
+  - optional rest-angle offset (deg added to spoke_angle, with the resulting
+    angle on the model's 0-180 deg cosine branch; positive offsets increase
+    rest clearance and required swing).
 Target press depth is the nominal depth at --swing (default 11 deg -> 1.75 mm).
 Each row reports rest clearance (flat and out-tilted faces), first-touch swing
 to the out-tilted half, required swing for the target depth, whether required
@@ -76,9 +80,11 @@ DEFAULT_SHAFT_OFFSETS = "-1,0,1"    # mm delta from CAD shaft_offset_y (PRINTING
 DEFAULT_FOAM_TAPES = "0,0.5,1"      # mm under bracket (docs/LIGHT_SWITCH.md 0 to ~1 mm)
 DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm normal)
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
+DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
-SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales")
+SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
+                    "--rest-angle-offsets")
 
 
 def read_inputs(sweep=False):
@@ -222,15 +228,20 @@ def print_force(v, swing):
     print(f"    note: {discrepancy_note(v)}")
 
 
-def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales):
+def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales,
+               rest_angle_offsets=(0.0,)):
     rows = []
-    for shaft_off, foam, print_tol, torque_scale in product(
-        shaft_offsets, foam_tapes, print_tols, torque_scales
+    for shaft_off, foam, print_tol, torque_scale, rest_angle_off in product(
+        shaft_offsets, foam_tapes, print_tols, torque_scales, rest_angle_offsets
     ):
         shaft_y = nominal["shaft_y"] - shaft_off + foam + print_tol
         if not isfinite(shaft_y):
             raise ValueError("combined shaft, foam and print offsets overflow")
-        varied = dict(nominal, shaft_y=shaft_y)
+        spoke_angle = nominal["spoke_angle"] + rest_angle_off
+        if not 0.0 <= spoke_angle <= 180.0:
+            raise ValueError(f"--rest-angle-offsets value {rest_angle_off:g} gives a rest angle "
+                             "outside the modelled 0-180 deg range")
+        varied = dict(nominal, shaft_y=shaft_y, spoke_angle=spoke_angle)
         rest_flat = front_y(varied) - FLAT_FACE
         rest_tilt = front_y(varied) - TILTED_FACE
         touch_swing = swing_for_front_y(varied, TILTED_FACE)
@@ -244,6 +255,7 @@ def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_
             "foam_tape": foam,
             "print_tol": print_tol,
             "torque_scale": torque_scale,
+            "rest_angle_offset": rest_angle_off,
             "rest_flat": rest_flat,
             "rest_tilt": rest_tilt,
             "touch_swing": touch_swing,
@@ -268,11 +280,13 @@ def _fmt_num(value):
     return f"{value:.2f}"
 
 
-def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales):
+def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
+                rest_angle_offsets=(0.0,), show_rest=False):
     target_y = front_y(nominal, swing)
     target_depth = TILTED_FACE - target_y
     torque = TORQUE_KG_CM * G * 10
-    rows = sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales)
+    rows = sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales,
+                      rest_angle_offsets)
 
     print("Two-spoke arm unit-variation parameter sweep, from the arm and bracket CAD.")
     print("Descriptive only: not a tolerance, acceptance criterion, fit claim or print approval.")
@@ -284,6 +298,9 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
           f"(nominal depth at swing {swing:g} deg; target pad front Y = {target_y:.2f} mm).")
     print("Model: effective shaft_y = shaft_y - shaft_off + foam + print "
           "(fixed bracket cradle: +shaft_off moves shaft toward wall; +foam and +print move shaft away from wall).")
+    if show_rest:
+        print("Rest-angle model: effective spoke_angle = spoke_angle + rest_ang "
+              "(positive moves the pads farther from the wall at rest and increases required swing 1:1).")
     print("Negative swing is a backward extrapolation: the pad is already past that face or target at rest. "
           "n/a means no angle places the pad at that face or target in this model.")
     print(f"in_11_15 marks required swing inside the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg "
@@ -294,6 +311,7 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
         "foam (mm)",
         "print (mm)",
         "torque (x)",
+    ) + (("rest_ang (deg)",) if show_rest else ()) + (
         "rest_flat (mm)",
         "rest_tilt (mm)",
         "touch (deg)",
@@ -308,6 +326,7 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
             f"{0.0 if abs(row['foam_tape']) < 5e-10 else row['foam_tape']:g}",
             _fmt_signed(row["print_tol"]),
             f"{row['torque_scale']:g}",
+        ) + ((_fmt_signed(row["rest_angle_offset"]),) if show_rest else ()) + (
             _fmt_num(row["rest_flat"]),
             _fmt_num(row["rest_tilt"]),
             _fmt_num(row["touch_swing"]),
@@ -345,13 +364,19 @@ def main(argv=None):
                         help=f"comma-separated print Y-stackup tolerances, mm (default {DEFAULT_PRINT_TOLS})")
     parser.add_argument("--torque-scales", default=None,
                         help=f"comma-separated servo supply/torque multipliers > 0 (default {DEFAULT_TORQUE_SCALES})")
+    parser.add_argument("--rest-angle-offsets", default=None,
+                        help="comma-separated offsets from CAD spoke_angle in deg, "
+                             "with resulting angles in 0-180 deg "
+                             f"(default {DEFAULT_REST_ANGLE_OFFSETS})")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
 
     sweep_opts_given = any(getattr(args, name) is not None
-                           for name in ("shaft_offsets", "foam_tapes", "print_tols", "torque_scales"))
+                           for name in ("shaft_offsets", "foam_tapes", "print_tols", "torque_scales",
+                                        "rest_angle_offsets"))
     if sweep_opts_given and not args.sweep:
-        parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales require --sweep\n")
+        parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales/"
+                       "--rest-angle-offsets require --sweep\n")
     if args.sweep and (args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --delta/--delta-deg apply to single-input mode, not --sweep\n")
 
@@ -380,8 +405,13 @@ def main(argv=None):
             DEFAULT_TORQUE_SCALES if args.torque_scales is None else args.torque_scales,
             "--torque-scales", parser, allow_negative=False, allow_zero=False,
         )
+        rest_angle_offsets = parse_number_list(
+            DEFAULT_REST_ANGLE_OFFSETS if args.rest_angle_offsets is None else args.rest_angle_offsets,
+            "--rest-angle-offsets", parser, allow_negative=True, allow_zero=True,
+        )
         try:
-            print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales)
+            print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
+                        rest_angle_offsets, show_rest=args.rest_angle_offsets is not None)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0
