@@ -11,6 +11,9 @@ firmware/door_lock.ino (also summarized in docs/POWER_BUDGET.md), then mirrors t
 estimator logic from firmware/battery_estimator.h without adding a new discharge
 model.
 
+Each scenario also shows sensitivity to four constant sleep-current analysis
+inputs spanning U4's documented bands, with the same event rates.
+
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
 reaches Low or Replace (mirroring door_lock.ino notifyBatteryIfNeeded()).
@@ -19,7 +22,7 @@ Nothing is edited. Exit 0 on success, 2 on invalid option or unreadable firmware
 """
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, DecimalException
 from enum import Enum
 from pathlib import Path
@@ -28,6 +31,8 @@ import sys
 
 ESTIMATOR_HEADER = "firmware/battery_estimator.h"
 FIRMWARE_SKETCH = "firmware/door_lock.ino"
+# Analysis inputs spanning the U4 bands in docs/BENCH_QUICKSTART.md.
+SLEEP_SENSITIVITY_MA = (Decimal("0.1"), Decimal("0.2"), Decimal("0.5"), Decimal("1.0"))
 MAX_CLI_VALUE = Decimal("1000000000")
 DAY_LOOP_THRESHOLD = 50000
 
@@ -330,6 +335,10 @@ def _first_day_matching(predicate, step_mah, target_mah):
     return lo
 
 
+def _sleep_daily_mah(sleep_ma):
+    return _to_decimal(sleep_ma) * Decimal(24)
+
+
 def simulate_lifecycle(profile, scenario, constants):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
@@ -351,7 +360,7 @@ def simulate_lifecycle(profile, scenario, constants):
             raise ValueError(f"INVALID {name}: {raw!r} (need a finite value >= 0)")
 
     base_daily = (
-        _to_decimal(scenario.sleep_ma) * Decimal(24)
+        _sleep_daily_mah(scenario.sleep_ma)
         + _to_decimal(scenario.light_presses_per_day) * constants.mah_per_light_push
         + _to_decimal(scenario.timer_wakes_per_day) * constants.mah_per_timer_wake
         + _to_decimal(scenario.lock_cycles_per_day) * constants.mah_per_lock_cycle
@@ -465,6 +474,21 @@ def _fmt_num(value):
     return text
 
 
+def _format_sleep_sensitivity(scenario, constants, profiles):
+    lines = [
+        "  U4 sleep-current sensitivity (analysis inputs with placeholder event costs) — Low / Replace (days)",
+        "    Sleep input (mA) | Sleep drain (mAh/day) | " + " | ".join(p.label for p in profiles),
+    ]
+    for current in SLEEP_SENSITIVITY_MA:
+        variant = replace(scenario, sleep_ma=current)
+        columns = [str(current), _fmt_num(_sleep_daily_mah(current))]
+        for profile in profiles:
+            result = simulate_lifecycle(profile, variant, constants)
+            columns.append(f"{result.days_to_low} / {result.days_to_replace}")
+        lines.append("    " + " | ".join(columns))
+    return lines
+
+
 def format_report(results_by_scenario, constants, profiles, sleep_ma):
     lines = [
         "Battery lifecycle simulation (ESTIMATES ONLY — based on placeholder event costs; not measured lifetime).",
@@ -485,7 +509,7 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma):
     ]
     if sleep_ma > 0:
         lines.append(
-            f"Standing sleep drain: {_fmt_num(sleep_ma)} mA ({_fmt_num(sleep_ma * Decimal(24))} mAh/day) included."
+            f"Standing sleep drain: {_fmt_num(sleep_ma)} mA ({_fmt_num(_sleep_daily_mah(sleep_ma))} mAh/day) included."
         )
     else:
         lines.append(
@@ -528,6 +552,7 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma):
                     f"Low day {res.days_to_low}, Replace day {res.days_to_replace} "
                     f"(Low->Replace {window} days)"
                 )
+        lines.extend(_format_sleep_sensitivity(scenario, constants, profiles))
 
     lines.append("")
     lines.append(

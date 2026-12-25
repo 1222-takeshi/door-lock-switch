@@ -291,6 +291,35 @@ int main() {
         self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
         self.assertIn("Low unbounded, Replace unbounded", unbounded.stdout)
 
+    def test_cli_reports_sleep_sensitivity_for_each_scenario(self):
+        out = run_cli()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        scenarios = out.stdout.split("\nScenario: ")[1:]
+        self.assertEqual(len(scenarios), 10)
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario.splitlines()[0]):
+                self.assertIn("U4 sleep-current sensitivity (analysis inputs", scenario)
+                self.assertIn("Sleep input (mA) | Sleep drain (mAh/day) | Alkaline AA x4 | NiMH AA x5", scenario)
+                rows = [line.strip() for line in scenario.splitlines() if re.match(r"\s+\d", line)]
+                self.assertEqual([row.split(" | ")[:2] for row in rows], [
+                    ["0.1", "2.4"], ["0.2", "4.8"], ["0.5", "12"], ["1.0", "24"],
+                ])
+        moderate_notify = next(s for s in scenarios if s.startswith("Moderate use + notify every timer wake"))
+        self.assertIn("Low / Replace (days)", moderate_notify)
+        self.assertIn("0.1 | 2.4 | 231 / 276 | 220 / 262", moderate_notify)
+        self.assertIn("0.2 | 4.8 | 158 / 195 | 151 / 185", moderate_notify)
+        self.assertIn("0.5 | 12 | 82 / 106 | 78 / 100", moderate_notify)
+        self.assertIn("1.0 | 24 | 45 / 60 | 43 / 57", moderate_notify)
+
+    def test_cli_custom_sleep_sensitivity_preserves_usage_and_profile(self):
+        out = run_cli("--profile", "nimh", "--sleep-ma", "0.7", "--light-presses", "4",
+                      "--notifications", "4", "--lock-cycles", "1")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("NiMH AA x5 (1900 mAh): Low day 56, Replace day 74", out.stdout)
+        self.assertIn("Sleep input (mA) | Sleep drain (mAh/day) | NiMH AA x5", out.stdout)
+        self.assertIn("0.2 | 4.8 | 133 / 165", out.stdout)
+        self.assertNotIn("Alkaline AA x4", out.stdout)
+
     def test_cli_invalid_inputs_and_corrupt_root(self):
         for opt in ("--sleep-ma", "--light-presses", "--timer-wakes", "--notifications", "--lock-cycles"):
             for bad in ("-1", "abc", "nan", "inf", "1e12"):
