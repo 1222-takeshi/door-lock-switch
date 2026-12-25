@@ -175,6 +175,38 @@ class ArmSensitivityTest(unittest.TestCase):
         row12 = parse_sweep_table(out12.stdout)[0]
         self.assertEqual(row12[7:9], ["12.00", "yes"])
 
+    def test_sweep_rest_angle_offsets(self):
+        out = run(
+            "--sweep", "--rest-angle-offsets", "-1,0,1",
+            "--shaft-offsets", "0", "--foam-tapes", "0", "--print-tols", "0", "--torque-scales", "1",
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("Rest-angle model: effective spoke_angle = spoke_angle + rest_ang", text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(len(rows), 3)
+        by_rest = {row[4]: row for row in rows}
+        # Nominal row is unchanged at rest offset 0.
+        self.assertEqual(
+            by_rest["0"][5:],
+            ["2.62", "1.42", "4.60", "11.00", "yes", "3.80"],
+        )
+        # Required swing shifts 1:1 with the rest-angle offset; rest clearance
+        # moves by 0.32 mm/deg at the nominal 45 deg rest angle.
+        self.assertEqual(by_rest["+1"][5:9], ["2.94", "1.74", "5.60", "12.00"])
+        self.assertEqual(by_rest["+1"][10], "3.80")
+        self.assertEqual(by_rest["-1"][5:9], ["2.30", "1.10", "3.60", "10.00"])
+        self.assertEqual(by_rest["-1"][9], "no")
+        # A single rest offset adds the column with zeros while leaving the
+        # default sweep rows and values unchanged.
+        off = run("--sweep", "--rest-angle-offsets", "0")
+        self.assertEqual(off.returncode, 0, off.stderr)
+        off_rows = parse_sweep_table(off.stdout)
+        default_rows = parse_sweep_table(run("--sweep").stdout)
+        self.assertEqual(len(off_rows), 81)
+        self.assertTrue(all(row[4] == "0" for row in off_rows))
+        self.assertEqual([row[:4] + row[5:] for row in off_rows], default_rows)
+
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",
@@ -197,6 +229,7 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--foam-tapes", "0"),                     # missing --sweep
             ("--print-tols", "0"),                     # missing --sweep
             ("--torque-scales", "1"),                  # missing --sweep
+            ("--rest-angle-offsets", "0"),             # missing --sweep
             ("--sweep", "--delta", "1"),               # single-input option in sweep mode
             ("--sweep", "--delta-deg", "1"),           # single-input option in sweep mode
             ("--sweep", "--swing", "50"),              # exceeds nominal spoke_angle 45
@@ -208,11 +241,15 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--sweep", "--shaft-offsets", "0,"),      # trailing comma
             ("--sweep", "--print-tols", "nan"),        # non-finite
             ("--sweep", "--torque-scales", "inf"),     # non-finite
+            ("--sweep", "--rest-angle-offsets", ""),   # empty list
+            ("--sweep", "--rest-angle-offsets", "nan"),  # non-finite
+            ("--sweep", "--rest-angle-offsets", "0,"),  # trailing comma
             ("--sweep", "--shaft-offsets", "abc"),     # non-numeric
             ("--sweep", "--swing", "1e-999"),          # positive decimal rounds to zero
             ("--sweep", "--torque-scales", "1e-999"),  # positive decimal rounds to zero
             ("--sweep", "--shaft-offsets", "1e999"),   # decimal overflows float
             ("--sweep", "--torque-scales", "1e308"),   # wall projection overflows
+            ("--sweep", "--rest-angle-offsets", "1e999"),  # decimal overflows float
             ("--sweep", "--shaft-offsets=-1e308", "--foam-tapes", "1e308"),  # stack-up overflows
         )
         for argv in cases:
