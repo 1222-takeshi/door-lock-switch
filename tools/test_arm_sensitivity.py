@@ -207,6 +207,17 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertTrue(all(row[4] == "0" for row in off_rows))
         self.assertEqual([row[:4] + row[5:] for row in off_rows], default_rows)
 
+    def test_sweep_rest_angle_stays_on_the_modelled_cosine_branch(self):
+        for offsets in ("0,-46", "0,136", "1e308"):
+            with self.subTest(offsets=offsets):
+                out = run("--sweep", "--rest-angle-offsets", offsets)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID: --rest-angle-offsets", out.stderr)
+                self.assertEqual(out.stdout, "")
+        out = run("--sweep", "--rest-angle-offsets", "-45,135")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(len(parse_sweep_table(out.stdout)), 162)
+
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",

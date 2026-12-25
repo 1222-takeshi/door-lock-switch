@@ -19,8 +19,8 @@ Formulas (Y out from the wall, phi = spoke angle from -Y, swing s toward the wal
   d(front)/d(shaft_y) = 1; d/d(pad_radius) = -cos(phi); d/d(pad_r or felt) = -1;
   d/d(phi) = pad_radius * sin(phi) per rad (about 0.32 mm/deg at 45 deg, 26 mm).
 
-Unit-variation sweep (--sweep): varies four inputs in a Cartesian grid using the
-same geometry and force projection model:
+Unit-variation sweep (--sweep): varies inputs in a Cartesian grid using the same
+geometry and force projection model:
   - servo shaft offset delta (mm from CAD shaft_offset_y = 5.2 mm; in the fixed
     bracket cradle, body_y = shaft_y + shaft_offset_y stays fixed so +delta
     moves the shaft toward the wall: shaft_y decreases by delta),
@@ -28,8 +28,9 @@ same geometry and force projection model:
   - print tolerance (mm net Y-stackup offset; + shifts shaft_y out / wider rest
     clearance, - shifts closer to the wall / tighter clearance),
   - servo supply/torque scale (> 0 multiplier on nominal 1.8 kg cm at 4.8 V),
-  - rest-angle offset (deg added to spoke_angle; positive moves the pads
-    farther from the wall at rest and increases required swing by that amount).
+  - optional rest-angle offset (deg added to spoke_angle, with the resulting
+    angle on the model's 0-180 deg cosine branch; positive offsets increase
+    rest clearance and required swing).
 Target press depth is the nominal depth at --swing (default 11 deg -> 1.75 mm).
 Each row reports rest clearance (flat and out-tilted faces), first-touch swing
 to the out-tilted half, required swing for the target depth, whether required
@@ -237,8 +238,9 @@ def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_
         if not isfinite(shaft_y):
             raise ValueError("combined shaft, foam and print offsets overflow")
         spoke_angle = nominal["spoke_angle"] + rest_angle_off
-        if not isfinite(spoke_angle):
-            raise ValueError("combined rest-angle offset overflow")
+        if not 0.0 <= spoke_angle <= 180.0:
+            raise ValueError(f"--rest-angle-offsets value {rest_angle_off:g} gives a rest angle "
+                             "outside the modelled 0-180 deg range")
         varied = dict(nominal, shaft_y=shaft_y, spoke_angle=spoke_angle)
         rest_flat = front_y(varied) - FLAT_FACE
         rest_tilt = front_y(varied) - TILTED_FACE
@@ -363,7 +365,8 @@ def main(argv=None):
     parser.add_argument("--torque-scales", default=None,
                         help=f"comma-separated servo supply/torque multipliers > 0 (default {DEFAULT_TORQUE_SCALES})")
     parser.add_argument("--rest-angle-offsets", default=None,
-                        help="comma-separated rest-angle offsets added to CAD spoke_angle, deg "
+                        help="comma-separated offsets from CAD spoke_angle in deg, "
+                             "with resulting angles in 0-180 deg "
                              f"(default {DEFAULT_REST_ANGLE_OFFSETS})")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
