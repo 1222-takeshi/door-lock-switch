@@ -18,6 +18,9 @@ Coverage (explicit phrases only, no prose inference):
         as "unchecked" and only required to be a real firmware pin.
   consts: LIGHT_SERVO_REST_ANGLE, LIGHT_PRESS_DELTA_DEG, LIGHT_PUSH_HOLD_MS,
         LIGHT_UPPER_PRESS_SIGN, TIMER_WAKEUP_US (hours), bench pressDelta.
+  bench: REST_ANGLE, pressDelta, HOLD_MS, STEP_MS_PER_DEG must match the
+        production constants in firmware/door_lock.ino (or a declared
+        intentional bench value, such as pressDelta=11 vs production 12).
   svg:  docs/assets/bench-wiring.svg GPIO labels must be pins that
         BENCH_WIRING.md verifiably uses; label-to-role layout is NOT parsed.
 Excluded (see EXCLUDED, each must still match or it is reported stale):
@@ -57,6 +60,13 @@ PIN_CLAIMS = {
     "PIN_SERVO_POWER_EN": (r"GPIO(\d+) FET", r"^\| (\d+) \| servo-power FET", r"^\| (\d+) \| サーボ電源FETのゲート"),
     "PIN_STATUS_LED": (r"^\| (\d+) \| status LED", r"^\| (\d+) \| 状態表示LED"),
 }
+# (bench constant, firmware constant, declared intentional bench value or None)
+BENCH_CONSTS = (
+    ("REST_ANGLE", "LIGHT_SERVO_REST_ANGLE", None),
+    ("pressDelta", "LIGHT_PRESS_DELTA_DEG", 11),  # lower U6 tuning start; production nominal is 12
+    ("HOLD_MS", "LIGHT_PUSH_HOLD_MS", None),
+    ("STEP_MS_PER_DEG", "LIGHT_SWEEP_STEP_MS", None),
+)
 # (label, regex with group 1 = number, firmware value key)
 CONST_CLAIMS = (
     ("light rest angle", r"centre \((\d+) deg\)", "LIGHT_SERVO_REST_ANGLE"),
@@ -101,21 +111,36 @@ def firmware(root):
         raise Setup(f"{FW}: PIN_* constants and PIN_CLAIMS differ; no claims registered for: {', '.join(unregistered) or '-'}; "
                     f"registered but not in firmware: {', '.join(stale) or '-'} (update PIN_CLAIMS)")
     vals = {}
-    for name in [*PIN_CLAIMS, "LIGHT_SERVO_REST_ANGLE", "LIGHT_PRESS_DELTA_DEG", "LIGHT_PUSH_HOLD_MS", "LIGHT_UPPER_PRESS_SIGN", "TIMER_WAKEUP_US"]:
+    for name in [*PIN_CLAIMS, "LIGHT_SERVO_REST_ANGLE", "LIGHT_PRESS_DELTA_DEG", "LIGHT_PUSH_HOLD_MS", "LIGHT_UPPER_PRESS_SIGN",
+                 "LIGHT_SWEEP_STEP_MS", "TIMER_WAKEUP_US"]:
         if name not in consts:
             raise Setup(f"{FW}: constant {name} not found")
         vals[name] = num(consts[name])
     vals["HOLD_S"] = vals["LIGHT_PUSH_HOLD_MS"] / 1000
     vals["TIMER_H"] = vals["TIMER_WAKEUP_US"] / 3_600_000_000
-    m = re.search(r"static int pressDelta\s*=\s*(\d+);", read(root, BENCH))
-    if not m:
-        raise Setup(f"{BENCH}: pressDelta not found")
-    vals["BENCH_DELTA"] = Fraction(m.group(1))
+    bench = bench_constants(root)
+    for name, _, _ in BENCH_CONSTS:
+        if name not in bench:
+            raise Setup(f"{BENCH}: {name} not found")
+        num(bench[name][0])
+    vals["BENCH_DELTA"] = num(bench["pressDelta"][0])
     return vals
+
+
+def bench_constants(root):
+    """Bench sketch constant -> (expression, line number), ignoring comments."""
+    found = {}
+    for no, line in enumerate(read(root, BENCH).splitlines(), 1):
+        code = re.sub(r"//[^\n]*", "", line)
+        m = re.search(r"\bstatic\s+(?:const\s+)?(?:unsigned\s+)?\w+\s+(\w+)\s*=\s*([^;]+);", code)
+        if m:
+            found[m.group(1)] = (m.group(2).strip(), no)
+    return found
 
 
 def check(root):
     vals = firmware(root)
+    bench = bench_constants(root)
     pins = {int(vals[n]): n for n in PIN_CLAIMS}
     errors, notes, found = [], [], set()
     wiring_pins, claimed_pins = set(), set()
@@ -166,6 +191,15 @@ def check(root):
         for n in re.findall(r">GPIO(\d+)<", line):
             if int(n) not in wiring_pins:
                 errors.append(f"{SVG}:{no}: GPIO{n} label is not a pin BENCH_WIRING.md verifiably uses")
+    for name, fw_key, declared in BENCH_CONSTS:
+        expr, no = bench[name]
+        value = num(expr)
+        if declared is None:
+            if value != vals[fw_key]:
+                errors.append(f"{BENCH}:{no}: {name}={float(value):g} differs from firmware {fw_key}={float(vals[fw_key]):g}")
+        elif value != vals[fw_key] and value != declared:
+            errors.append(f"{BENCH}:{no}: {name}={float(value):g} differs from firmware {fw_key}={float(vals[fw_key]):g} "
+                          f"and declared intentional bench value {declared}")
     return errors, notes
 
 
