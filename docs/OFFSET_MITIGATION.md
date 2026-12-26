@@ -27,6 +27,42 @@ shaft displacement in each row is `dx = -shaft_off + foam + print` (mm).
 Every per-unit adjustment is zero at nominal. Counts use the unrounded
 required swing.
 
+## Bench tuning margins (Issue #235)
+
+For each candidate `LIGHT_PRESS_DELTA_DEG`, subtract the sweep's `touch (deg)`
+or `req (deg)` from the candidate swing. First touch is pad contact with the
+out-tilted rocker half. Full press is the sweep's fixed 1.75 mm target depth
+at the 11 deg nominal swing. All margins below are in degrees. Positive
+values give swing beyond the threshold, negative values give the shortfall,
+and zero is the threshold. Values are rounded after subtraction.
+
+| Candidate swing (deg) | #207 grid first-touch margin | #207 grid full-press margin | Nominal touch / full press | 1.00 mm foam touch / full press | 0.50 mm foam touch / full press | 0.25 mm foam touch / full press |
+|---:|---:|---:|---:|---:|---:|---:|
+| 11 | -3.06 to +11.26 | -11.70 to +5.53 | +6.40 / 0.00 | +2.87 / -4.17 | +4.67 / -2.02 | +5.54 / -1.00 |
+| 12 | -2.06 to +12.26 | -10.70 to +6.53 | +7.40 / +1.00 | +3.87 / -3.17 | +5.67 / -1.02 | +6.54 / +0.00 |
+| 13 | -1.06 to +13.26 | -9.70 to +7.53 | +8.40 / +2.00 | +4.87 / -2.17 | +6.67 / -0.02 | +7.54 / +1.00 |
+| 14 | -0.06 to +14.26 | -8.70 to +8.53 | +9.40 / +3.00 | +5.87 / -1.17 | +7.67 / +0.98 | +8.54 / +2.00 |
+| 15 | +0.94 to +15.26 | -7.70 to +9.53 | +10.40 / +4.00 | +6.87 / -0.17 | +8.67 / +1.98 | +9.54 / +3.00 |
+
+- The ranges cover all 81 original rows at zero rest-angle offset. Torque
+  scale affects only force projection. Both ranges have their low end at
+  (shaft offset, foam, print tolerance) = (-1, 1, +0.5) mm and their high end
+  at (+1, 0, -0.5) mm. At the latter corner, first touch is -0.26 deg,
+  meaning the pad is already past the face at rest in the model.
+- The nominal column also applies to all eight [#220 corners](#combined-variation-at-the-grid-corners-issue-220)
+  after the [#216 full seating adjustment](#option-2---bracket-seating-variation-existing---print-tols).
+  Each fixed [rest-angle offset](#option-3---rest-angle-offset-new-sweep-option---rest-angle-offsets)
+  from #216 shifts both margins by the negative of the offset.
+- The [#228 foam cases](#foam-compression-with-ageing-issue-228) use zero
+  shaft, print and rest-angle offsets and torque scale 1. The nominal case
+  uses 0 mm foam. The 0.25 mm foam case at 12 deg has a positive full-press
+  margin that rounds to +0.00 deg.
+
+Use `python3 tools/arm_sensitivity.py --sweep --swing 11` for the full grid
+and the sweep commands below for the corner and foam cases. The table uses
+the unrounded thresholds from `sweep_rows` with the target held at the nominal
+11 deg swing for every candidate.
+
 ## Option 1 - tape/shim thickness selection (existing `--foam-tapes`)
 
 Each fixed thickness gives 27 rows across shaft offset, print tolerance and
