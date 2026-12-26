@@ -215,10 +215,14 @@ g++ -std=c++11 -Wall -Wextra -I . tests/test_battery.cpp -o /tmp/test_battery
 ```
 
 `tools/build_check.sh` also runs host scenarios that inject timer wakes after
-light presses drive the estimate into Low and Replace. These scenarios use the
-shipped notification defaults and an open door. The harness injects the wake
-cause directly, so timer scheduling on the ESP32 and Wi-Fi delivery with
-notifications enabled remain outside this coverage.
+light presses drive the estimate into Low and Replace. The default build uses
+the shipped notification defaults (disabled) and an open door. The configured
+build stubs the send-only Wi-Fi/HTTP calls at Low: connect success with a POST
+result, POST failure, HTTP begin failure, and connect timeout, checking the
+notification event charge and the return to deep sleep after each. The harness
+injects the wake cause directly and stubs the network API, so timer scheduling
+on the ESP32, real Wi-Fi/TLS and HTTP delivery, and any behavior beyond the
+outgoing calls remain outside this coverage.
 
 Calibration values (curve tables, capacity, per-event mAh costs, thresholds)
 are provisional and must be fitted to measurements. Curves and capacities live
