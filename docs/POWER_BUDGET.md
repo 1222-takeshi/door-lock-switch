@@ -31,6 +31,34 @@ notifications only on Low/Replace. Lifetime = usable capacity /
 (sleep drain x 24 h + sum of event costs per day). The estimator's
 level thresholds (OK 40% / Low 15%) are unchanged by this sheet.
 
+### Self-discharge in the lifecycle estimate
+
+`tools/battery_lifecycle.py` accepts a separate assumed monthly percentage
+for each profile. Both default to 0% for the nominal event and sleep scenarios.
+The tool adds a constant daily loss in both the OK and Low phases and in the
+sleep-current sensitivity table. It calculates that loss in mAh/day as
+`nominal pack capacity × (monthly percentage / 100) / 30`. The assumption
+uses nominal capacity throughout the estimate.
+
+To compare the profiles under the same standby usage, run the following example
+with the firmware's normal timer rate, no light presses or notifications, and
+an assumed 0.2 mA sleep current.
+
+```sh
+python3 tools/battery_lifecycle.py --light-presses 0 --sleep-ma 0.2 \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25
+```
+
+The example rates are analysis assumptions. They use manufacturer storage
+figures at 20 °C as a basis and linearly divide the reported annual loss by
+12. The project has no self-discharge measurements for these packs.
+
+- **Alkaline AA x4, 0.25% per month.** Energizer reports about 3% annual
+  capacity loss for cylindrical alkaline cells in storage. [Energizer Alkaline Handbook, Shelf Life](https://energizer.com/wp-content/uploads/2024/05/alkaline_appman.pdf#page=12)
+- **NiMH AA x5, 1.25% per month.** Panasonic estimates 85% capacity retention
+  after one year for eneloop pro, a specific low-self-discharge NiMH cell.
+  Use a rate suited to the intended cells and storage conditions. [Panasonic eneloop lineup, storage retention](https://www.panasonic.com/global/energy/products/eneloop/en/lineup.html)
+
 ## Notes
 
 - If a light press browns out the ESP32 on the bench supply, record

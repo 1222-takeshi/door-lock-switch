@@ -372,6 +372,52 @@ int main() {
                         self.assertEqual(res.days_to_low, ref_low)
                         self.assertEqual(res.days_to_replace, ref_rep)
 
+    def test_self_discharge_drains_each_profile_through_both_phases(self):
+        c = self.constants
+        standby = bl.Scenario("Standby", Decimal(0), Decimal(0), Decimal(0))
+        for profile, rate, daily, days in (
+            (c.alkaline, "3", "2", (601, 851)),
+            (c.nimh, "6", "3.8", (301, 426)),
+        ):
+            with self.subTest(profile=profile.key):
+                baseline = bl.simulate_lifecycle(profile, standby, c)
+                self.assertIsNone(baseline.days_to_low)
+                self.assertIsNone(baseline.days_to_replace)
+
+                assumed = replace(profile, self_discharge_pct_per_month=Decimal(rate))
+                result = bl.simulate_lifecycle(assumed, standby, c)
+                self.assertEqual(result.ok_daily_mah, Decimal(daily))
+                self.assertEqual(result.low_daily_mah, Decimal(daily))
+                self.assertEqual((result.days_to_low, result.days_to_replace), days)
+
+                active = replace(standby, light_presses_per_day=Decimal(4),
+                                 timer_wakes_per_day=Decimal(4), sleep_ma=Decimal("0.2"),
+                                 notifications_per_day=Decimal(1))
+                combined = bl.simulate_lifecycle(assumed, active, c)
+                self.assertEqual(combined.ok_daily_mah, Decimal(daily) + Decimal("7.6"))
+                self.assertEqual(combined.low_daily_mah, Decimal(daily) + Decimal("9.1"))
+
+        tiny = replace(c.alkaline, self_discharge_pct_per_month=Decimal("3e-30"))
+        result = bl.simulate_lifecycle(tiny, standby, c)
+        self.assertEqual(result.ok_daily_mah, Decimal("2e-30"))
+        self.assertGreater(result.days_to_low, 600 * 10**30)
+        self.assertLess(result.days_to_replace, 851 * 10**30)
+
+    def test_self_discharge_input_validation(self):
+        c = self.constants
+        scenario = bl.default_scenarios(c)[0]
+        for bad in ("-1", "100.1", "NaN", "Infinity"):
+            with self.subTest(bad=bad):
+                profile = replace(c.alkaline, self_discharge_pct_per_month=Decimal(bad))
+                with self.assertRaisesRegex(ValueError, "self_discharge_pct_per_month"):
+                    bl.simulate_lifecycle(profile, scenario, c)
+
+                for key in ("alkaline", "nimh"):
+                    option = f"--{key}-self-discharge-pct-per-month"
+                    out = run_cli(option, bad)
+                    self.assertEqual(out.returncode, 2, out.stderr)
+                    self.assertIn(f"INVALID: {option}", out.stderr)
+
     def test_edge_scenarios(self):
         c = self.constants
         alk = c.alkaline
@@ -460,6 +506,28 @@ int main() {
         self.assertIn("Sleep input (mA) | Sleep drain (mAh/day) | NiMH AA x5", out.stdout)
         self.assertIn("0.2 | 4.8 | 133 / 165", out.stdout)
         self.assertNotIn("Alkaline AA x4", out.stdout)
+
+    def test_cli_self_discharge_report_and_sleep_sensitivity(self):
+        out = run_cli("--timer-wakes", "0", "--alkaline-self-discharge-pct-per-month", "3",
+                      "--nimh-self-discharge-pct-per-month", "6")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("Self-discharge assumptions (analysis inputs", out.stdout)
+        self.assertIn("Alkaline AA x4: 3%/month (2 mAh/day)", out.stdout)
+        self.assertIn("NiMH AA x5: 6%/month (3.8 mAh/day)", out.stdout)
+        self.assertIn("Alkaline AA x4 daily drain (placeholder estimate): OK phase 2 mAh/day", out.stdout)
+        self.assertIn("NiMH AA x5 daily drain (placeholder estimate): OK phase 3.8 mAh/day", out.stdout)
+        self.assertIn("Alkaline AA x4 (2000 mAh): Low day 601, Replace day 851", out.stdout)
+        self.assertIn("NiMH AA x5 (1900 mAh): Low day 301, Replace day 426", out.stdout)
+        self.assertIn("0.2 | 4.8 | 177 / 251 | 133 / 188", out.stdout)
+
+    def test_cli_explicit_zero_self_discharge_matches_default(self):
+        for args in ((), ("--sleep-ma", "0.2")):
+            baseline = run_cli(*args)
+            zero = run_cli(*args, "--alkaline-self-discharge-pct-per-month", "0",
+                           "--nimh-self-discharge-pct-per-month", "0")
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            self.assertEqual(zero.returncode, 0, zero.stderr)
+            self.assertEqual(zero.stdout, baseline.stdout)
 
     def test_cli_invalid_inputs_and_corrupt_root(self):
         for opt in ("--sleep-ma", "--light-presses", "--timer-wakes", "--notifications", "--lock-cycles"):
