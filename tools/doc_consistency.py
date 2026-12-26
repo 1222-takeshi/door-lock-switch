@@ -19,8 +19,8 @@ Coverage (explicit phrases only, no prose inference):
   consts: LIGHT_SERVO_REST_ANGLE, LIGHT_PRESS_DELTA_DEG, LIGHT_PUSH_HOLD_MS,
         LIGHT_UPPER_PRESS_SIGN, TIMER_WAKEUP_US (hours), bench pressDelta.
   bench: REST_ANGLE, pressDelta, HOLD_MS, STEP_MS_PER_DEG must match the
-        production constants in firmware/door_lock.ino (or a declared
-        intentional bench value, such as pressDelta=11 vs production 12).
+        production constants in firmware/door_lock.ino. An intentional
+        difference declares both the bench and production values.
   svg:  docs/assets/bench-wiring.svg GPIO labels must be pins that
         BENCH_WIRING.md verifiably uses; label-to-role layout is NOT parsed.
 Excluded (see EXCLUDED, each must still match or it is reported stale):
@@ -60,10 +60,10 @@ PIN_CLAIMS = {
     "PIN_SERVO_POWER_EN": (r"GPIO(\d+) FET", r"^\| (\d+) \| servo-power FET", r"^\| (\d+) \| サーボ電源FETのゲート"),
     "PIN_STATUS_LED": (r"^\| (\d+) \| status LED", r"^\| (\d+) \| 状態表示LED"),
 }
-# (bench constant, firmware constant, declared intentional bench value or None)
+# (bench constant, firmware constant, declared (bench, production) pair or None)
 BENCH_CONSTS = (
     ("REST_ANGLE", "LIGHT_SERVO_REST_ANGLE", None),
-    ("pressDelta", "LIGHT_PRESS_DELTA_DEG", 11),  # lower U6 tuning start; production nominal is 12
+    ("pressDelta", "LIGHT_PRESS_DELTA_DEG", (11, 12)),  # lower U6 tuning start
     ("HOLD_MS", "LIGHT_PUSH_HOLD_MS", None),
     ("STEP_MS_PER_DEG", "LIGHT_SWEEP_STEP_MS", None),
 )
@@ -194,12 +194,18 @@ def check(root):
     for name, fw_key, declared in BENCH_CONSTS:
         expr, no = bench[name]
         value = num(expr)
+        production = vals[fw_key]
         if declared is None:
-            if value != vals[fw_key]:
-                errors.append(f"{BENCH}:{no}: {name}={float(value):g} differs from firmware {fw_key}={float(vals[fw_key]):g}")
-        elif value != vals[fw_key] and value != declared:
-            errors.append(f"{BENCH}:{no}: {name}={float(value):g} differs from firmware {fw_key}={float(vals[fw_key]):g} "
-                          f"and declared intentional bench value {declared}")
+            if value != production:
+                errors.append(f"{BENCH}:{no}: {name}={value} differs from firmware {fw_key}={production}")
+            continue
+        declared_bench, declared_production = declared
+        if production != declared_production:
+            errors.append(f"{BENCH}:{no}: firmware {fw_key}={production} differs from declared production value "
+                          f"{declared_production} for {name}")
+        elif value not in (declared_bench, declared_production):
+            errors.append(f"{BENCH}:{no}: {name}={value} differs from firmware {fw_key}={production} "
+                          f"and declared intentional bench value {declared_bench}")
     return errors, notes
 
 
