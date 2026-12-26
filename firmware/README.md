@@ -214,6 +214,12 @@ g++ -std=c++11 -Wall -Wextra -I . tests/test_battery.cpp -o /tmp/test_battery
 /tmp/test_battery   # prints "test_battery: all tests passed"
 ```
 
+`tools/build_check.sh` also runs host scenarios that inject timer wakes after
+light presses drive the estimate into Low and Replace. These scenarios use the
+shipped notification defaults and an open door. The harness injects the wake
+cause directly, so timer scheduling on the ESP32 and Wi-Fi delivery with
+notifications enabled remain outside this coverage.
+
 Calibration values (curve tables, capacity, per-event mAh costs, thresholds)
 are provisional and must be fitted to measurements. Curves and capacities live
 in `battery_estimator.h`. Per-event costs and thresholds are in the parameter

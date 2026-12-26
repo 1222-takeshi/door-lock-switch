@@ -1,4 +1,4 @@
-// Host tests for the light wake path in door_lock.ino (Issues #209 and #222).
+// Host tests for light and battery timer wakes in door_lock.ino.
 // Build and run with tools/build_check.sh. Assertions must be enabled.
 
 #include <algorithm>
@@ -126,11 +126,17 @@ struct Servo {
   }
 };
 
-// A configured target exposes accidental low-battery notification.
+#ifndef LIGHT_FAULTS_NOTIFY_CONFIGURED
+#define LIGHT_FAULTS_NOTIFY_CONFIGURED 0
+#endif
+
+// A configured target exposes accidental low-battery notification on light wakes.
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
 #define NOTIFY_CFG_ENABLED true
 #define NOTIFY_CFG_SSID "test-ssid"
 #define NOTIFY_CFG_PASSWORD "test-pass"
 #define NOTIFY_CFG_URL "https://example.invalid/hook"
+#endif
 
 #include "../door_lock.ino"
 
@@ -359,8 +365,6 @@ void testLightPressesWithStoredBatteryLevel(int adcMilliVolts,
   runWake();
   assert(adcReads > 0 && ledBlinks == blinks);
   assert(batteryLevel(g_lastBatteryPct) == level);
-  assert(notifyConfigured());
-
   startLightWake();
   runLightWake(true);
   startLightWake();
@@ -368,29 +372,51 @@ void testLightPressesWithStoredBatteryLevel(int adcMilliVolts,
   assert(!rockerUpperIn && rockerChanges == 2);
 }
 
+void runBatteryTimerWake(float restVolts, battery::Level expectedLevel) {
+  const float expectedCharge = g_consumedMah + MAH_PER_TIMER_WAKE;
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, expectedCharge, LOAD_CELL_MIN_V);
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const bool nextUpper = g_lightNextUpper;
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
+  assert(batteryLevel(g_lastBatteryPct) != expectedLevel);
+
+  // Inject the wake cause. The host does not model elapsed deep-sleep time.
+  wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+  wakeExt1Status = 0;
+  runWake();
+
+  assert(adcReads > adcBefore && ledBlinks == blinksBefore);
+  assert(g_consumedMah == expectedCharge);
+  assert(g_lastBatteryPct == expectedPct);
+  assert(batteryLevel(g_lastBatteryPct) == expectedLevel);
+  assert(g_lightNextUpper == nextUpper && g_lockCycleCount == lockCyclesBefore);
+  assert(!railEnabledThisWake && commands.empty());
+}
+
 void testLightPressesAcrossBatteryThresholds() {
   resetFixture();
   runWake();
   assert(batteryLevel(g_lastBatteryPct) == battery::Level::Ok);
-  assert(notifyConfigured());
-
   // Hold the ADC input steady so completed presses drive both crossings
   // through accumulated charge. runLightWake checks that each wake skips
-  // ADC reads and LED indications and leaves the boot estimate cached.
-  // Evaluate the estimator separately at each checkpoint. A timer wake
-  // at Low or Replace would hit the configured WiFi stub's assertion.
+  // ADC reads and LED indications and leaves the previous estimate cached.
+  // Only the default-config build injects timer wakes. The configured
+  // build's WiFi stub asserts at the first network call.
   const float restVolts = batteryAdcMilliVolts / 1000.0f * DIVIDER_RATIO * ADC_CAL;
   const struct {
     unsigned presses;
     battery::Level level;
+    bool refreshOnTimer;
   } checkpoints[] = {
       // At 0.4 mAh per press, the 2000 mAh pack reaches 40% at 3000
       // presses and 15% at 4250. Check on both sides of each boundary.
-      {2998, battery::Level::Ok},
-      {3002, battery::Level::Low},
-      {4248, battery::Level::Low},
-      {4252, battery::Level::Replace},
-      {4254, battery::Level::Replace},
+      {2998, battery::Level::Ok, false},
+      {3002, battery::Level::Low, true},
+      {4248, battery::Level::Low, false},
+      {4252, battery::Level::Replace, true},
+      {4254, battery::Level::Replace, false},
   };
 
   unsigned presses = 0;
@@ -402,6 +428,9 @@ void testLightPressesAcrossBatteryThresholds() {
     const float estimate = battery::estimatePercent(
         activeProfile(), restVolts, -1.0f, g_consumedMah, LOAD_CELL_MIN_V);
     assert(batteryLevel(estimate) == checkpoint.level);
+    if (!LIGHT_FAULTS_NOTIFY_CONFIGURED && checkpoint.refreshOnTimer) {
+      runBatteryTimerWake(restVolts, checkpoint.level);
+    }
     assert(rockerChanges == presses);
   }
 }
@@ -425,6 +454,8 @@ void testPowerCutMidPress() {
 
 int main() {
   assert(powerOnNextUpper);  // Check the sketch's actual static initializer.
+  assert(WIFI_NOTIFY_ENABLED == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
+  assert(notifyConfigured() == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
   testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);

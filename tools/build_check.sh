@@ -53,4 +53,12 @@ g++ -std=c++11 -Wall -Wextra -I "$work_dir/stubs" -I firmware firmware/tests/tes
 stage="host light fault tests"
 "$work_dir/test_light_faults"
 printf 'PASS: host light fault tests\n'
+
+stage="host light fault test build with configured notifications"
+g++ -std=c++11 -Wall -Wextra -DLIGHT_FAULTS_NOTIFY_CONFIGURED=1 \
+    -I "$work_dir/stubs" -I firmware firmware/tests/test_light_faults.cpp \
+    -o "$work_dir/test_light_faults_configured"
+stage="host light fault tests with configured notifications"
+"$work_dir/test_light_faults_configured"
+printf 'PASS: host light fault tests with configured notifications\n'
 printf 'PASS: firmware build check\n'
