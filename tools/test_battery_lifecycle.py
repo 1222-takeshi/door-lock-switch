@@ -129,6 +129,7 @@ def naive_day_replay(profile, scenario, constants):
     """Literal day-by-day replay reference for cross-checking simulate_lifecycle."""
     base_daily = (
         scenario.sleep_ma * Decimal(24)
+        + scenario.divider_drain_ma * Decimal(24)
         + scenario.light_presses_per_day * constants.mah_per_light_push
         + scenario.timer_wakes_per_day * constants.mah_per_timer_wake
         + scenario.lock_cycles_per_day * constants.mah_per_lock_cycle
@@ -183,9 +184,17 @@ class BatteryLifecycleTest(unittest.TestCase):
         self.assertEqual(c.level_low_min, Decimal("15.0"))
         self.assertEqual(c.load_cell_min_v, Decimal("1.00"))
         self.assertEqual(c.default_timer_wakes_per_day, Decimal("4"))
+        self.assertEqual(c.divider_ratio, Decimal("2.20"))
 
         # Confirm docs/POWER_BUDGET.md states the same placeholder event costs.
         power_doc = (ROOT_DIR / "docs/POWER_BUDGET.md").read_text(encoding="utf-8")
+        divider_doc = re.search(
+            r"Divider standing current is about (\d+) uA by design \((\d+) kohm total\)",
+            power_doc,
+        )
+        self.assertIsNotNone(divider_doc)
+        self.assertEqual(Decimal(divider_doc.group(1)), Decimal(27))
+        self.assertEqual(Decimal(divider_doc.group(2)), Decimal(220))
         expected_rows = (
             (r"\| Light press \(9 g servo\) \| ([\d.]+) \|", c.mah_per_light_push),
             (r"\| WiFi notify \(Low/Replace only\) \| ([\d.]+) \|", c.mah_per_notify),
@@ -507,6 +516,107 @@ int main() {
         self.assertIn("0.2 | 4.8 | 133 / 165", out.stdout)
         self.assertNotIn("Alkaline AA x4", out.stdout)
 
+    def test_divider_standing_drain_matches_documented_design_values(self):
+        c = self.constants
+        divider_ma = bl.divider_standing_drain_ma(c)
+        divider_daily_mah = divider_ma * Decimal(24)
+        self.assertAlmostEqual(float(divider_ma), 6.0 / 220000.0 * 1000.0, places=12)
+        self.assertAlmostEqual(float(divider_ma * 1000), 27.27, places=2)
+        self.assertAlmostEqual(float(divider_daily_mah), 6.0 / 220000.0 * 1000.0 * 24.0, places=12)
+        # The nominal resistor ratio is consistent with firmware DIVIDER_RATIO.
+        self.assertEqual((bl.DIVIDER_TOP_OHM + bl.DIVIDER_BOTTOM_OHM) / bl.DIVIDER_BOTTOM_OHM,
+                         c.divider_ratio)
+
+    def test_divider_component_adds_separate_drain_and_zero_preserves_nominal(self):
+        c = self.constants
+        base = bl.Scenario("Divider test", Decimal(2), Decimal(4), Decimal(1),
+                           sleep_ma=Decimal("0.2"))
+        zero = replace(base, divider_drain_ma=Decimal(0))
+        baseline = bl.simulate_lifecycle(c.alkaline, base, c)
+        explicit_zero = bl.simulate_lifecycle(c.alkaline, zero, c)
+        self.assertEqual(explicit_zero, baseline)
+
+        divider_ma = bl.divider_standing_drain_ma(c)
+        with_divider = replace(base, divider_drain_ma=divider_ma)
+        result = bl.simulate_lifecycle(c.alkaline, with_divider, c)
+        expected_ok = baseline.ok_daily_mah + divider_ma * Decimal(24)
+        self.assertEqual(result.ok_daily_mah, expected_ok)
+        self.assertEqual(result.low_daily_mah, baseline.low_daily_mah + divider_ma * Decimal(24))
+        self.assertLess(result.days_to_low, baseline.days_to_low)
+        self.assertLess(result.days_to_replace, baseline.days_to_replace)
+
+        # The divider and sleep components are additive standing drains.
+        standby = bl.Scenario("Standby", Decimal(0), Decimal(0), Decimal(0))
+        sleep_only = replace(standby, sleep_ma=Decimal("0.2"))
+        divider_only = replace(standby, divider_drain_ma=divider_ma)
+        combined = replace(standby, sleep_ma=Decimal("0.2"), divider_drain_ma=divider_ma)
+        sleep_result = bl.simulate_lifecycle(c.alkaline, sleep_only, c)
+        divider_result = bl.simulate_lifecycle(c.alkaline, divider_only, c)
+        combined_result = bl.simulate_lifecycle(c.alkaline, combined, c)
+        self.assertEqual(combined_result.ok_daily_mah,
+                         sleep_result.ok_daily_mah + divider_result.ok_daily_mah)
+
+        for bad in (Decimal("-0.01"), Decimal("NaN"), Decimal("Infinity")):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "divider_drain_ma"):
+                    bl.simulate_lifecycle(c.alkaline, replace(base, divider_drain_ma=bad), c)
+
+    def test_cli_divider_line_and_u4_split(self):
+        out = run_cli("--profile", "alkaline", "--sleep-ma", "0.2")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        scenario = out.stdout.split("\nScenario: ")[1]
+        self.assertIn("U4 sleep-current sensitivity (analysis inputs", scenario)
+        self.assertIn("Divider standing drain (analysis estimate", scenario)
+        self.assertIn("120k+100k = 220k", scenario)
+        self.assertIn("ratio 2.20", scenario)
+        self.assertIn("6 V nominal", scenario)
+        self.assertIn("0.0272727 mA | 0.654545 mAh/day", scenario)
+        self.assertIn("excluded (pass --divider-drain to include)", scenario)
+        self.assertIn("Divider/board split of sleep input 0.2 mA (estimate)", scenario)
+        self.assertIn("divider share 0.0272727 mA (0.654545 mAh/day)", scenario)
+        self.assertIn("board share 0.172727 mA (4.14545 mAh/day)", scenario)
+
+    def test_cli_divider_component_enable_disable_and_zero(self):
+        baseline = run_cli()
+        zero = run_cli("--divider-drain-ma", "0")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(zero.returncode, 0, zero.stderr)
+        self.assertEqual(zero.stdout, baseline.stdout)
+
+        enabled = run_cli("--profile", "alkaline", "--divider-drain",
+                          "--light-presses", "0", "--timer-wakes", "0", "--notifications", "0")
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        scenario = enabled.stdout.split("\nScenario: ")[1]
+        self.assertIn("Divider standing drain (analysis estimate", scenario)
+        self.assertIn("included separately", scenario)
+        self.assertIn("Divider/board split (analysis estimate): divider share 0.0272727 mA", scenario)
+        self.assertIn("board share 0 mA", scenario)
+        self.assertIn("total 0.0272727 mA", scenario)
+        expected = bl.simulate_lifecycle(
+            self.constants.alkaline,
+            bl.Scenario("Divider only", Decimal(0), Decimal(0), Decimal(0),
+                        divider_drain_ma=bl.divider_standing_drain_ma(self.constants)),
+            self.constants,
+        )
+        self.assertIn(
+            f"Alkaline AA x4 (2000 mAh): Low day {expected.days_to_low}, "
+            f"Replace day {expected.days_to_replace}",
+            enabled.stdout,
+        )
+
+        combined = run_cli("--profile", "alkaline", "--sleep-ma", "0.2", "--divider-drain",
+                           "--light-presses", "0", "--timer-wakes", "0", "--notifications", "0")
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        self.assertIn("Divider/board split (analysis estimate): divider share 0.0272727 mA", combined.stdout)
+        self.assertIn("board share 0.2 mA (4.8 mAh/day)", combined.stdout)
+        self.assertIn("total 0.227273 mA (5.45455 mAh/day)", combined.stdout)
+
+        custom = run_cli("--divider-drain-ma", "0.05", "--light-presses", "0", "--timer-wakes", "0")
+        self.assertEqual(custom.returncode, 0, custom.stderr)
+        self.assertIn("Divider standing drain component (custom analysis input): 0.05 mA | 1.2 mAh/day",
+                      custom.stdout)
+        self.assertIn("nominal estimate 0.0272727 mA", custom.stdout)
+
     def test_cli_self_discharge_report_and_sleep_sensitivity(self):
         out = run_cli("--timer-wakes", "0", "--alkaline-self-discharge-pct-per-month", "3",
                       "--nimh-self-discharge-pct-per-month", "6")
@@ -530,7 +640,7 @@ int main() {
             self.assertEqual(zero.stdout, baseline.stdout)
 
     def test_cli_invalid_inputs_and_corrupt_root(self):
-        for opt in ("--sleep-ma", "--light-presses", "--timer-wakes", "--notifications", "--lock-cycles"):
+        for opt in ("--sleep-ma", "--divider-drain-ma", "--light-presses", "--timer-wakes", "--notifications", "--lock-cycles"):
             for bad in ("-1", "abc", "nan", "inf", "1e12"):
                 result = run_cli(opt, bad)
                 self.assertEqual(result.returncode, 2, (opt, bad))
@@ -558,6 +668,14 @@ int main() {
             mismatch = run_cli("--root", tmp)
             self.assertEqual(mismatch.returncode, 2)
             self.assertIn("INVALID", mismatch.stderr)
+
+            bad_divider_ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8").replace(
+                "DIVIDER_RATIO = 2.20f", "DIVIDER_RATIO = 2.30f", 1
+            )
+            (fw / "door_lock.ino").write_text(bad_divider_ino, encoding="utf-8")
+            divider_mismatch = run_cli("--root", tmp)
+            self.assertEqual(divider_mismatch.returncode, 2)
+            self.assertIn("divider ratio", divider_mismatch.stderr)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,12 @@ once the light side is measured, without waiting for the lock side
   0.2 mA or less (about 200+ days of standing budget against the
   2000 mAh alkaline profile).
 - Divider standing current is about 27 uA by design (220 kohm total).
+  `tools/battery_lifecycle.py` reports this as a labelled divider
+  standing-drain estimate next to its U4 sleep-current sensitivity and splits
+  a sleep input into divider share versus board share. The component is
+  excluded by default (and when zero); `--divider-drain` includes the nominal
+  estimate separately, and `--divider-drain-ma` supplies an explicit analysis
+  input. These are design assumptions, not measurements.
 
 ## Lifetime model (to update after U4 + U6)
 
