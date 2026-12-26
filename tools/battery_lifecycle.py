@@ -25,8 +25,10 @@ import argparse
 from dataclasses import dataclass, replace
 from decimal import Decimal, DecimalException
 from enum import Enum
+from math import isfinite
 from pathlib import Path
 import re
+import struct
 import sys
 
 ESTIMATOR_HEADER = "firmware/battery_estimator.h"
@@ -236,45 +238,65 @@ def _to_decimal(value):
 # Exact mirror of firmware/battery_estimator.h
 # ---------------------------------------------------------------------
 
+def _float32(value):
+    """Round an input or intermediate result to the firmware's float precision."""
+    if isinstance(value, bool):
+        raise TypeError("bool is not a valid numeric value")
+    if isinstance(value, str):
+        value = Decimal(value)
+    if isinstance(value, Decimal) and value.is_snan():
+        return float("nan")
+    try:
+        value = float(value)
+        return struct.unpack("!f", struct.pack("!f", value))[0]
+    except OverflowError:
+        return -float("inf") if value < 0 else float("inf")
+
+
 def percent_from_cell_volts(profile, cell_volts):
-    v = _to_decimal(cell_volts)
-    if not v.is_finite():
+    v = _float32(cell_volts)
+    if not isfinite(v):
         return Decimal(0)
     curve = profile.curve
-    if v >= curve[0].cell_volts:
-        return curve[0].percent
+    v0, p0 = _float32(curve[0].cell_volts), _float32(curve[0].percent)
+    if v >= v0:
+        return Decimal.from_float(p0)
     for i in range(1, len(curve)):
-        if v >= curve[i].cell_volts:
-            v0, p0 = curve[i - 1].cell_volts, curve[i - 1].percent
-            v1, p1 = curve[i].cell_volts, curve[i].percent
-            return p1 + (p0 - p1) * (v - v1) / (v0 - v1)
-    return curve[-1].percent
+        v1, p1 = _float32(curve[i].cell_volts), _float32(curve[i].percent)
+        if v >= v1:
+            # Match the header's operation order and round after each operation.
+            numerator = _float32(_float32(p0 - p1) * _float32(v - v1))
+            offset = _float32(numerator / _float32(v0 - v1))
+            return Decimal.from_float(_float32(p1 + offset))
+        v0, p0 = v1, p1
+    return Decimal.from_float(p0)
 
 
 def percent_from_pack_volts(profile, pack_volts):
-    v = _to_decimal(pack_volts)
-    if not v.is_finite() or profile.cells <= 0:
+    v = _float32(pack_volts)
+    if not isfinite(v) or profile.cells <= 0:
         return Decimal(0)
-    return percent_from_cell_volts(profile, v / Decimal(profile.cells))
+    return percent_from_cell_volts(profile, v / _float32(profile.cells))
 
 
 def percent_from_consumed_mah(profile, consumed_mah):
-    consumed = _to_decimal(consumed_mah)
-    cap = _to_decimal(profile.capacity_mah)
-    if not consumed.is_finite() or not cap.is_finite() or cap <= 0:
+    consumed = _float32(consumed_mah)
+    cap = _float32(profile.capacity_mah)
+    if not isfinite(consumed) or not isfinite(cap) or cap <= 0:
         return Decimal(0)
     if consumed <= 0:
         return Decimal(100)
-    pct = Decimal(100) - Decimal(100) * consumed / cap
-    return Decimal(0) if pct < 0 else pct
+    used_percent = _float32(_float32(100 * consumed) / cap)
+    pct = _float32(100 - used_percent)
+    return Decimal(0) if pct < 0 else Decimal.from_float(pct)
 
 
 def estimate_percent(profile, rest_pack_volts, loaded_cell_volts, consumed_mah, load_cell_min_volts):
-    loaded = _to_decimal(loaded_cell_volts)
-    load_min = _to_decimal(load_cell_min_volts)
-    if not loaded.is_finite():
+    loaded = _float32(loaded_cell_volts)
+    load_min = _float32(load_cell_min_volts)
+    if not isfinite(loaded):
         return Decimal(0)
-    if loaded >= 0 and (not load_min.is_finite() or loaded < load_min):
+    if loaded >= 0 and (not isfinite(load_min) or loaded < load_min):
         return Decimal(0)
     by_volts = percent_from_pack_volts(profile, rest_pack_volts)
     by_count = percent_from_consumed_mah(profile, consumed_mah)
@@ -282,10 +304,10 @@ def estimate_percent(profile, rest_pack_volts, loaded_cell_volts, consumed_mah, 
 
 
 def level_from_percent(pct, ok_min_percent=Decimal("40"), low_min_percent=Decimal("15")):
-    p = _to_decimal(pct)
-    ok_min = _to_decimal(ok_min_percent)
-    low_min = _to_decimal(low_min_percent)
-    if not p.is_finite() or not ok_min.is_finite() or not low_min.is_finite():
+    p = _float32(pct)
+    ok_min = _float32(ok_min_percent)
+    low_min = _float32(low_min_percent)
+    if not isfinite(p) or not isfinite(ok_min) or not isfinite(low_min):
         return Level.REPLACE
     if p >= ok_min:
         return Level.OK
