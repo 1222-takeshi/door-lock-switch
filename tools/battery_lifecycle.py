@@ -9,7 +9,7 @@
                                      [--root DIR]
 
 Reads the pack profiles, discharge curves, event-cost placeholders, timer interval,
-divider ratio, and level thresholds directly from firmware/battery_estimator.h and
+and level thresholds directly from firmware/battery_estimator.h and
 firmware/door_lock.ino (also summarized in docs/POWER_BUDGET.md), then mirrors the
 estimator logic from firmware/battery_estimator.h. Optional self-discharge
 assumptions add a constant daily loss of nominal capacity over a 30-day month.
@@ -19,10 +19,10 @@ inputs spanning U4's documented bands, with the same event rates. Next to that
 table it reports the battery divider standing drain as a labelled analysis
 estimate computed from the documented nominal divider values (120 kOhm / 100
 kOhm, ratio 2.20, 6 V nominal pack -> about 27 uA) and splits a sleep input into
-divider share versus board share. The divider component is excluded by default
-(and when zero) so nominal outputs are unchanged; --divider-drain includes the
-estimate as a separate component, and --divider-drain-ma supplies an explicit
-analysis input.
+divider share versus board share. By default (or with a zero component),
+--sleep-ma is the total sleep input. With a separate divider component,
+--sleep-ma is the board-only input and the model adds the divider current.
+--divider-drain uses the nominal estimate; --divider-drain-ma overrides it.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -47,9 +47,7 @@ FIRMWARE_SKETCH = "firmware/door_lock.ino"
 SLEEP_SENSITIVITY_MA = (Decimal("0.1"), Decimal("0.2"), Decimal("0.5"), Decimal("1.0"))
 # Nominal divider design values from firmware/door_lock.ino comments,
 # firmware/README.md and docs/POWER_BUDGET.md: R_TOP 120 kOhm, R_BOT 100 kOhm
-# (220 kOhm total, ratio 2.20), 6 V nominal pack -> about 27 uA. These are
-# analysis inputs, not measurements; the ratio is cross-checked against the
-# firmware DIVIDER_RATIO constant.
+# (220 kOhm total, ratio 2.20), 6 V nominal pack -> about 27 uA.
 DIVIDER_TOP_OHM = Decimal(120000)
 DIVIDER_BOTTOM_OHM = Decimal(100000)
 DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
@@ -93,7 +91,6 @@ class EstimatorConstants:
     level_low_min: Decimal
     load_cell_min_v: Decimal
     default_timer_wakes_per_day: Decimal
-    divider_ratio: Decimal = Decimal("2.20")
 
 
 @dataclass(frozen=True)
@@ -228,14 +225,6 @@ def load_constants(root=None):
     if timer_us <= 0:
         raise ValueError(f"TIMER_WAKEUP_US must be > 0 in {FIRMWARE_SKETCH}")
     timer_wakes_per_day = Decimal("86400000000") / timer_us
-    divider_ratio = _parse_float_literal(_parse_ino_const(ino_text, "DIVIDER_RATIO"),
-                                        "DIVIDER_RATIO", FIRMWARE_SKETCH)
-    nominal_ratio = (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / DIVIDER_BOTTOM_OHM
-    if divider_ratio != nominal_ratio:
-        raise ValueError(
-            f"divider ratio differs between {FIRMWARE_SKETCH} ({divider_ratio}) "
-            f"and nominal divider values ({nominal_ratio})"
-        )
 
     if level_ok != header_ok or level_low != header_low:
         raise ValueError(
@@ -254,24 +243,12 @@ def load_constants(root=None):
         level_low_min=level_low,
         load_cell_min_v=load_min,
         default_timer_wakes_per_day=timer_wakes_per_day,
-        divider_ratio=divider_ratio,
     )
 
 
-def divider_standing_drain_ma(constants=None):
+def divider_standing_drain_ma():
     """Estimated divider standing current in mA from the documented nominal values."""
-    total_ohm = DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM
-    if total_ohm <= 0 or DIVIDER_BOTTOM_OHM <= 0:
-        raise ValueError("divider resistance values must be > 0")
-    nominal_ratio = total_ohm / DIVIDER_BOTTOM_OHM
-    if constants is not None:
-        ratio = _to_decimal(constants.divider_ratio)
-        if ratio != nominal_ratio:
-            raise ValueError(
-                f"divider ratio differs between firmware ({ratio}) "
-                f"and nominal divider values ({nominal_ratio})"
-            )
-    return DIVIDER_NOMINAL_PACK_V * Decimal(1000) / total_ohm
+    return DIVIDER_NOMINAL_PACK_V * Decimal(1000) / (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM)
 
 
 def _to_decimal(value):
@@ -415,12 +392,8 @@ def _first_day_matching(predicate, step_mah, target_mah):
     return lo
 
 
-def _sleep_daily_mah(sleep_ma):
-    return _to_decimal(sleep_ma) * Decimal(24)
-
-
-def _divider_daily_mah(divider_drain_ma):
-    return _to_decimal(divider_drain_ma) * Decimal(24)
+def _standing_daily_mah(current_ma):
+    return _to_decimal(current_ma) * Decimal(24)
 
 
 def _self_discharge_daily_mah(profile):
@@ -453,8 +426,8 @@ def simulate_lifecycle(profile, scenario, constants):
             raise ValueError(f"INVALID {name}: {raw!r} (need a finite value >= 0)")
 
     base_daily = (
-        _sleep_daily_mah(scenario.sleep_ma)
-        + _divider_daily_mah(scenario.divider_drain_ma)
+        _standing_daily_mah(scenario.sleep_ma)
+        + _standing_daily_mah(scenario.divider_drain_ma)
         + _to_decimal(scenario.light_presses_per_day) * constants.mah_per_light_push
         + _to_decimal(scenario.timer_wakes_per_day) * constants.mah_per_timer_wake
         + _to_decimal(scenario.lock_cycles_per_day) * constants.mah_per_lock_cycle
@@ -573,8 +546,8 @@ def _fmt_estimated_drain(value):
     return f"{value.normalize():.6g}"
 
 
-def _format_divider_lines(scenario, constants):
-    estimated_ma = divider_standing_drain_ma(constants)
+def _format_divider_lines(scenario):
+    estimated_ma = divider_standing_drain_ma()
     component_ma = _to_decimal(scenario.divider_drain_ma)
     sleep_ma = _to_decimal(scenario.sleep_ma)
     lines = []
@@ -582,7 +555,7 @@ def _format_divider_lines(scenario, constants):
         lines.append(
             "    Divider standing drain component (custom analysis input): "
             f"{_fmt_estimated_drain(component_ma)} mA | "
-            f"{_fmt_estimated_drain(_divider_daily_mah(component_ma))} mAh/day "
+            f"{_fmt_estimated_drain(_standing_daily_mah(component_ma))} mAh/day "
             f"included separately (nominal estimate {_fmt_estimated_drain(estimated_ma)} mA)."
         )
     else:
@@ -592,61 +565,61 @@ def _format_divider_lines(scenario, constants):
         bottom_kohm = _fmt_num(DIVIDER_BOTTOM_OHM / Decimal(1000))
         total_kohm = _fmt_num((DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / Decimal(1000))
         nominal_v = _fmt_num(DIVIDER_NOMINAL_PACK_V)
+        design_ratio = (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / DIVIDER_BOTTOM_OHM
         lines.append(
             f"    Divider standing drain (analysis estimate, {top_kohm}k+{bottom_kohm}k = {total_kohm}k, "
-            f"ratio {constants.divider_ratio:.2f}, {nominal_v} V nominal): "
+            f"ratio {design_ratio:.2f}, {nominal_v} V nominal): "
             f"{_fmt_estimated_drain(estimated_ma)} mA | "
-            f"{_fmt_estimated_drain(_divider_daily_mah(estimated_ma))} mAh/day {status}."
+            f"{_fmt_estimated_drain(_standing_daily_mah(estimated_ma))} mAh/day {status}."
         )
-    if component_ma > 0:
-        total_ma = component_ma + sleep_ma
+    separate_component = component_ma > 0
+    if not separate_component and 0 < sleep_ma < estimated_ma:
         lines.append(
-            "    Divider/board split (analysis estimate): "
-            f"divider share {_fmt_estimated_drain(component_ma)} mA "
-            f"({_fmt_estimated_drain(_divider_daily_mah(component_ma))} mAh/day), "
-            f"board share {_fmt_estimated_drain(sleep_ma)} mA "
-            f"({_fmt_estimated_drain(_sleep_daily_mah(sleep_ma))} mAh/day), "
-            f"total {_fmt_estimated_drain(total_ma)} mA "
-            f"({_fmt_estimated_drain(_sleep_daily_mah(total_ma))} mAh/day)."
+            f"    Divider/board split unavailable for sleep input {_fmt_num(sleep_ma)} mA. "
+            "The input is below the unrounded nominal divider estimate."
         )
-    elif sleep_ma > 0:
-        if sleep_ma >= estimated_ma:
-            board_ma = sleep_ma - estimated_ma
-            lines.append(
-                f"    Divider/board split of sleep input {_fmt_estimated_drain(sleep_ma)} mA (estimate): "
-                f"divider share {_fmt_estimated_drain(estimated_ma)} mA "
-                f"({_fmt_estimated_drain(_divider_daily_mah(estimated_ma))} mAh/day), "
-                f"board share {_fmt_estimated_drain(board_ma)} mA "
-                f"({_fmt_estimated_drain(_sleep_daily_mah(board_ma))} mAh/day)."
-            )
-        else:
-            lines.append(
-                f"    Divider/board split of sleep input {_fmt_estimated_drain(sleep_ma)} mA (estimate): "
-                f"divider estimate {_fmt_estimated_drain(estimated_ma)} mA exceeds input; "
-                "board share 0 mA (0 mAh/day)."
-            )
-    else:
-        lines.append(
-            "    Divider/board split (analysis estimate): divider share 0 mA "
-            f"(excluded; nominal estimate {_fmt_estimated_drain(estimated_ma)} mA), "
-            "board share 0 mA."
-        )
+        return lines
+
+    divider_ma = component_ma if separate_component else (estimated_ma if sleep_ma else Decimal(0))
+    shares = _displayed_standing_shares(sleep_ma, divider_ma, separate_component)
+    daily_shares = _displayed_standing_shares(
+        _standing_daily_mah(sleep_ma), _standing_daily_mah(divider_ma), separate_component
+    )
+    details = ", ".join(
+        f"{label} {current.normalize():g} mA ({daily.normalize():g} mAh/day)"
+        for label, current, daily in zip(("divider share", "board share", "total"), shares, daily_shares)
+    )
+    lines.append(f"    Divider/board split (analysis estimate): {details}.")
     return lines
 
 
+def _displayed_standing_shares(sleep, divider, separate_component):
+    # Round the estimated component first so the displayed parts reconcile.
+    divider = Decimal(_fmt_estimated_drain(divider))
+    if separate_component:
+        return divider, sleep, sleep + divider
+    divider = min(divider, sleep)
+    return divider, sleep - divider, sleep
+
+
 def _format_sleep_sensitivity(scenario, constants, profiles):
+    divider_ma = _to_decimal(scenario.divider_drain_ma)
+    columns_header = ("Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
+                      if divider_ma > 0 else "Sleep input (mA) | Sleep drain (mAh/day)")
+    displayed_divider_daily = Decimal(_fmt_estimated_drain(_standing_daily_mah(divider_ma)))
     lines = [
         "  U4 sleep-current sensitivity (analysis inputs with placeholder event costs) — Low / Replace (days)",
-        "    Sleep input (mA) | Sleep drain (mAh/day) | " + " | ".join(p.label for p in profiles),
+        f"    {columns_header} | " + " | ".join(p.label for p in profiles),
     ]
     for current in SLEEP_SENSITIVITY_MA:
         variant = replace(scenario, sleep_ma=current)
-        columns = [str(current), _fmt_num(_sleep_daily_mah(current))]
+        daily_drain = _standing_daily_mah(current) + displayed_divider_daily
+        columns = [str(current), _fmt_num(daily_drain)]
         for profile in profiles:
             result = simulate_lifecycle(profile, variant, constants)
             columns.append(f"{result.days_to_low} / {result.days_to_replace}")
         lines.append("    " + " | ".join(columns))
-    lines.extend(_format_divider_lines(scenario, constants))
+    lines.extend(_format_divider_lines(scenario))
     return lines
 
 
@@ -668,9 +641,13 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
             f"Replace < {_fmt_num(constants.level_low_min)}%."
         ),
     ]
-    if sleep_ma > 0:
+    if divider_drain_ma > 0:
         lines.append(
-            f"Standing sleep drain: {_fmt_num(sleep_ma)} mA ({_fmt_num(_sleep_daily_mah(sleep_ma))} mAh/day) included."
+            f"Board sleep input: {_fmt_num(sleep_ma)} mA ({_fmt_num(_standing_daily_mah(sleep_ma))} mAh/day)."
+        )
+    elif sleep_ma > 0:
+        lines.append(
+            f"Standing sleep drain: {_fmt_num(sleep_ma)} mA ({_fmt_num(_standing_daily_mah(sleep_ma))} mAh/day) included."
         )
     else:
         lines.append(
@@ -680,7 +657,7 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
     if divider_drain_ma > 0:
         lines.append(
             f"Divider standing drain component: {_fmt_estimated_drain(divider_drain_ma)} mA "
-            f"({_fmt_estimated_drain(_divider_daily_mah(divider_drain_ma))} mAh/day) included separately "
+            f"({_fmt_estimated_drain(_standing_daily_mah(divider_drain_ma))} mAh/day) included separately "
             "(analysis estimate)."
         )
     lines.append(
@@ -712,7 +689,8 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
         if scenario.lock_cycles_per_day > 0:
             parts.append(f"lock {_fmt_num(scenario.lock_cycles_per_day)}/day")
         if scenario.sleep_ma > 0:
-            parts.append(f"sleep {_fmt_num(scenario.sleep_ma)} mA")
+            sleep_label = "board sleep" if scenario.divider_drain_ma > 0 else "sleep"
+            parts.append(f"{sleep_label} {_fmt_num(scenario.sleep_ma)} mA")
         lines.append("")
         lines.append(f"Scenario: {scenario.name} ({', '.join(parts)})")
         for res in results if profile_specific_drain else results[:1]:
@@ -759,7 +737,8 @@ def main(argv=None):
     parser.add_argument("--profile", choices=("all", "alkaline", "nimh"), default="all",
                         help="battery profile to simulate (default: all)")
     parser.add_argument("--sleep-ma", default="0",
-                        help="optional constant deep-sleep current in mA (default: 0)")
+                        help="constant deep-sleep current in mA (default: 0); use the total sleep current, "
+                             "or the board-only current when adding a separate divider component")
     parser.add_argument("--divider-drain", action="store_true",
                         help="add the estimated divider standing drain as a separate analysis component (default: excluded)")
     parser.add_argument("--divider-drain-ma", default=None,
@@ -792,7 +771,7 @@ def main(argv=None):
     if args.divider_drain_ma is not None:
         divider_drain_ma = _nonnegative_decimal(args.divider_drain_ma, "--divider-drain-ma", parser)
     elif args.divider_drain:
-        divider_drain_ma = divider_standing_drain_ma(constants)
+        divider_drain_ma = divider_standing_drain_ma()
     else:
         divider_drain_ma = Decimal(0)
 

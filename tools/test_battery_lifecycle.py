@@ -184,7 +184,6 @@ class BatteryLifecycleTest(unittest.TestCase):
         self.assertEqual(c.level_low_min, Decimal("15.0"))
         self.assertEqual(c.load_cell_min_v, Decimal("1.00"))
         self.assertEqual(c.default_timer_wakes_per_day, Decimal("4"))
-        self.assertEqual(c.divider_ratio, Decimal("2.20"))
 
         # Confirm docs/POWER_BUDGET.md states the same placeholder event costs.
         power_doc = (ROOT_DIR / "docs/POWER_BUDGET.md").read_text(encoding="utf-8")
@@ -517,15 +516,13 @@ int main() {
         self.assertNotIn("Alkaline AA x4", out.stdout)
 
     def test_divider_standing_drain_matches_documented_design_values(self):
-        c = self.constants
-        divider_ma = bl.divider_standing_drain_ma(c)
+        divider_ma = bl.divider_standing_drain_ma()
         divider_daily_mah = divider_ma * Decimal(24)
         self.assertAlmostEqual(float(divider_ma), 6.0 / 220000.0 * 1000.0, places=12)
         self.assertAlmostEqual(float(divider_ma * 1000), 27.27, places=2)
         self.assertAlmostEqual(float(divider_daily_mah), 6.0 / 220000.0 * 1000.0 * 24.0, places=12)
-        # The nominal resistor ratio is consistent with firmware DIVIDER_RATIO.
         self.assertEqual((bl.DIVIDER_TOP_OHM + bl.DIVIDER_BOTTOM_OHM) / bl.DIVIDER_BOTTOM_OHM,
-                         c.divider_ratio)
+                         Decimal("2.20"))
 
     def test_divider_component_adds_separate_drain_and_zero_preserves_nominal(self):
         c = self.constants
@@ -536,7 +533,7 @@ int main() {
         explicit_zero = bl.simulate_lifecycle(c.alkaline, zero, c)
         self.assertEqual(explicit_zero, baseline)
 
-        divider_ma = bl.divider_standing_drain_ma(c)
+        divider_ma = bl.divider_standing_drain_ma()
         with_divider = replace(base, divider_drain_ma=divider_ma)
         result = bl.simulate_lifecycle(c.alkaline, with_divider, c)
         expected_ok = baseline.ok_daily_mah + divider_ma * Decimal(24)
@@ -572,9 +569,15 @@ int main() {
         self.assertIn("6 V nominal", scenario)
         self.assertIn("0.0272727 mA | 0.654545 mAh/day", scenario)
         self.assertIn("excluded (pass --divider-drain to include)", scenario)
-        self.assertIn("Divider/board split of sleep input 0.2 mA (estimate)", scenario)
+        self.assertIn("Divider/board split (analysis estimate)", scenario)
         self.assertIn("divider share 0.0272727 mA (0.654545 mAh/day)", scenario)
-        self.assertIn("board share 0.172727 mA (4.14545 mAh/day)", scenario)
+        self.assertIn("board share 0.1727273 mA (4.145455 mAh/day)", scenario)
+        self.assertIn("total 0.2 mA (4.8 mAh/day)", scenario)
+
+        below_estimate = run_cli("--sleep-ma", "0.01", "--timer-wakes", "0")
+        self.assertEqual(below_estimate.returncode, 0, below_estimate.stderr)
+        self.assertIn("Divider/board split unavailable for sleep input 0.01 mA", below_estimate.stdout)
+        self.assertNotIn("board share", below_estimate.stdout)
 
     def test_cli_divider_component_enable_disable_and_zero(self):
         baseline = run_cli()
@@ -582,6 +585,9 @@ int main() {
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
         self.assertEqual(zero.returncode, 0, zero.stderr)
         self.assertEqual(zero.stdout, baseline.stdout)
+        zero_override = run_cli("--divider-drain", "--divider-drain-ma", "0")
+        self.assertEqual(zero_override.returncode, 0, zero_override.stderr)
+        self.assertEqual(zero_override.stdout, baseline.stdout)
 
         enabled = run_cli("--profile", "alkaline", "--divider-drain",
                           "--light-presses", "0", "--timer-wakes", "0", "--notifications", "0")
@@ -595,7 +601,7 @@ int main() {
         expected = bl.simulate_lifecycle(
             self.constants.alkaline,
             bl.Scenario("Divider only", Decimal(0), Decimal(0), Decimal(0),
-                        divider_drain_ma=bl.divider_standing_drain_ma(self.constants)),
+                        divider_drain_ma=bl.divider_standing_drain_ma()),
             self.constants,
         )
         self.assertIn(
@@ -609,7 +615,9 @@ int main() {
         self.assertEqual(combined.returncode, 0, combined.stderr)
         self.assertIn("Divider/board split (analysis estimate): divider share 0.0272727 mA", combined.stdout)
         self.assertIn("board share 0.2 mA (4.8 mAh/day)", combined.stdout)
-        self.assertIn("total 0.227273 mA (5.45455 mAh/day)", combined.stdout)
+        self.assertIn("total 0.2272727 mA (5.454545 mAh/day)", combined.stdout)
+        self.assertIn("Board sleep input (mA) | Total standing drain incl. divider (mAh/day)", combined.stdout)
+        self.assertIn("0.2 | 5.454545 | 221 / 312", combined.stdout)
 
         custom = run_cli("--divider-drain-ma", "0.05", "--light-presses", "0", "--timer-wakes", "0")
         self.assertEqual(custom.returncode, 0, custom.stderr)
@@ -669,13 +677,19 @@ int main() {
             self.assertEqual(mismatch.returncode, 2)
             self.assertIn("INVALID", mismatch.stderr)
 
-            bad_divider_ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8").replace(
-                "DIVIDER_RATIO = 2.20f", "DIVIDER_RATIO = 2.30f", 1
+            # The nominal resistance estimate is independent of firmware ADC calibration.
+            calibrated_ino, replacements = re.subn(
+                r"(DIVIDER_RATIO\s*=\s*)[\d.]+f", r"\g<1>2.30f",
+                (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8"), count=1,
             )
-            (fw / "door_lock.ino").write_text(bad_divider_ino, encoding="utf-8")
-            divider_mismatch = run_cli("--root", tmp)
-            self.assertEqual(divider_mismatch.returncode, 2)
-            self.assertIn("divider ratio", divider_mismatch.stderr)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(calibrated_ino, encoding="utf-8")
+            for flags in ((), ("--divider-drain-ma", "0"), ("--divider-drain",)):
+                calibrated = run_cli("--root", tmp, *flags)
+                baseline = run_cli(*flags)
+                self.assertEqual(calibrated.returncode, 0, calibrated.stderr)
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(calibrated.stdout, baseline.stdout)
 
 
 if __name__ == "__main__":

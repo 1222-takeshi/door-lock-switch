@@ -24,10 +24,11 @@ once the light side is measured, without waiting for the lock side
 - Divider standing current is about 27 uA by design (220 kohm total).
   `tools/battery_lifecycle.py` reports this as a labelled divider
   standing-drain estimate next to its U4 sleep-current sensitivity and splits
-  a sleep input into divider share versus board share. The component is
-  excluded by default (and when zero); `--divider-drain` includes the nominal
-  estimate separately, and `--divider-drain-ma` supplies an explicit analysis
-  input. These are design assumptions, not measurements.
+  a sleep input into divider share versus board share. By default or with a
+  zero divider input, pass the total sleep current to `--sleep-ma`. Pass
+  board-only current to `--sleep-ma` when adding a separate divider component
+  with `--divider-drain` (nominal estimate) or `--divider-drain-ma` (custom
+  analysis input). The divider shares are estimates based on design assumptions.
 
 ## Lifetime model (to update after U4 + U6)
 
