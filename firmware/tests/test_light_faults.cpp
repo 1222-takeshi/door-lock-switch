@@ -1,4 +1,4 @@
-// Host tests for the light wake path in door_lock.ino (Issue #209).
+// Host tests for the light wake path in door_lock.ino (Issues #209 and #222).
 // Build and run with tools/build_check.sh. Assertions must be enabled.
 
 #include <algorithm>
@@ -351,19 +351,59 @@ void testRtcStateLossMidSequence() {
   assert(rockerUpperIn && rockerChanges == 3);  // Lower was in at reset.
 }
 
-void testLowBatteryAtPressTime() {
-  // setup measures the test battery at cold boot. Only the light button
-  // fires on the following wakes, so they skip battery I/O.
+void testLightPressesWithStoredBatteryLevel(int adcMilliVolts,
+                                           battery::Level level, int blinks) {
+  // Cold boot measures and displays the battery level without notifying.
   resetFixture();
-  batteryAdcMilliVolts = 2240;
+  batteryAdcMilliVolts = adcMilliVolts;
   runWake();
-  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(adcReads > 0 && ledBlinks == blinks);
+  assert(batteryLevel(g_lastBatteryPct) == level);
   assert(notifyConfigured());
 
   startLightWake();
   runLightWake(true);
   startLightWake();
   runLightWake(false);
+  assert(!rockerUpperIn && rockerChanges == 2);
+}
+
+void testLightPressesAcrossBatteryThresholds() {
+  resetFixture();
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Ok);
+  assert(notifyConfigured());
+
+  // Hold the ADC input steady so completed presses drive both crossings
+  // through accumulated charge. runLightWake checks that each wake skips
+  // ADC reads and LED indications and leaves the boot estimate cached.
+  // Evaluate the estimator separately at each checkpoint. A timer wake
+  // at Low or Replace would hit the configured WiFi stub's assertion.
+  const float restVolts = batteryAdcMilliVolts / 1000.0f * DIVIDER_RATIO * ADC_CAL;
+  const struct {
+    unsigned presses;
+    battery::Level level;
+  } checkpoints[] = {
+      // At 0.4 mAh per press, the 2000 mAh pack reaches 40% at 3000
+      // presses and 15% at 4250. Check on both sides of each boundary.
+      {2998, battery::Level::Ok},
+      {3002, battery::Level::Low},
+      {4248, battery::Level::Low},
+      {4252, battery::Level::Replace},
+      {4254, battery::Level::Replace},
+  };
+
+  unsigned presses = 0;
+  for (const auto& checkpoint : checkpoints) {
+    for (; presses < checkpoint.presses; ++presses) {
+      startLightWake();
+      runLightWake(presses % 2 == 0);
+    }
+    const float estimate = battery::estimatePercent(
+        activeProfile(), restVolts, -1.0f, g_consumedMah, LOAD_CELL_MIN_V);
+    assert(batteryLevel(estimate) == checkpoint.level);
+    assert(rockerChanges == presses);
+  }
 }
 
 void testPowerCutMidPress() {
@@ -387,7 +427,9 @@ int main() {
   assert(powerOnNextUpper);  // Check the sketch's actual static initializer.
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
-  testLowBatteryAtPressTime();
+  testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);
+  testLightPressesWithStoredBatteryLevel(2100, battery::Level::Replace, 3);
+  testLightPressesAcrossBatteryThresholds();
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
 }
