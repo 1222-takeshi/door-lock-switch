@@ -137,3 +137,29 @@ its shaft-offset and foam pair.
     python3 tools/arm_sensitivity.py --sweep --shaft-offsets=-1 --foam-tapes 1 --print-tols=-2 --torque-scales 1
     python3 tools/arm_sensitivity.py --sweep --shaft-offsets=1 --foam-tapes 0 --print-tols=1 --torque-scales 1
     python3 tools/arm_sensitivity.py --sweep --shaft-offsets=1 --foam-tapes 1 --print-tols=0 --torque-scales 1
+
+## Foam compression with ageing (Issue #228)
+
+The sweep uses 1.0 mm as the assumed new foam thickness. The compressed
+thicknesses of 0.50 mm and 0.25 mm are analysis inputs, not measurements.
+Only `--foam-tapes` varies. Shaft-offset delta, print Y-tolerance and
+rest-angle offset are zero, and torque scale is 1. Required swing reaches
+the same nominal 1.75 mm press depth into the out-tilted half. The 0 mm
+row is the existing no-foam nominal reference.
+
+| Foam thickness (mm) | Shaft distance from wall (mm) | Required swing (deg) | Flat face rest clearance (mm) | Out-tilted half rest clearance (mm) |
+|---:|---:|---:|---:|---:|
+| 0 (nominal) | 37.00 | 11.00 | 2.62 | 1.42 |
+| 1.00 (assumed new) | 38.00 | 15.17 | 3.62 | 2.42 |
+| 0.50 | 37.50 | 13.02 | 3.12 | 1.92 |
+| 0.25 | 37.25 | 12.00 | 2.87 | 1.67 |
+
+From 1.00 mm to 0.50 mm, required swing decreases by 2.15 deg and both
+rest clearances decrease by 0.50 mm. From 1.00 mm to 0.25 mm, required
+swing decreases by 3.17 deg and both clearances decrease by 0.75 mm.
+
+```sh
+python3 tools/arm_sensitivity.py --sweep --swing 11 --shaft-offsets 0 \
+  --foam-tapes 0,1.0,0.5,0.25 --print-tols 0 --torque-scales 1 \
+  --rest-angle-offsets 0
+```
