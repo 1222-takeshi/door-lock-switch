@@ -101,3 +101,39 @@ offset each give 11.00 deg.
     python3 tools/arm_sensitivity.py --sweep --foam-tapes 0.5
     python3 tools/arm_sensitivity.py --sweep --print-tols=-0.5
     python3 tools/arm_sensitivity.py --sweep --rest-angle-offsets -1,0,1
+
+## Combined variation at the grid corners (Issue #220)
+
+Across the eight shaft-offset, foam-thickness and print-tolerance corners,
+required swing is **5.47–22.70 deg** without seating adjustment and
+**11.00–11.00 deg** with full seating cancellation. The calculation uses
+the same nominal 1.75 mm target depth and zero rest-angle offset. Torque
+scale is held at 1 because it affects force projection only.
+
+| Shaft offset (mm) | Foam (mm) | Print tolerance (mm) | Unadjusted shaft displacement (mm) | Seating adjustment (mm) | Required swing without cancellation (deg) | Required swing with cancellation (deg) |
+|---:|---:|---:|---:|---:|---:|---:|
+| -1 | 0 | -0.5 | +0.5 | -0.5 | 13.02 | 11.00 |
+| -1 | 0 | +0.5 | +1.5 | -1.5 | 17.47 | 11.00 |
+| -1 | 1 | -0.5 | +1.5 | -1.5 | 17.47 | 11.00 |
+| -1 | 1 | +0.5 | +2.5 | -2.5 | **22.70** | 11.00 |
+| +1 | 0 | -0.5 | -1.5 | +1.5 | **5.47** | 11.00 |
+| +1 | 0 | +0.5 | -0.5 | +0.5 | 9.08 | 11.00 |
+| +1 | 1 | -0.5 | -0.5 | +0.5 | 9.08 | 11.00 |
+| +1 | 1 | +0.5 | +0.5 | -0.5 | 13.02 | 11.00 |
+
+At nominal (0 mm for all three inputs), the seating adjustment is 0 mm
+and both required swings are 11.00 deg.
+
+### Reproduce the corner results
+
+Run from the repository root and read the `req (deg)` column. The first
+command sweeps the eight original corners. For full cancellation, substitute
+`print + s = shaft_off - foam` into `--print-tols` as in the next four commands.
+Each of those commands covers both original print-tolerance endpoints for
+its shaft-offset and foam pair.
+
+    python3 tools/arm_sensitivity.py --sweep --shaft-offsets=-1,1 --foam-tapes 0,1 --print-tols=-0.5,0.5 --torque-scales 1
+    python3 tools/arm_sensitivity.py --sweep --shaft-offsets=-1 --foam-tapes 0 --print-tols=-1 --torque-scales 1
+    python3 tools/arm_sensitivity.py --sweep --shaft-offsets=-1 --foam-tapes 1 --print-tols=-2 --torque-scales 1
+    python3 tools/arm_sensitivity.py --sweep --shaft-offsets=1 --foam-tapes 0 --print-tols=1 --torque-scales 1
+    python3 tools/arm_sensitivity.py --sweep --shaft-offsets=1 --foam-tapes 1 --print-tols=0 --torque-scales 1
