@@ -654,6 +654,13 @@ after STOP.
 - Standalone offline tools: `python3 tools/u6_record.py record.json`,
   `python3 tools/u6_packet.py meta.json record.json`.
 
+### Bench study results
+
+- [Tuning table (#235)](OFFSET_MITIGATION.md#bench-tuning-margins-issue-235) compares modeled first-touch and full-press margins across candidate swings.
+- [Offset mitigation study (#216)](OFFSET_MITIGATION.md#per-unit-results-81-rows-per-option) compares how shims, bracket seating, and rest angle affect required swing and rest clearance.
+- [Combined stack (#220)](OFFSET_MITIGATION.md#combined-variation-at-the-grid-corners-issue-220) shows how full seating compensation brings all eight modeled shaft-offset, foam-thickness, and print-tolerance corners back to nominal swing.
+- [Foam ageing sweep (#228)](OFFSET_MITIGATION.md#foam-compression-with-ageing-issue-228) shows how thinner modeled foam reduces both required swing and rest clearance.
+
 ### Exit evidence
 
 - Recorder exits `0` (`"state": "handoff ready"`), with committed `record.json`,
