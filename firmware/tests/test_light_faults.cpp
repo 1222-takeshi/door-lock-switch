@@ -1,5 +1,13 @@
 // Host tests for light and battery timer wakes in door_lock.ino.
 // Build and run with tools/build_check.sh. Assertions must be enabled.
+//
+// Network behaviour uses the send-only WiFi/HTTPClient stubs below: only the
+// production calls (WiFi mode/begin/status/disconnect, WiFiClientSecure
+// setInsecure and HTTPClient begin/addHeader/POST/end) exist, with no receive
+// or command API. The stubs model connect success/timeout, HTTP begin failure
+// and POST return codes; they cannot model real Wi-Fi/TLS, timing or server
+// delivery. Current firmware limitations are asserted as-is rather than fixed
+// (for example, a connection timeout returns without charging MAH_PER_NOTIFY).
 
 #include <algorithm>
 #include <cassert>
@@ -7,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -43,6 +52,34 @@ int ledBlinks = 0;
 bool rockerUpperIn = false;
 unsigned rockerChanges = 0;
 
+// Test-side switches for the existing outgoing-only Wi-Fi/HTTP stubs. Unless a
+// notification scenario opts in, any network call fails the assertions.
+struct StubNetwork {
+  bool expectCalls = false;
+  bool connects = false;
+  bool httpBeginOk = false;
+  int postCode = 0;
+  std::string expectedSsid;
+  std::string expectedPassword;
+  std::string expectedUrl;
+  std::string expectedPayload;
+  int modeStaCalls = 0;
+  int modeOffCalls = 0;
+  int beginCalls = 0;
+  int statusCalls = 0;
+  int disconnectCalls = 0;
+  int insecureCalls = 0;
+  int httpBeginCalls = 0;
+  int headerCalls = 0;
+  int postCalls = 0;
+  int endCalls = 0;
+  bool staMode = false;
+  bool clientInsecure = false;
+  bool httpStarted = false;
+};
+
+StubNetwork network;
+
 }  // namespace
 
 #define RTC_DATA_ATTR
@@ -56,6 +93,7 @@ enum {
   WIFI_STA,
   WIFI_OFF,
   WL_CONNECTED,
+  WL_DISCONNECTED,
   ESP_EXT1_WAKEUP_ANY_HIGH,
   ESP_SLEEP_WAKEUP_EXT1,
   ESP_SLEEP_WAKEUP_TIMER
@@ -88,27 +126,84 @@ struct {
 } Serial;
 
 struct String {
-  String(const char*) {}
-  String(int) {}
-  String operator+(String) const { return *this; }
+  String(const char* s = "") : value(s ? s : "") {}
+  String(int v) : value(std::to_string(v)) {}
+  String operator+(const String& other) const {
+    String result(*this);
+    result.value += other.value;
+    return result;
+  }
+  const char* c_str() const { return value.c_str(); }
+
+ private:
+  std::string value;
 };
 
 struct {
-  void mode(int) { assert(false); }
-  void begin(const char*, const char*) { assert(false); }
-  int status() { assert(false); return WL_CONNECTED; }
-  void disconnect(bool) { assert(false); }
+  void mode(int mode) {
+    assert(network.expectCalls);
+    if (mode == WIFI_STA) {
+      assert(!network.staMode);
+      network.staMode = true;
+      ++network.modeStaCalls;
+    } else {
+      assert(mode == WIFI_OFF && network.staMode);
+      network.staMode = false;
+      ++network.modeOffCalls;
+    }
+  }
+  void begin(const char* ssid, const char* password) {
+    assert(network.expectCalls && network.staMode);
+    assert(std::string(ssid) == network.expectedSsid);
+    assert(std::string(password) == network.expectedPassword);
+    ++network.beginCalls;
+  }
+  int status() {
+    assert(network.expectCalls && network.staMode && network.beginCalls == 1);
+    ++network.statusCalls;
+    return network.connects ? WL_CONNECTED : WL_DISCONNECTED;
+  }
+  void disconnect(bool force) {
+    assert(network.expectCalls && network.connects && network.staMode);
+    assert(force);
+    ++network.disconnectCalls;
+  }
 } WiFi;
 
 struct WiFiClientSecure {
-  void setInsecure() { assert(false); }
+  void setInsecure() {
+    assert(network.expectCalls && network.connects && network.staMode);
+    assert(!network.clientInsecure);
+    network.clientInsecure = true;
+    ++network.insecureCalls;
+  }
 };
 
 struct HTTPClient {
-  bool begin(WiFiClientSecure&, const char*) { assert(false); return false; }
-  void addHeader(const char*, const char*) { assert(false); }
-  int POST(String) { assert(false); return 0; }
-  void end() { assert(false); }
+  bool begin(WiFiClientSecure&, const char* url) {
+    assert(network.expectCalls && network.clientInsecure);
+    assert(std::string(url) == network.expectedUrl);
+    ++network.httpBeginCalls;
+    network.httpStarted = network.httpBeginOk;
+    return network.httpBeginOk;
+  }
+  void addHeader(const char* name, const char* value) {
+    assert(network.expectCalls && network.httpStarted);
+    assert(std::strcmp(name, "Content-Type") == 0);
+    assert(std::strcmp(value, "application/json") == 0);
+    ++network.headerCalls;
+  }
+  int POST(String payload) {
+    assert(network.expectCalls && network.httpStarted);
+    assert(std::string(payload.c_str()) == network.expectedPayload);
+    ++network.postCalls;
+    return network.postCode;
+  }
+  void end() {
+    assert(network.expectCalls && network.httpStarted);
+    network.httpStarted = false;
+    ++network.endCalls;
+  }
 };
 
 uint32_t millis() { return nowMs; }
@@ -233,6 +328,7 @@ void resetFixture() {
   ledBlinks = 0;
   rockerUpperIn = false;
   rockerChanges = 0;
+  network = StubNetwork();
   simulateColdBoot();
 }
 
@@ -502,6 +598,183 @@ void testLightPressesAcrossBatteryThresholds() {
   }
 }
 
+float fixtureRestVolts() {
+  return batteryAdcMilliVolts / 1000.0f * DIVIDER_RATIO * ADC_CAL;
+}
+
+void assertNoNetworkCalls() {
+  assert(!network.expectCalls);
+  assert(network.modeStaCalls == 0 && network.modeOffCalls == 0);
+  assert(network.beginCalls == 0 && network.statusCalls == 0);
+  assert(network.disconnectCalls == 0 && network.insecureCalls == 0);
+  assert(network.httpBeginCalls == 0 && network.headerCalls == 0 &&
+         network.postCalls == 0 && network.endCalls == 0);
+}
+
+// Drive the fixture from a cold boot into Low using only completed light
+// presses. The crossing press still takes the light path alone: the sketch
+// does not estimate or notify on a light wake, so the cached estimate stays
+// the boot value and no Wi-Fi/HTTP call is expected.
+void reachLowWithLightPresses() {
+  resetFixture();
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Ok);
+  const float restVolts = fixtureRestVolts();
+  unsigned presses = 0;
+  float chargeBeforeCrossingPress = 0.0f;
+  while (true) {
+    const battery::Level level = batteryLevel(battery::estimatePercent(
+        activeProfile(), restVolts, -1.0f, g_consumedMah, LOAD_CELL_MIN_V));
+    if (level == battery::Level::Low) break;
+    assert(level == battery::Level::Ok);
+    chargeBeforeCrossingPress = g_consumedMah;
+    startLightWake();
+    runLightWake(presses % 2 == 0);
+    ++presses;
+  }
+  // 0.4 mAh per press: the float accumulator crosses 40% on press 3000.
+  assert(presses == 3000);
+  assert(batteryLevel(battery::estimatePercent(
+             activeProfile(), restVolts, -1.0f,
+             chargeBeforeCrossingPress, LOAD_CELL_MIN_V)) ==
+         battery::Level::Ok);
+  assert(g_consumedMah == chargeBeforeCrossingPress + MAH_PER_LIGHT_PUSH);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Ok);
+  assertNoNetworkCalls();
+}
+
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+// Run a timer wake at Low with the send-only notification stub configured.
+// The firmware charges MAH_PER_NOTIFY whenever the Wi-Fi connection is
+// established, even if HTTP begin or POST fails; a connection timeout returns
+// before charging it. Both behaviors are pinned as current firmware limits.
+void runTimerWakeAtLow(bool connects, bool httpBeginOk, int postCode) {
+  const float restVolts = fixtureRestVolts();
+  const float expectedCharge = g_consumedMah + MAH_PER_TIMER_WAKE;
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, expectedCharge, LOAD_CELL_MIN_V);
+  assert(batteryLevel(expectedPct) == battery::Level::Low);
+  const int roundedPct = static_cast<int>(expectedPct + 0.5f);
+  const std::string payload =
+      std::string("{\"device\":\"door-lock-switch\",\"battery_percent\":") +
+      std::to_string(roundedPct) + ",\"level\":\"low\"}";
+
+  network = StubNetwork();
+  network.expectCalls = true;
+  network.connects = connects;
+  network.httpBeginOk = httpBeginOk;
+  network.postCode = postCode;
+  network.expectedSsid = WIFI_SSID;
+  network.expectedPassword = WIFI_PASSWORD;
+  network.expectedUrl = NOTIFY_URL;
+  network.expectedPayload = payload;
+
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const bool nextUpper = g_lightNextUpper;
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t timeBefore = nowMs;
+
+  wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+  wakeExt1Status = 0;
+  runWake();  // Fails unless setup returns through enterDeepSleep().
+
+  const float expectedChargeAfter =
+      expectedCharge + (connects ? MAH_PER_NOTIFY : 0.0f);
+  assert(adcReads > adcBefore && ledBlinks == blinksBefore);
+  assert(g_consumedMah == expectedChargeAfter);
+  assert(g_lastBatteryPct == expectedPct);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(g_lightNextUpper == nextUpper && g_lockCycleCount == lockCyclesBefore);
+  assert(!railEnabledThisWake && commands.empty());
+  const uint32_t elapsed = nowMs - timeBefore;
+  if (connects) {
+    assert(elapsed < WIFI_TIMEOUT_MS);
+    const float afterPct = battery::estimatePercent(
+        activeProfile(), restVolts, -1.0f, g_consumedMah, LOAD_CELL_MIN_V);
+    assert(afterPct < expectedPct);
+    assert(afterPct == battery::estimatePercent(activeProfile(), restVolts,
+                                                -1.0f, expectedChargeAfter,
+                                                LOAD_CELL_MIN_V));
+  } else {
+    assert(elapsed >= WIFI_TIMEOUT_MS && elapsed < WIFI_TIMEOUT_MS + 200);
+  }
+}
+#endif
+
+void assertNextLightPressStillWorks() {
+  network = StubNetwork();  // Unexpected network calls would assert.
+  const bool nextUpper = g_lightNextUpper;
+  const unsigned changesBefore = rockerChanges;
+  startLightWake();
+  runLightWake(nextUpper);
+  assert(rockerChanges == changesBefore + 1);
+  assertNoNetworkCalls();
+}
+
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+void testNotificationAttemptAtLowStubSuccess() {
+  reachLowWithLightPresses();
+  runTimerWakeAtLow(true, true, 200);
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1 && network.statusCalls == 2);
+  assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+  assert(network.httpBeginCalls == 1 && network.headerCalls == 1);
+  assert(network.postCalls == 1 && network.endCalls == 1);
+  assert(!network.staMode && !network.httpStarted && network.clientInsecure);
+  assertNextLightPressStillWorks();
+}
+
+void testNotificationAttemptAtLowPostFailure() {
+  reachLowWithLightPresses();
+  runTimerWakeAtLow(true, true, 500);
+  // A failed POST status is logged only; the attempt is still charged.
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1 && network.statusCalls == 2);
+  assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+  assert(network.httpBeginCalls == 1 && network.headerCalls == 1);
+  assert(network.postCalls == 1 && network.endCalls == 1);
+  assert(!network.staMode && !network.httpStarted);
+}
+
+void testNotificationAttemptAtLowHttpBeginFailure() {
+  reachLowWithLightPresses();
+  runTimerWakeAtLow(true, false, 0);
+  // HTTP begin failure skips addHeader/POST/end but the connected attempt is
+  // still charged MAH_PER_NOTIFY and the connection is torn down.
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1 && network.statusCalls == 2);
+  assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+  assert(network.httpBeginCalls == 1 && network.headerCalls == 0);
+  assert(network.postCalls == 0 && network.endCalls == 0);
+  assert(!network.staMode && !network.httpStarted);
+}
+
+void testNotificationAttemptAtLowConnectTimeout() {
+  reachLowWithLightPresses();
+  runTimerWakeAtLow(false, false, 0);
+  // Current limit: the connection timeout skips HTTP and returns before
+  // charging MAH_PER_NOTIFY; the device still enters deep sleep.
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1);
+  assert(network.statusCalls == WIFI_TIMEOUT_MS / 200 + 2);
+  assert(network.disconnectCalls == 0 && network.insecureCalls == 0);
+  assert(network.httpBeginCalls == 0 && network.headerCalls == 0);
+  assert(network.postCalls == 0 && network.endCalls == 0);
+  assert(!network.staMode && !network.httpStarted);
+  assertNextLightPressStillWorks();
+}
+#else
+void testNotificationAttemptAtLowDisabled() {
+  reachLowWithLightPresses();
+  // Shipped default config: the timer wake at Low updates the estimate and
+  // charges only MAH_PER_TIMER_WAKE, with no network calls.
+  runBatteryTimerWake(fixtureRestVolts(), battery::Level::Low);
+  assertNoNetworkCalls();
+  assertNextLightPressStillWorks();
+}
+#endif
+
 void testPowerCutMidPress() {
   // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
   resetFixture();
@@ -530,6 +803,14 @@ int main() {
   testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);
   testLightPressesWithStoredBatteryLevel(2100, battery::Level::Replace, 3);
   testLightPressesAcrossBatteryThresholds();
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testNotificationAttemptAtLowStubSuccess();
+  testNotificationAttemptAtLowPostFailure();
+  testNotificationAttemptAtLowHttpBeginFailure();
+  testNotificationAttemptAtLowConnectTimeout();
+#else
+  testNotificationAttemptAtLowDisabled();
+#endif
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
 }
