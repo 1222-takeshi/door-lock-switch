@@ -1,8 +1,11 @@
 """Host tests for tools/battery_lifecycle.py."""
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,8 +21,108 @@ if str(TOOLS_DIR) not in sys.path:
 import battery_lifecycle as bl  # noqa: E402
 
 
+ESTIMATOR_HARNESS_HEADER = r"""
+#include <cstdio>
+#include <limits>
+#include "battery_estimator.h"
+
+static const char* lvName(battery::Level lv) {
+  switch (lv) {
+    case battery::Level::Ok: return "OK";
+    case battery::Level::Low: return "Low";
+    case battery::Level::Replace: return "Replace";
+  }
+  return "Unknown";
+}
+"""
+
+
 def run_cli(*args):
     return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True)
+
+
+def run_estimator_host(harness, input_text=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp, "check_mirror.cpp")
+        exe = Path(tmp, "check_mirror")
+        src.write_text(ESTIMATOR_HARNESS_HEADER + harness, encoding="utf-8")
+        subprocess.run(
+            ["g++", "-std=c++11", "-Wall", "-Wextra", "-I", str(ROOT_DIR / "firmware"),
+             str(src), "-o", str(exe)],
+            check=True,
+        )
+        return subprocess.run(
+            [str(exe)], input=input_text, capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+
+
+def adjacent_float32(value):
+    """Exact Decimal inputs at and around a nonnegative C++ float."""
+    bits = struct.unpack("!I", struct.pack("!f", float(value)))[0]
+    neighbors = (bits - 1 if bits else 0x80000001, bits, bits + 1)
+    return tuple(Decimal.from_float(struct.unpack("!f", struct.pack("!I", n))[0])
+                 for n in neighbors)
+
+
+def parity_cases(profile, constants, rng):
+    """Vary one input at a time at boundaries, then sample combined inputs."""
+    baseline = dict(cell=2, rest=2 * profile.cells, loaded=constants.load_cell_min_v, consumed=0,
+                    capacity=profile.capacity_mah, load_min=constants.load_cell_min_v,
+                    percent=100, ok_min=constants.level_ok_min, low_min=constants.level_low_min)
+    nonfinite = (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"))
+    for field in baseline:
+        for value in nonfinite:
+            yield field, dict(baseline, **{field: value})
+    for value in nonfinite:
+        yield "skipped load check", dict(baseline, loaded=-1, load_min=value)
+
+    for field in ("cell", "rest", "consumed", "capacity"):
+        for value in (-1, 0):
+            yield field, dict(baseline, **{field: value})
+    for point in profile.curve:
+        for field, boundary in (("cell", point.cell_volts), ("rest", point.cell_volts * profile.cells)):
+            for value in adjacent_float32(boundary):
+                yield "curve knot", dict(baseline, **{field: value})
+    for value in adjacent_float32(profile.capacity_mah):
+        yield "depletion", dict(baseline, consumed=value)
+    for load_min in (constants.load_cell_min_v, Decimal("1.125")):
+        for boundary in (Decimal(0), load_min):
+            for value in adjacent_float32(boundary):
+                yield "load edge", dict(baseline, loaded=value, load_min=load_min)
+    for ok_min, low_min in ((constants.level_ok_min, constants.level_low_min), (60, 20)):
+        for boundary in (low_min, ok_min):
+            for value in adjacent_float32(boundary):
+                yield "level edge", dict(baseline, percent=value, ok_min=ok_min, low_min=low_min)
+    for boundary in (constants.level_low_min, constants.level_ok_min):
+        consumed = profile.capacity_mah * (100 - boundary) / 100
+        for value in adjacent_float32(consumed):
+            yield "consumption at level edge", dict(baseline, consumed=value)
+        # Generate the voltage at this cutoff by inverting the curve segment.
+        for upper, lower in zip(profile.curve, profile.curve[1:]):
+            if lower.percent <= boundary < upper.percent:
+                fraction = (boundary - lower.percent) / (upper.percent - lower.percent)
+                rest_edge = profile.cells * (lower.cell_volts + fraction * (upper.cell_volts - lower.cell_volts))
+                for value in (rest_edge, *adjacent_float32(rest_edge)[::2]):
+                    yield "rest voltage at level edge", dict(baseline, rest=value, loaded=-1)
+                break
+
+    event_costs = (constants.mah_per_light_push, constants.mah_per_timer_wake,
+                   constants.mah_per_notify, constants.mah_per_lock_cycle)
+    for index in range(256):
+        # Each tuple is (light presses, timer wakes, notifications, lock cycles).
+        event_limit = (0, 20, 200, 2000)[index % 4]
+        counts = tuple(rng.randrange(event_limit + 1) for _ in event_costs)
+        event_mah = sum(count * cost for count, cost in zip(counts, event_costs))
+        sample = dict(
+            baseline,
+            cell=Decimal(rng.randrange(8000, 18001)) / 10000,
+            rest=Decimal(rng.randrange(8000, 18001)) * profile.cells / 10000,
+            loaded=Decimal(rng.randrange(-10000, 16001)) / 10000,
+            capacity=Decimal(rng.randrange(250, 5001)),
+            percent=Decimal(rng.randrange(-1000, 11001)) / 100,
+        )
+        yield "random direct consumption", dict(sample, consumed=Decimal(rng.randrange(-1000, 100001)) / 10)
+        yield f"random event counts {counts}", dict(sample, consumed=event_mah)
 
 
 def naive_day_replay(profile, scenario, constants):
@@ -98,18 +201,6 @@ class BatteryLifecycleTest(unittest.TestCase):
         # Compile a tiny host harness against firmware/battery_estimator.h and
         # verify exact parity with the Python mirror.
         harness = r"""
-#include <cstdio>
-#include <limits>
-#include "battery_estimator.h"
-
-static const char* lvName(battery::Level lv) {
-  switch (lv) {
-    case battery::Level::Ok: return "OK";
-    case battery::Level::Low: return "Low";
-    default: return "Replace";
-  }
-}
-
 int main() {
   const battery::Profile alk = battery::alkalineAaX4Profile();
   const battery::Profile nimh = battery::nimhAaX5Profile();
@@ -135,19 +226,8 @@ int main() {
   return 0;
 }
 """
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp, "check_mirror.cpp")
-            exe = Path(tmp, "check_mirror")
-            src.write_text(harness, encoding="utf-8")
-            subprocess.run(
-                ["g++", "-std=c++11", "-Wall", "-Wextra", "-I", str(ROOT_DIR / "firmware"),
-                 str(src), "-o", str(exe)],
-                check=True,
-            )
-            out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
-
         profiles = {"alk": self.constants.alkaline, "nimh": self.constants.nimh}
-        for line in out.strip().splitlines():
+        for line in run_estimator_host(harness):
             parts = line.split()
             tag = parts[0]
             if tag == "cell":
@@ -171,6 +251,67 @@ int main() {
             elif tag == "lv":
                 got = bl.level_from_percent(Decimal(parts[1]), self.constants.level_ok_min, self.constants.level_low_min)
                 self.assertEqual(got.value, parts[2], msg=line)
+
+    def test_seeded_estimator_parity(self):
+        harness = r"""
+int main() {
+  const battery::Profile profiles[] = {
+      battery::alkalineAaX4Profile(), battery::nimhAaX5Profile()};
+  unsigned profileIndex;
+  float cell, rest, loaded, consumed, capacity, loadMin, percent, okMin, lowMin;
+  int fields;
+  while ((fields = std::scanf("%u %f %f %f %f %f %f %f %f %f", &profileIndex,
+                              &cell, &rest, &loaded, &consumed, &capacity,
+                              &loadMin, &percent, &okMin, &lowMin)) == 10) {
+    auto profile = profiles[profileIndex];
+    profile.capacityMah = capacity;
+    const float estimate = battery::estimatePercent(profile, rest, loaded, consumed, loadMin);
+    const int digits = std::numeric_limits<float>::max_digits10;
+    std::printf("%.*g %.*g %.*g %.*g %s %s\n",
+                digits, battery::percentFromCellVolts(profile, cell),
+                digits, battery::percentFromPackVolts(profile, rest),
+                digits, battery::percentFromConsumedMah(profile, consumed),
+                digits, estimate,
+                lvName(battery::levelFromPercent(percent, okMin, lowMin)),
+                lvName(battery::levelFromPercent(estimate, okMin, lowMin)));
+  }
+  return fields == EOF ? 0 : 1;
+}
+"""
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        seed = 223
+        rng = random.Random(seed)
+        cases = [(index, label, values) for index, profile in enumerate(profiles)
+                 for label, values in parity_cases(profile, self.constants, rng)]
+        fields = ("cell", "rest", "loaded", "consumed", "capacity", "load_min",
+                  "percent", "ok_min", "low_min")
+        rows = [" ".join(str(value) for value in (index, *(values[key] for key in fields)))
+                for index, _, values in cases]
+        output = run_estimator_host(harness, "\n".join(rows) + "\n")
+        self.assertEqual(len(output), len(cases))
+
+        for case_index, ((index, label, v), line) in enumerate(zip(cases, output)):
+            profile = replace(profiles[index], capacity_mah=v["capacity"])
+            cell, pack, count, estimate, level, estimate_level = line.split()
+            python_estimate = bl.estimate_percent(profile, v["rest"], v["loaded"],
+                                                  v["consumed"], v["load_min"])
+            checks = (
+                ("cell percent", bl.percent_from_cell_volts(profile, v["cell"]), cell),
+                ("pack percent", bl.percent_from_pack_volts(profile, v["rest"]), pack),
+                ("consumed percent", bl.percent_from_consumed_mah(profile, v["consumed"]), count),
+                ("estimated percent", python_estimate, estimate),
+            )
+            with self.subTest(seed=seed, case=case_index, profile=profile.key, source=label):
+                repro = f"inputs {dict(zip(fields, rows[case_index].split()[1:]))}"
+                for name, python_value, firmware_value in checks:
+                    # C++ interpolates in binary32 and Python uses Decimal.
+                    self.assertAlmostEqual(float(python_value), float(firmware_value), delta=0.0001,
+                                           msg=f"{name}: {repro}")
+                self.assertEqual(bl.level_from_percent(v["percent"], v["ok_min"], v["low_min"]).value,
+                                 level, msg=f"level: {repro}")
+                self.assertEqual(bl.level_from_percent(python_estimate, v["ok_min"], v["low_min"]).value,
+                                 estimate_level,
+                                 msg=f"estimated level (Python {python_estimate}%, firmware {estimate}%): {repro}")
 
     def test_mirror_nonfinite_inputs(self):
         alk = self.constants.alkaline
