@@ -377,6 +377,53 @@ void testRtcStateLossMidSequence() {
   assert(rockerUpperIn && rockerChanges == 3);  // Lower was in at reset.
 }
 
+void testMixedManualAndButtonSequence() {
+  resetFixture();
+  runWake();
+
+  // UC1 (docs/LIGHT_SWITCH.md): the open-loop pusher can miss once when
+  // it presses the half already in. The next tap must toggle. Use released
+  // taps here because holding the button can retrigger deep-sleep wakes (#117).
+  const auto tap = [](bool expectToggle) {
+    const bool upperInBefore = rockerUpperIn;
+    const unsigned changesBefore = rockerChanges;
+    startLightWake();
+    // runLightWake requires exactly one completed outward and return stroke.
+    runLightWake(expectToggle ? !upperInBefore : upperInBefore);
+    assert(rockerChanges == changesBefore + (expectToggle ? 1u : 0u));
+    assert(rockerUpperIn == (expectToggle ? !upperInBefore : upperInBefore));
+    assert(g_lightNextUpper == !rockerUpperIn);
+    assert(wakeExt1Status == 0);
+  };
+
+  tap(true);
+  const int cycles = 32;
+  for (int cycle = 0; cycle < cycles; ++cycle) {
+    if (cycle == cycles / 2) {
+      // With the upper half in, dropping RTC state to the default makes
+      // the first tap after battery replacement a guaranteed miss.
+      assert(rockerUpperIn && !g_lightNextUpper);
+      const unsigned changesBefore = rockerChanges;
+      simulateColdBoot();
+      runWake();
+      assert(g_lightNextUpper && rockerUpperIn);
+      assert(rockerChanges == changesBefore);
+      assert(!railEnabledThisWake && commands.empty());
+      tap(false);
+      tap(true);
+    }
+
+    assert(g_lightNextUpper == !rockerUpperIn);
+    // A hand toggle changes only the ideal rocker's physical position.
+    rockerUpperIn = !rockerUpperIn;
+    ++rockerChanges;
+    assert(g_lightNextUpper == rockerUpperIn);
+    tap(false);
+    tap(true);
+    tap(true);  // Two effective taps make successive manual misses alternate sides.
+  }
+}
+
 void testLightPressesWithStoredBatteryLevel(int adcMilliVolts,
                                            battery::Level level, int blinks) {
   // Cold boot measures and displays the battery level without notifying.
@@ -476,6 +523,7 @@ int main() {
   assert(powerOnNextUpper);  // Check the sketch's actual static initializer.
   assert(WIFI_NOTIFY_ENABLED == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
   assert(notifyConfigured() == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
+  testMixedManualAndButtonSequence();
   testLightWakeWithDoorOpen();
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
