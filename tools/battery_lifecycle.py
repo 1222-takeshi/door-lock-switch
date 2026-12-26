@@ -1,6 +1,8 @@
 """Read-only: replay daily-use scenarios through the firmware battery estimator constants.
 
   python3 tools/battery_lifecycle.py [--profile {all,alkaline,nimh}] [--sleep-ma MA]
+                                     [--alkaline-self-discharge-pct-per-month PCT]
+                                     [--nimh-self-discharge-pct-per-month PCT]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -8,8 +10,8 @@
 Reads the pack profiles, discharge curves, event-cost placeholders, timer interval,
 and level thresholds directly from firmware/battery_estimator.h and
 firmware/door_lock.ino (also summarized in docs/POWER_BUDGET.md), then mirrors the
-estimator logic from firmware/battery_estimator.h without adding a new discharge
-model.
+estimator logic from firmware/battery_estimator.h. Optional self-discharge
+assumptions add a constant daily loss of nominal capacity over a 30-day month.
 
 Each scenario also shows sensitivity to four constant sleep-current analysis
 inputs spanning U4's documented bands, with the same event rates.
@@ -35,6 +37,8 @@ ESTIMATOR_HEADER = "firmware/battery_estimator.h"
 FIRMWARE_SKETCH = "firmware/door_lock.ino"
 # Analysis inputs spanning the U4 bands in docs/BENCH_QUICKSTART.md.
 SLEEP_SENSITIVITY_MA = (Decimal("0.1"), Decimal("0.2"), Decimal("0.5"), Decimal("1.0"))
+SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
+MAX_SELF_DISCHARGE_PCT = Decimal(100)
 MAX_CLI_VALUE = Decimal("1000000000")
 DAY_LOOP_THRESHOLD = 50000
 
@@ -58,6 +62,7 @@ class Profile:
     curve: tuple
     cells: int
     capacity_mah: Decimal
+    self_discharge_pct_per_month: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -338,7 +343,7 @@ def default_scenarios(constants, sleep_ma=Decimal(0)):
 
 def _first_day_matching(predicate, step_mah, target_mah):
     """Find the smallest integer day >= 1 where predicate(day) is True."""
-    approx = int(target_mah // step_mah) + 1 if step_mah > 0 else 1
+    approx = int(target_mah / step_mah) + 1 if step_mah > 0 else 1
     if approx <= DAY_LOOP_THRESHOLD:
         day = 1
         while not predicate(day):
@@ -361,6 +366,13 @@ def _sleep_daily_mah(sleep_ma):
     return _to_decimal(sleep_ma) * Decimal(24)
 
 
+def _self_discharge_daily_mah(profile):
+    rate = _to_decimal(profile.self_discharge_pct_per_month)
+    if not rate.is_finite() or not 0 <= rate <= MAX_SELF_DISCHARGE_PCT:
+        raise ValueError("INVALID self_discharge_pct_per_month (need a finite percentage from 0 to 100)")
+    return profile.capacity_mah * rate / (Decimal(100) * SELF_DISCHARGE_MONTH_DAYS)
+
+
 def simulate_lifecycle(profile, scenario, constants):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
@@ -368,7 +380,8 @@ def simulate_lifecycle(profile, scenario, constants):
     the profile curve so no unmeasured discharge voltage model is invented, and
     loaded_cell_volts = -1 to skip the under-load collapse check, matching
     door_lock.ino timer wakes). Notifications apply only once the level reaches
-    Low or Replace, matching notifyBatteryIfNeeded().
+    Low or Replace, matching notifyBatteryIfNeeded(). Self-discharge adds the
+    same daily charge loss in each phase.
     """
     for name, raw in (
         ("light_presses_per_day", scenario.light_presses_per_day),
@@ -386,6 +399,7 @@ def simulate_lifecycle(profile, scenario, constants):
         + _to_decimal(scenario.light_presses_per_day) * constants.mah_per_light_push
         + _to_decimal(scenario.timer_wakes_per_day) * constants.mah_per_timer_wake
         + _to_decimal(scenario.lock_cycles_per_day) * constants.mah_per_lock_cycle
+        + _self_discharge_daily_mah(profile)
     )
     notify_daily = _to_decimal(scenario.notifications_per_day) * constants.mah_per_notify
     low_daily = base_daily + notify_daily
@@ -496,6 +510,10 @@ def _fmt_num(value):
     return text
 
 
+def _fmt_estimated_drain(value):
+    return f"{value.normalize():.6g}"
+
+
 def _format_sleep_sensitivity(scenario, constants, profiles):
     lines = [
         "  U4 sleep-current sensitivity (analysis inputs with placeholder event costs) — Low / Replace (days)",
@@ -539,11 +557,24 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma):
             "e.g. 0.2 mA U4 pass line)."
         )
     lines.append(
+        "Self-discharge assumptions (analysis inputs, not measured pack losses): CLI rates default to 0; "
+        f"constant daily loss = nominal pack capacity × monthly percentage / 100 / {SELF_DISCHARGE_MONTH_DAYS}. "
+        "See docs/POWER_BUDGET.md for example rates and their basis."
+    )
+    for profile in profiles:
+        daily_mah = _self_discharge_daily_mah(profile)
+        lines.append(
+            f"  {profile.label}: {_fmt_num(profile.self_discharge_pct_per_month)}%/month "
+            f"({_fmt_estimated_drain(daily_mah)} mAh/day)"
+        )
+    lines.append(
         "Model note: replays coulomb-count consumption through the mirrored estimator (non-limiting rest voltage, "
-        "under-load check skipped); notifications apply only once Low/Replace is reached; no self-discharge, "
-        "voltage sag, temperature or cutoff derating."
+        "under-load check skipped); notifications apply only once Low/Replace is reached; excludes voltage sag, "
+        "temperature effects and cutoff derating."
     )
 
+    profile_specific_drain = any(p.self_discharge_pct_per_month for p in profiles)
+    format_daily_mah = _fmt_estimated_drain if profile_specific_drain else _fmt_num
     for scenario, results in results_by_scenario:
         parts = [
             f"light {_fmt_num(scenario.light_presses_per_day)}/day",
@@ -554,13 +585,14 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma):
             parts.append(f"lock {_fmt_num(scenario.lock_cycles_per_day)}/day")
         if scenario.sleep_ma > 0:
             parts.append(f"sleep {_fmt_num(scenario.sleep_ma)} mA")
-        first = results[0]
         lines.append("")
         lines.append(f"Scenario: {scenario.name} ({', '.join(parts)})")
-        lines.append(
-            f"  daily drain (placeholder estimate): OK phase {_fmt_num(first.ok_daily_mah)} mAh/day, "
-            f"Low phase {_fmt_num(first.low_daily_mah)} mAh/day"
-        )
+        for res in results if profile_specific_drain else results[:1]:
+            label = f"{res.profile.label} " if profile_specific_drain else ""
+            lines.append(
+                f"  {label}daily drain (placeholder estimate): OK phase {format_daily_mah(res.ok_daily_mah)} mAh/day, "
+                f"Low phase {format_daily_mah(res.low_daily_mah)} mAh/day"
+            )
         for res in results:
             if res.days_to_low is None:
                 lines.append(
@@ -584,13 +616,13 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma):
     return "\n".join(lines)
 
 
-def _nonnegative_decimal(text, opt_name, parser):
+def _nonnegative_decimal(text, opt_name, parser, maximum=MAX_CLI_VALUE):
     try:
         value = Decimal(text)
-        if not value.is_finite() or value < 0 or value > MAX_CLI_VALUE:
+        if not value.is_finite() or value < 0 or value > maximum:
             raise ValueError
     except (DecimalException, ValueError):
-        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value >= 0 and <= {MAX_CLI_VALUE})\n")
+        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value >= 0 and <= {maximum})\n")
     return value
 
 
@@ -600,6 +632,9 @@ def main(argv=None):
                         help="battery profile to simulate (default: all)")
     parser.add_argument("--sleep-ma", default="0",
                         help="optional constant deep-sleep current in mA (default: 0)")
+    for key in ("alkaline", "nimh"):
+        parser.add_argument(f"--{key}-self-discharge-pct-per-month", default="0",
+                            help=f"{key} self-discharge assumption in %% of nominal capacity per 30 days (default: 0)")
     parser.add_argument("--light-presses", default=None,
                         help="custom scenario: light presses per day (>= 0)")
     parser.add_argument("--timer-wakes", default=None,
@@ -631,9 +666,14 @@ def main(argv=None):
     else:
         scenarios = default_scenarios(constants, sleep_ma=sleep_ma)
 
-    all_profiles = {"alkaline": (constants.alkaline,), "nimh": (constants.nimh,),
-                    "all": (constants.alkaline, constants.nimh)}
-    profiles = all_profiles[args.profile]
+    configured_profiles = []
+    for profile in (constants.alkaline, constants.nimh):
+        opt_name = f"{profile.key}-self-discharge-pct-per-month"
+        rate = _nonnegative_decimal(getattr(args, opt_name.replace("-", "_")),
+                                    f"--{opt_name}", parser, maximum=MAX_SELF_DISCHARGE_PCT)
+        if args.profile in ("all", profile.key):
+            configured_profiles.append(replace(profile, self_discharge_pct_per_month=rate))
+    profiles = tuple(configured_profiles)
 
     results_by_scenario = [
         (scenario, tuple(simulate_lifecycle(profile, scenario, constants) for profile in profiles))
