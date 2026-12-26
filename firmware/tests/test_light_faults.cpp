@@ -317,6 +317,26 @@ void runLightWake(bool upper, CutAt interruption = CutAt::None) {
   assert(g_consumedMah == consumedBefore + MAH_PER_LIGHT_PUSH);
 }
 
+void testLightWakeWithDoorOpen() {
+  resetFixture();
+  // The bench treats GPIO35 LOW as open. The harness already holds it low
+  // and models an unlocked lock. A GPIO33-only wake still presses the light
+  // rocker with the door open. The servo stub rejects any lock-servo attach.
+  assert(digitalRead(35) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
+
+  startLightWake();
+  assert(wakeExt1Status == (1ULL << 33));
+  runLightWake(true);
+
+  assert(rockerUpperIn && rockerChanges == 1);
+  assert(g_lockCycleCount == lockCyclesBefore);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(wakeExt1Status == 0);  // The light button was released before setup.
+}
+
 void testHeldLightButtonAcrossWakes() {
   // firmware/README.md, known limitation #117.
   resetFixture();
@@ -456,6 +476,7 @@ int main() {
   assert(powerOnNextUpper);  // Check the sketch's actual static initializer.
   assert(WIFI_NOTIFY_ENABLED == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
   assert(notifyConfigured() == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
+  testLightWakeWithDoorOpen();
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
   testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);
