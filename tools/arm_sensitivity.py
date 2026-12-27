@@ -7,6 +7,7 @@
       [--rest-angle-offsets DEG,...]
   python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --inverse-tuning
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
@@ -476,6 +477,30 @@ def print_inverse_tuning(nominal, shaft_offsets, foam_tapes, print_tols, torque_
                  "LIGHT_PRESS_DELTA_DEG"), table_rows)
 
 
+def print_felt_compression_sweep(nominal, swing):
+    target_y = front_y(nominal, swing)
+    table_rows = []
+    for felt in (nominal["felt"], 1.5, 1.0):
+        varied = dict(nominal, felt=felt)
+        row, = sweep_rows(varied, target_y, (0,), (0,), (0,), (1,))
+        table_rows.append(tuple(map(_fmt_num, (
+            felt, nominal["pad_r"] + felt, row["rest_flat"], row["rest_tilt"],
+            row["touch_swing"], row["req_swing"], row["wall_force"],
+        ))))
+
+    print("Two-spoke arm pad felt compression at nominal geometry (descriptive analysis).")
+    print("Felt thicknesses are analysis inputs, not measurements. Both pads use the same thickness.")
+    print("Effective pad radius is the CAD pad disc radius plus felt thickness. "
+          "The shaft position and spoke geometry are fixed.")
+    print(f"First touch is at the out-tilted half. Required swing targets {TILTED_FACE - target_y:.2f} mm "
+          f"of press depth (nominal felt at {swing:g} deg swing).")
+    print("Wall force is the wall-directed tangential-force projection at the required swing "
+          f"and nominal torque ({TORQUE_KG_CM:g} kg cm).")
+    print("n/a means the face or target is unreachable in this geometry.\n")
+    print_table(("felt (mm)", "effective pad radius (mm)", "rest flat (mm)", "rest tilted (mm)",
+                 "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
@@ -489,6 +514,8 @@ def main(argv=None):
                         help="compare adhesive pad tilt across the default sweep grid with and without seating cancellation")
     parser.add_argument("--inverse-tuning", action="store_true",
                         help="list integer swing settings with both bench tuning margins non-negative")
+    parser.add_argument("--felt-compression-sweep", action="store_true",
+                        help="compare nominal and compressed arm pad felt at nominal geometry")
     parser.add_argument("--shaft-offsets", default=None,
                         help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
     parser.add_argument("--foam-tapes", default=None,
@@ -521,6 +548,9 @@ def main(argv=None):
     if args.inverse_tuning and (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep
                                 or args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --inverse-tuning is a standalone study mode\n")
+    if args.felt_compression_sweep and (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep
+                                       or args.inverse_tuning or args.delta is not None or args.delta_deg is not None):
+        parser.exit(2, "INVALID: --felt-compression-sweep is a standalone study mode\n")
 
     swing = positive(args.swing, "--swing", parser)
     if args.inverse_tuning and swing != TUNED_SWING_MIN:
@@ -531,8 +561,11 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
-    if (sweep_mode or args.seating_error_sweep) and swing > nominal["spoke_angle"]:
+    if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.felt_compression_sweep:
+        print_felt_compression_sweep(nominal, swing)
+        return 0
     if args.seating_error_sweep:
         try:
             print_seating_error_sweep(nominal, swing)

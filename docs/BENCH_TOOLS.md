@@ -85,6 +85,11 @@ compare required swing across the default 81-row grid at adhesive pad tilts
 from 0° to 1°, with and without seating cancellation at the pad midpoint.
 See the [adhesive pad tilt study](OFFSET_MITIGATION.md#adhesive-pad-tilt-and-seating-offset-issue-254).
 
+Run `python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]`
+to compare effective pad radius, rest clearances, first touch, required swing
+and wall-directed force projection at three modeled felt thicknesses. See the
+[arm pad felt compression study](OFFSET_MITIGATION.md#arm-pad-felt-compression-issue-261).
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print
