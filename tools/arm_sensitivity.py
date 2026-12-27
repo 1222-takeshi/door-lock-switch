@@ -5,6 +5,7 @@
       [--shaft-offsets MM,...] [--foam-tapes MM,...]
       [--print-tols MM,...] [--torque-scales SCALE,...]
       [--rest-angle-offsets DEG,...]
+  python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -36,6 +37,11 @@ Each row reports rest clearance (flat and out-tilted faces), first-touch swing
 to the out-tilted half, required swing for the target depth, whether required
 swing lies inside the existing 11-15 deg firmware/docs tuning range, and the
 wall-direction force projection (F_t * sin phi) at the required swing.
+
+The seating-error sweep holds the other inputs nominal and rotates the whole
+arm by -3 to +3 deg in 1 deg steps. Positive error increases the upper spoke's
+angle from -Y and decreases the lower spoke's angle from -Y. Both pads use
+the same nominal target press depth.
 
 Force (three different quantities; do not read one as another). Frame: shaft axis X,
 pad centre at (Y, Z) = (-R cos phi, R sin phi) from the shaft, pad = disc of radius
@@ -81,6 +87,7 @@ DEFAULT_FOAM_TAPES = "0,0.5,1"      # mm under bracket (docs/LIGHT_SWITCH.md 0 t
 DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm normal)
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
+SEATING_ERRORS = range(-3, 4)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
@@ -280,6 +287,38 @@ def _fmt_num(value):
     return f"{value:.2f}"
 
 
+def print_table(headers, rows):
+    widths = [max(len(header), *(len(row[i]) for row in rows)) for i, header in enumerate(headers)]
+    print("| " + " | ".join(header.rjust(width) for header, width in zip(headers, widths)) + " |")
+    print("| " + " | ".join("-" * width for width in widths) + " |")
+    for row in rows:
+        print("| " + " | ".join(cell.rjust(width) for cell, width in zip(row, widths)) + " |")
+
+
+def print_seating_error_sweep(nominal, swing):
+    target_y = front_y(nominal, swing)
+    upper_rows = sweep_rows(nominal, target_y, (0,), (0,), (0,), (1,), SEATING_ERRORS)
+    lower_rows = sweep_rows(nominal, target_y, (0,), (0,), (0,), (1,), [-error for error in SEATING_ERRORS])
+
+    print("Two-spoke arm seating error at nominal geometry (descriptive analysis).")
+    print(f"Grid: {SEATING_ERRORS.start:+d} to {SEATING_ERRORS[-1]:+d} deg in {SEATING_ERRORS.step} deg steps.")
+    print("Positive error rotates the upper pad farther from the wall at rest and the lower pad closer.")
+    print(f"Both pads target {TILTED_FACE - target_y:.2f} mm of press depth into the out-tilted half "
+          f"(nominal depth at {swing:g} deg swing).")
+    print("Required swing is measured from the seated rest position toward the wall. "
+          f"The existing tuning range is {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg.")
+    print("Negative swing means the pad is already past the target at rest.\n")
+
+    headers = ("error (deg)", "upper flat (mm)", "upper tilted (mm)", "upper swing (deg)",
+               "lower flat (mm)", "lower tilted (mm)", "lower swing (deg)")
+    table_rows = [
+        (_fmt_signed(error), *(_fmt_num(row[key]) for row in (upper, lower)
+                               for key in ("rest_flat", "rest_tilt", "req_swing")))
+        for error, upper, lower in zip(SEATING_ERRORS, upper_rows, lower_rows)
+    ]
+    print_table(headers, table_rows)
+
+
 def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
                 rest_angle_offsets=(0.0,), show_rest=False):
     target_y = front_y(nominal, swing)
@@ -334,11 +373,7 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
             "yes" if row["in_tuned_range"] else "no",
             _fmt_num(row["wall_force"]),
         ))
-    widths = [max(len(headers[i]), *(len(r[i]) for r in table_rows)) for i in range(len(headers))]
-    print("| " + " | ".join(headers[i].rjust(widths[i]) for i in range(len(headers))) + " |")
-    print("| " + " | ".join("-" * widths[i] for i in range(len(headers))) + " |")
-    for r in table_rows:
-        print("| " + " | ".join(r[i].rjust(widths[i]) for i in range(len(headers))) + " |")
+    print_table(headers, table_rows)
 
     in_count = sum(1 for row in rows if row["in_tuned_range"])
     print(f"\nSummary: {in_count} / {len(rows)} combinations keep required swing inside "
@@ -356,6 +391,8 @@ def main(argv=None):
     parser.add_argument("--swing", default="11", help="press swing for depth/target depth, deg (default 11)")
     parser.add_argument("--sweep", action="store_true",
                         help="print a descriptive unit-variation parameter sweep table")
+    parser.add_argument("--seating-error-sweep", action="store_true",
+                        help="sweep nominal arm seating error from -3 to +3 deg in 1 deg steps")
     parser.add_argument("--shaft-offsets", default=None,
                         help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
     parser.add_argument("--foam-tapes", default=None,
@@ -379,6 +416,8 @@ def main(argv=None):
                        "--rest-angle-offsets require --sweep\n")
     if args.sweep and (args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --delta/--delta-deg apply to single-input mode, not --sweep\n")
+    if args.seating_error_sweep and (args.sweep or args.delta is not None or args.delta_deg is not None):
+        parser.exit(2, "INVALID: --seating-error-sweep cannot be combined with --sweep or --delta/--delta-deg\n")
 
     swing = positive(args.swing, "--swing", parser)
     try:
@@ -386,9 +425,16 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
+    if (args.sweep or args.seating_error_sweep) and swing > nominal["spoke_angle"]:
+        parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.seating_error_sweep:
+        try:
+            print_seating_error_sweep(nominal, swing)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+
     if args.sweep:
-        if swing > nominal["spoke_angle"]:
-            parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
         shaft_offsets = parse_number_list(
             DEFAULT_SHAFT_OFFSETS if args.shaft_offsets is None else args.shaft_offsets,
             "--shaft-offsets", parser, allow_negative=True, allow_zero=True,
