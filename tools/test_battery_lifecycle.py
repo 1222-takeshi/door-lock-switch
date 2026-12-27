@@ -1343,6 +1343,53 @@ int main() {
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("INVALID: --timer-wake-duration-s", out.stderr)
 
+    def test_storage_period_reports_both_profiles_alongside_existing_views(self):
+        args = ("--profile", "nimh", "--year-profile", "--sleep-ma", "0.2", "--light-presses", "4",
+                "--notifications", "24", "--lock-cycles", "2", "--derating-nimh-pct-at-0c", "10",
+                "--alkaline-self-discharge-pct-per-month", "0.25", "--nimh-self-discharge-pct-per-month", "1.25")
+        baseline = run_cli(*args)
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        zero = run_cli(*args, "--storage-months", "0")
+        self.assertEqual(zero.returncode, 0, zero.stderr)
+        self.assertEqual(zero.stdout, baseline.stdout)
+
+        result = run_cli(*args, "--storage-months", "12", "--storage-months", "0",
+                         "--storage-months", "6", "--storage-months", "3", "--storage-months", "3.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report, storage = result.stdout.split("\nStorage period", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates from assumptions", storage)
+        self.assertIn("0.0272727 mA", storage)
+        self.assertIn("Alkaline AA x4 (0.25%/month) | NiMH AA x5 (1.25%/month)", storage)
+        self.assertEqual([line.strip() for line in storage.splitlines() if "% |" in line], [
+            "0 | 100.00% | 100.00%",
+            "3 | 96.30% | 93.15%",
+            "6 | 92.61% | 86.30%",
+            "12 | 85.22% | 72.60%",
+        ])
+
+    def test_storage_period_uses_divider_inputs_and_clamps_depleted_packs(self):
+        result = run_cli("--storage-months", "0.5", "--storage-months", "100",
+                         "--divider-top-ohm", "110000", "--divider-bottom-ohm", "90000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("0.03 mA", result.stdout.split("\nStorage period", 1)[1])
+        self.assertIn("0.5 | 99.46% | 99.43%", result.stdout)
+        self.assertIn("100 | 0.00% | 0.00%", result.stdout)
+
+        for current, expected in (("0.05", "98.20% | 98.11%"), ("0", "100.00% | 100.00%")):
+            with self.subTest(current=current):
+                result = run_cli("--storage-months", "1", "--divider-drain", "--divider-drain-ma", current)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"1 | {expected}", result.stdout)
+
+    def test_storage_period_rejects_invalid_months(self):
+        for bad in ("-1", "NaN", "Infinity", "abc", "1e12"):
+            with self.subTest(bad=bad):
+                result = run_cli(f"--storage-months={bad}")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("INVALID: --storage-months", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):

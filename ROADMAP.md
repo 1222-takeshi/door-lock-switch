@@ -40,6 +40,7 @@ notify-only.
 ## M3 - Battery estimation validation (Issue #6)
 
 - [x] Compose the existing lifecycle assumptions in a year-profile estimate (Issue #315)
+- [x] Estimate starting battery percentages after storage (Issue #335)
 - [ ] Log pack voltage over real use and compare the estimate against the
   actual service life; tune the curve/consumption constants
 
