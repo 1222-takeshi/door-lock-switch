@@ -6,6 +6,7 @@
       [--print-tols MM,...] [--torque-scales SCALE,...]
       [--rest-angle-offsets DEG,...]
   python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -43,6 +44,10 @@ arm by -3 to +3 deg in 1 deg steps. Positive error increases the upper spoke's
 angle from -Y and decreases the lower spoke's angle from -Y. Both pads use
 the same nominal target press depth.
 
+The adhesive pad tilt sweep uses the wall bracket's pad height to model a
+linear wall-normal offset, and compares the default grid with and without
+per-unit seating cancellation at the center of the adhesive pad.
+
 Force (three different quantities; do not read one as another). Frame: shaft axis X,
 pad centre at (Y, Z) = (-R cos phi, R sin phi) from the shaft, pad = disc of radius
 pad_r + felt in the YZ plane, rocker face = plane Y = const. A disc touches that plane
@@ -68,7 +73,7 @@ is written or rendered. Exit 0 on success, 2 on unreadable CAD or invalid option
 import argparse
 from decimal import Decimal, DecimalException
 from itertools import product
-from math import acos, asin, cos, degrees, isfinite, radians, sin
+from math import acos, asin, cos, degrees, isfinite, radians, sin, tan
 from pathlib import Path
 import re
 import sys
@@ -88,17 +93,20 @@ DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm norm
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 SEATING_ERRORS = range(-3, 4)
+PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets")
 
 
-def read_inputs(sweep=False):
+def read_inputs(sweep=False, *, pad_tilt=False):
     values = {}
     for fname, names in SOURCES:
         if sweep and fname == "wall_bracket.scad":
             names += ("shaft_offset_y",)
+        if pad_tilt and fname == "wall_bracket.scad":
+            names += ("pad_h",)
         text = (CAD / fname).read_text()
         for name in names:
             found = re.findall(rf"^{name}\s*=\s*(-?\d+(?:\.\d+)?)\s*;", text, re.M)
@@ -236,12 +244,14 @@ def print_force(v, swing):
 
 
 def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales,
-               rest_angle_offsets=(0.0,)):
+               rest_angle_offsets=(0.0,), *, cancel_seating=False):
     rows = []
     for shaft_off, foam, print_tol, torque_scale, rest_angle_off in product(
         shaft_offsets, foam_tapes, print_tols, torque_scales, rest_angle_offsets
     ):
-        shaft_y = nominal["shaft_y"] - shaft_off + foam + print_tol
+        shaft_y = nominal["shaft_y"]
+        if not cancel_seating:
+            shaft_y = shaft_y - shaft_off + foam + print_tol
         if not isfinite(shaft_y):
             raise ValueError("combined shaft, foam and print offsets overflow")
         spoke_angle = nominal["spoke_angle"] + rest_angle_off
@@ -319,6 +329,53 @@ def print_seating_error_sweep(nominal, swing):
     print_table(headers, table_rows)
 
 
+def swing_range(rows):
+    reachable = [row["req_swing"] for row in rows if row["req_swing"] is not None]
+    if not reachable:
+        return "n/a"
+    span = f"{_fmt_num(min(reachable))} to {_fmt_num(max(reachable))}"
+    unreachable = len(rows) - len(reachable)
+    if unreachable:
+        span += f" ({unreachable}/{len(rows)} unreachable)"
+    return span
+
+
+def print_pad_tilt_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales):
+    pad_height = nominal["pad_h"]
+    if not isfinite(pad_height) or pad_height <= 0:
+        raise ValueError("pad_h must be finite and positive")
+    target_y = front_y(nominal, swing)
+    table_rows = []
+    for tilt in PAD_TILTS:
+        edge_shift = pad_height / 2 * tan(radians(tilt))
+        offsets = (-edge_shift, edge_shift) if tilt else (0.0,)
+        ranges = []
+        for cancel_seating in (False, True):
+            rows = []
+            for offset in offsets:
+                shifted = dict(nominal, shaft_y=nominal["shaft_y"] + offset)
+                rows.extend(sweep_rows(shifted, target_y, shaft_offsets, foam_tapes,
+                                       print_tols, torque_scales, cancel_seating=cancel_seating))
+            ranges.append(swing_range(rows))
+        table_rows.append((f"{tilt:g}", _fmt_num(edge_shift), *ranges))
+
+    grid_size = len(shaft_offsets) * len(foam_tapes) * len(print_tols) * len(torque_scales)
+    print("Wall bracket adhesive pad tilt and seating offset (descriptive analysis).")
+    print(f"Tilt grid spans {PAD_TILTS[0]:g} to {PAD_TILTS[-1]:g} deg in {PAD_TILTS[1]:g} deg steps.")
+    print(f"Each case uses the default {grid_size}-row grid at each sampled pad position with zero rest-angle offset.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {swing:g} deg swing).")
+    print(f"Model: tilt across the {pad_height:g} mm CAD pad height adds z * tan(tilt) to effective shaft_y, "
+          "where z is height from the pad center.")
+    print("Without cancellation the residual is -shaft_off + foam + print + z * tan(tilt). "
+          "Full seating cancellation removes -shaft_off + foam + print at the pad center.")
+    print("The model applies an equivalent Y translation at each edge and holds the arm angles fixed. "
+          "At zero tilt the edges coincide in offset.")
+    print("Ranges use reachable edge samples. n/a means every sample is unreachable.\n")
+    print_table(("tilt (deg)", "edge shift +/- (mm)", "swing without cancellation (deg)",
+                 "swing with cancellation (deg)"), table_rows)
+
+
 def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
                 rest_angle_offsets=(0.0,), show_rest=False):
     target_y = front_y(nominal, swing)
@@ -393,6 +450,8 @@ def main(argv=None):
                         help="print a descriptive unit-variation parameter sweep table")
     parser.add_argument("--seating-error-sweep", action="store_true",
                         help="sweep nominal arm seating error from -3 to +3 deg in 1 deg steps")
+    parser.add_argument("--pad-tilt-sweep", action="store_true",
+                        help="compare adhesive pad tilt across the default sweep grid with and without seating cancellation")
     parser.add_argument("--shaft-offsets", default=None,
                         help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
     parser.add_argument("--foam-tapes", default=None,
@@ -418,14 +477,18 @@ def main(argv=None):
         parser.exit(2, "INVALID: --delta/--delta-deg apply to single-input mode, not --sweep\n")
     if args.seating_error_sweep and (args.sweep or args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --seating-error-sweep cannot be combined with --sweep or --delta/--delta-deg\n")
+    if args.pad_tilt_sweep and (args.sweep or args.seating_error_sweep
+                               or args.delta is not None or args.delta_deg is not None):
+        parser.exit(2, "INVALID: --pad-tilt-sweep cannot be combined with --sweep, --seating-error-sweep, "
+                       "or --delta/--delta-deg\n")
 
     swing = positive(args.swing, "--swing", parser)
     try:
-        nominal = read_inputs(sweep=args.sweep)
+        nominal = read_inputs(sweep=args.sweep or args.pad_tilt_sweep, pad_tilt=args.pad_tilt_sweep)
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
-    if (args.sweep or args.seating_error_sweep) and swing > nominal["spoke_angle"]:
+    if (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.seating_error_sweep:
         try:
@@ -434,7 +497,7 @@ def main(argv=None):
             parser.exit(2, f"INVALID: {error}\n")
         return 0
 
-    if args.sweep:
+    if args.sweep or args.pad_tilt_sweep:
         shaft_offsets = parse_number_list(
             DEFAULT_SHAFT_OFFSETS if args.shaft_offsets is None else args.shaft_offsets,
             "--shaft-offsets", parser, allow_negative=True, allow_zero=True,
@@ -456,8 +519,11 @@ def main(argv=None):
             "--rest-angle-offsets", parser, allow_negative=True, allow_zero=True,
         )
         try:
-            print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
-                        rest_angle_offsets, show_rest=args.rest_angle_offsets is not None)
+            if args.pad_tilt_sweep:
+                print_pad_tilt_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales)
+            else:
+                print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
+                            rest_angle_offsets, show_rest=args.rest_angle_offsets is not None)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0

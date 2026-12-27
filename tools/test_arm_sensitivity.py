@@ -18,7 +18,7 @@ def parse_sweep_table(text):
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] in ("shaft_off (mm)", "error (deg)") or set(cells[0]) == {"-"}:
+        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -254,6 +254,25 @@ class ArmSensitivityTest(unittest.TestCase):
             self.assertEqual(row[6:], ["n/a", "n/a", "no", "n/a"])
         self.assertIn("n/a means no angle places the pad at that face or target", out.stdout)
 
+    def test_pad_tilt_sweep_combines_adhesive_tilt_and_seating(self):
+        out = run("--pad-tilt-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("default 81-row grid", out.stdout)
+        self.assertIn("80 mm CAD pad height", out.stdout)
+        baseline = [float(row[7]) for row in parse_sweep_table(run("--sweep").stdout)]
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual([row[0] for row in rows], ["0", "0.25", "0.5", "0.75", "1"])
+        self.assertEqual(rows[0][1:], ["0.00", f"{min(baseline):.2f} to {max(baseline):.2f}",
+                                       "11.00 to 11.00"])
+        self.assertEqual(rows[-1][1:], ["0.70", "3.12 to 27.18", "8.34 to 13.86"])
+
+    def test_pad_tilt_sweep_counts_unreachable_edges_at_deeper_target(self):
+        out = run("--pad-tilt-sweep", "--swing", "45")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows[0][-1], "45.00 to 45.00")
+        self.assertEqual(rows[-1][-1], "31.69 to 31.69 (81/162 unreachable)")
+
     def test_sweep_invalid_options(self):
         cases = (
             ("--shaft-offsets", "0"),                  # missing --sweep
@@ -265,6 +284,11 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--seating-error-sweep", "--delta", "1"),  # single-input option
             ("--seating-error-sweep", "--foam-tapes", "1"),  # nominal geometry only
             ("--seating-error-sweep", "--swing", "50"), # exceeds nominal spoke_angle 45
+            ("--pad-tilt-sweep", "--sweep"),
+            ("--pad-tilt-sweep", "--seating-error-sweep"),
+            ("--pad-tilt-sweep", "--delta-deg", "1"),
+            ("--pad-tilt-sweep", "--shaft-offsets", "0"),
+            ("--pad-tilt-sweep", "--swing", "50"),
             ("--sweep", "--delta", "1"),               # single-input option in sweep mode
             ("--sweep", "--delta-deg", "1"),           # single-input option in sweep mode
             ("--sweep", "--swing", "50"),              # exceeds nominal spoke_angle 45
