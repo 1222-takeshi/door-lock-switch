@@ -251,11 +251,12 @@ class ArmSensitivityTest(unittest.TestCase):
         out = run("--monte-carlo")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(run("--monte-carlo").stdout, out.stdout)
-        self.assertIn("Seed 351, 10000 draws", out.stdout)
-        self.assertIn("Analysis inputs", out.stdout)
-        self.assertIn("Inside the 11-15 deg tuning window: 3035/10000 draws (30.35%)", out.stdout)
-        self.assertIn("Unreachable target: 0/10000 draws", out.stdout)
-        self.assertEqual(parse_sweep_table(out.stdout), [
+        baseline = out.stdout.split("\nMitigated Monte Carlo reach", 1)[0]
+        self.assertIn("Seed 351, 10000 draws", baseline)
+        self.assertIn("Analysis inputs", baseline)
+        self.assertIn("Inside the 11-15 deg tuning window: 3035/10000 draws (30.35%)", baseline)
+        self.assertIn("Unreachable target: 0/10000 draws", baseline)
+        self.assertEqual(parse_sweep_table(baseline), [
             ["Axis", "Minimum", "Maximum"],
             ["Shaft offset (mm)", "-1", "1"],
             ["Foam thickness (mm)", "0", "1"],
@@ -265,6 +266,19 @@ class ArmSensitivityTest(unittest.TestCase):
             ["Upper rest-angle error (deg)", "-3", "3"],
             ["Min", "Q1", "Median", "Q3", "Max"],
             ["0.17", "11.98", "15.10", "18.59", "36.76"],
+        ])
+
+    def test_monte_carlo_reports_full_seating_cancellation_on_the_same_draws(self):
+        out = run("--monte-carlo")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        _, heading, mitigated = out.stdout.partition("\nMitigated Monte Carlo reach")
+        self.assertTrue(heading)
+        self.assertIn("#216", mitigated)
+        self.assertIn("Inside the 11-15 deg tuning window: 3973/10000 draws (39.73%)", mitigated)
+        self.assertIn("Unreachable target: 0/10000 draws", mitigated)
+        self.assertEqual(parse_sweep_table(mitigated), [
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["2.76", "10.45", "12.97", "15.58", "25.87"],
         ])
 
     def test_documented_nominals(self):

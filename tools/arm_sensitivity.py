@@ -718,11 +718,17 @@ def print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets):
     print_table(headers, table_rows)
 
 
-def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest):
+def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest, *, cancel_seating=False):
     edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
     varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
     # Plate protrusion has the same effect on spacing as shaft offset.
-    row, = sweep_rows(varied, target_y, (shaft + plate,), (foam,), (0,), (1,), (rest,))
+    if cancel_seating:
+        # Apply plate protrusion outside the bracket displacement cancelled by #216.
+        varied["shaft_y"] -= plate
+    else:
+        shaft += plate
+    row, = sweep_rows(varied, target_y, (shaft,), (foam,), (0,), (1,), (rest,),
+                      cancel_seating=cancel_seating)
     return row
 
 
@@ -793,6 +799,24 @@ def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axi
                      "Full-press margin loss (deg)"), [row for _, row in contributions])
 
 
+def print_monte_carlo_summary(swings):
+    reachable = [swing for swing in swings if swing is not None]
+    in_window = sum(map(in_tuned_range, reachable))
+    draws = len(swings)
+
+    summary = (None,) * 5
+    if len(reachable) >= 2:
+        summary = (min(reachable), *quantiles(reachable, method="inclusive"), max(reachable))
+    elif reachable:
+        summary = (reachable[0],) * 5
+
+    print(f"Inside the {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg tuning window: "
+          f"{in_window}/{draws} draws ({in_window / draws:.2%}).")
+    print(f"Unreachable target: {draws - len(reachable)}/{draws} draws.")
+    print("Required swing (deg) across reachable draws, with linearly interpolated quartiles:")
+    print_table(("Min", "Q1", "Median", "Q3", "Max"), [tuple(map(_fmt_num, summary))])
+
+
 def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
@@ -807,20 +831,12 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
         ("Upper rest-angle error (deg)", min(SEATING_ERRORS), max(SEATING_ERRORS)),
     )
     rng = Random(MONTE_CARLO_SEED)
-    reachable = []
-    in_window = 0
+    baseline, mitigated = [], []
     for _ in range(MONTE_CARLO_DRAWS):
         inputs = [rng.uniform(low, high) for _, low, high in axes]
-        row = combined_reach(nominal, target_y, *inputs)
-        if row["req_swing"] is not None:
-            reachable.append(row["req_swing"])
-        in_window += row["in_tuned_range"]
-
-    summary = (None,) * 5
-    if len(reachable) >= 2:
-        summary = (min(reachable), *quantiles(reachable, method="inclusive"), max(reachable))
-    elif reachable:
-        summary = (reachable[0],) * 5
+        for cancel_seating, swings in ((False, baseline), (True, mitigated)):
+            row = combined_reach(nominal, target_y, *inputs, cancel_seating=cancel_seating)
+            swings.append(row["req_swing"])
 
     print("Two-spoke arm Monte Carlo reach (descriptive analysis).")
     print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws. "
@@ -832,11 +848,13 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
           "the model uses no seating cancellation.")
     print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
           f"(nominal depth at {TUNED_SWING_MIN:g} deg swing).")
-    print(f"Inside the {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg tuning window: "
-          f"{in_window}/{MONTE_CARLO_DRAWS} draws ({in_window / MONTE_CARLO_DRAWS:.2%}).")
-    print(f"Unreachable target: {MONTE_CARLO_DRAWS - len(reachable)}/{MONTE_CARLO_DRAWS} draws.")
-    print("Required swing (deg) across reachable draws, with linearly interpolated quartiles:")
-    print_table(("Min", "Q1", "Median", "Q3", "Max"), [tuple(map(_fmt_num, summary))])
+    print_monte_carlo_summary(baseline)
+
+    print("\nMitigated Monte Carlo reach with #216 bracket seating cancellation (same draws).")
+    print("Full seating cancellation removes the shaft offset and foam thickness displacement "
+          "at the bracket center, with nominal print offset. Felt compression, pad tilt, "
+          "plate protrusion and rest-angle error still contribute to required swing.")
+    print_monte_carlo_summary(mitigated)
 
 
 def print_arm_radius_sweep(nominal, swing):
