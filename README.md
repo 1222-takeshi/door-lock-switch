@@ -17,6 +17,12 @@ Built around an ESP32 and 3D-printed mounts (FLASHFORGE Adventurer 3).
    free - it can never lock the resident out.
 4. Lock completion is detected (end-of-travel switch), not assumed.
 
+How the lock mechanism is meant to meet items 1-3 (a one-way adapter that
+is not coupled to the knob at rest; an unpowered MG946R alone resists
+being turned by hand) is in [docs/THUMB_TURN_STUDY.md](docs/THUMB_TURN_STUDY.md).
+For the light-switch pusher, item 2 is met by clearance at the rest
+position ([docs/LIGHT_SWITCH.md](docs/LIGHT_SWITCH.md)).
+
 ## Hardware
 
 | Role | Part |
