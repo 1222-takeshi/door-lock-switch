@@ -660,6 +660,8 @@ after STOP.
 - [Offset mitigation study (#216)](OFFSET_MITIGATION.md#per-unit-results-81-rows-per-option) compares how shims, bracket seating, and rest angle affect required swing and rest clearance.
 - [Combined stack (#220)](OFFSET_MITIGATION.md#combined-variation-at-the-grid-corners-issue-220) shows how full seating compensation brings all eight modeled shaft-offset, foam-thickness, and print-tolerance corners back to nominal swing.
 - [Foam ageing sweep (#228)](OFFSET_MITIGATION.md#foam-compression-with-ageing-issue-228) shows how thinner modeled foam reduces both required swing and rest clearance.
+- [Adhesive pad tilt sweep (#254)](OFFSET_MITIGATION.md#adhesive-pad-tilt-and-seating-offset-issue-254) shows how tilt leaves a spread in required swing even when seating compensation cancels the offset at the pad midpoint.
+- [Horn spline seating sweep (#266)](OFFSET_MITIGATION.md#horn-spline-seating-and-shaft-offset-issue-266) shows how seating the horn one tooth off gives one pad negative rest clearance and pushes the other pad's required swing above the tuning window at every tested shaft offset.
 
 ### Exit evidence
 
