@@ -678,6 +678,54 @@ int main() {
         self.assertEqual(zero.returncode, 0, zero.stderr)
         self.assertEqual(zero.stdout, baseline.stdout)
 
+    def test_cli_combined_spread_uses_documented_assumptions_for_every_scenario(self):
+        baseline = run_cli()
+        spread = run_cli("--combined-spread")
+        self.assertEqual(spread.returncode, 0, spread.stderr)
+        report, table = spread.stdout.split("\nCombined adverse/favourable spread", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates only", table)
+        self.assertIn("1.0 mA board sleep", table)
+        self.assertIn("0.0272727 mA estimated divider drain", table)
+        self.assertIn("0.1 mA total sleep", table)
+        self.assertIn("0.25%/month", table)
+        self.assertIn("1.25%/month", table)
+        self.assertIn("Profile | Adverse | Nominal | Favourable", table)
+
+        c = self.constants
+        expected_rows = []
+        for scenario in bl.default_scenarios(c):
+            for profile, monthly, winter, summer in (
+                (c.alkaline, Decimal("0.25"), Decimal(20), Decimal(5)),
+                (c.nimh, Decimal("1.25"), Decimal(10), Decimal(3)),
+            ):
+                adverse = bl.simulate_lifecycle(
+                    replace(profile, self_discharge_pct_per_month=monthly),
+                    replace(scenario, sleep_ma=max(bl.SLEEP_SENSITIVITY_MA),
+                            divider_drain_ma=bl.divider_standing_drain_ma()),
+                    c, temperature_derating_pct=winter,
+                )
+                nominal = bl.simulate_lifecycle(profile, scenario, c)
+                favourable = bl.simulate_lifecycle(
+                    profile, replace(scenario, sleep_ma=min(bl.SLEEP_SENSITIVITY_MA)),
+                    c, temperature_derating_pct=summer,
+                )
+                days = [f"{r.days_to_low} / {r.days_to_replace}" for r in (adverse, nominal, favourable)]
+                expected_rows.append(" | ".join((scenario.name, profile.label, *days)))
+        rows = [line.strip() for line in table.splitlines() if " / " in line and " | " in line]
+        self.assertEqual(rows, expected_rows)
+
+    def test_cli_combined_spread_keeps_custom_usage_and_nominal_options(self):
+        args = ("--profile", "nimh", "--timer-wakes", "0", "--light-presses", "0",
+                "--notifications", "4", "--derating-nimh-pct-at-0c", "20")
+        spread = run_cli(*args, "--combined-spread")
+        self.assertEqual(spread.returncode, 0, spread.stderr)
+        report, table = spread.stdout.split("\nCombined adverse/favourable spread", 1)
+        self.assertEqual(report, run_cli(*args).stdout)
+        self.assertIn("Custom scenario | NiMH AA x5 |", table)
+        self.assertIn("| unbounded / unbounded |", table)
+        self.assertNotIn("Alkaline AA x4", table)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):

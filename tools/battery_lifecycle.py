@@ -5,6 +5,7 @@
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
+                                     [--combined-spread]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -26,6 +27,9 @@ divider share versus board share. By default (or with a zero component),
 --sleep-ma is the total sleep input. With a separate divider component,
 --sleep-ma is the board-only input and the model adds the divider current.
 --divider-drain uses the nominal estimate; --divider-drain-ma overrides it.
+
+--combined-spread compares the main report's nominal result with the U4 grid
+endpoints and the self-discharge and seasonal examples in docs/POWER_BUDGET.md.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -57,6 +61,12 @@ DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
 SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
 MAX_SELF_DISCHARGE_PCT = Decimal(100)
 DERATING_TEMPERATURES_C = (0, 40)
+# Example assumptions from docs/POWER_BUDGET.md, used only in the combined view.
+EXAMPLE_SELF_DISCHARGE_PCT_PER_MONTH = {"alkaline": Decimal("0.25"), "nimh": Decimal("1.25")}
+EXAMPLE_TEMPERATURE_DERATING_PCT = {
+    "alkaline": (Decimal(20), Decimal(5)),
+    "nimh": (Decimal(10), Decimal(3)),
+}
 MAX_CLI_VALUE = Decimal("1000000000")
 DAY_LOOP_THRESHOLD = 50000
 
@@ -648,10 +658,56 @@ def _format_temperature_sensitivity(scenario, results, constants, derating_by_pr
             result = (simulate_lifecycle(profile, scenario, constants, temperature_derating_pct=rate)
                       if rate else nominal)
             variants.append(result)
-        days = ["unbounded / unbounded" if result.days_to_low is None
-                else f"{result.days_to_low} / {result.days_to_replace}" for result in variants]
+        days = [_format_transition_days(result) for result in variants]
         lines.append("    " + " | ".join([profile.label, *days]))
     return lines
+
+
+def _format_transition_days(result):
+    if result.days_to_low is None:
+        return "unbounded / unbounded"
+    return f"{result.days_to_low} / {result.days_to_replace}"
+
+
+def _format_combined_spread(results_by_scenario, constants, profiles):
+    high_sleep = max(SLEEP_SENSITIVITY_MA)
+    low_sleep = min(SLEEP_SENSITIVITY_MA)
+    divider_ma = divider_standing_drain_ma()
+    winter, summer = DERATING_TEMPERATURES_C
+    lines = [
+        "Combined adverse/favourable spread (estimates only) — Low / Replace (days)",
+        "  Assumptions from the U4 sleep-current grid and docs/POWER_BUDGET.md:",
+        f"  Adverse uses {high_sleep} mA board sleep plus {_fmt_estimated_drain(divider_ma)} mA estimated divider drain, "
+        f"example self-discharge and winter derating ({winter} °C).",
+        "  Nominal uses the main report's sleep, divider and self-discharge inputs at 20–25 °C.",
+        f"  Favourable uses {low_sleep} mA total sleep with no separate divider component, "
+        f"self-discharge off and summer derating ({summer} °C).",
+    ]
+    for profile in profiles:
+        monthly = EXAMPLE_SELF_DISCHARGE_PCT_PER_MONTH[profile.key]
+        cold, warm = EXAMPLE_TEMPERATURE_DERATING_PCT[profile.key]
+        lines.append(f"  {profile.label} assumptions: adverse {monthly}%/month and {cold}% derating, "
+                     f"favourable 0%/month and {warm}% derating.")
+
+    lines.append("    Scenario | Profile | Adverse | Nominal | Favourable")
+    for scenario, results in results_by_scenario:
+        adverse_scenario = replace(scenario, sleep_ma=high_sleep, divider_drain_ma=divider_ma)
+        favourable_scenario = replace(scenario, sleep_ma=low_sleep, divider_drain_ma=Decimal(0))
+        for nominal in results:
+            profile = nominal.profile
+            monthly = EXAMPLE_SELF_DISCHARGE_PCT_PER_MONTH[profile.key]
+            cold, warm = EXAMPLE_TEMPERATURE_DERATING_PCT[profile.key]
+            adverse = simulate_lifecycle(
+                replace(profile, self_discharge_pct_per_month=monthly), adverse_scenario,
+                constants, temperature_derating_pct=cold,
+            )
+            favourable = simulate_lifecycle(
+                replace(profile, self_discharge_pct_per_month=Decimal(0)), favourable_scenario,
+                constants, temperature_derating_pct=warm,
+            )
+            days = [_format_transition_days(result) for result in (adverse, nominal, favourable)]
+            lines.append("    " + " | ".join([scenario.name, profile.label, *days]))
+    return "\n".join(lines)
 
 
 def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_drain_ma=Decimal(0),
@@ -811,6 +867,8 @@ def main(argv=None):
                         help="custom scenario: WiFi notifications per day once Low/Replace (>= 0; default 0)")
     parser.add_argument("--lock-cycles", default=None,
                         help="custom scenario: lock cycles per day (>= 0; default 0, lock on hold)")
+    parser.add_argument("--combined-spread", action="store_true",
+                        help="append adverse, nominal and favourable estimates using documented assumptions")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
@@ -864,6 +922,8 @@ def main(argv=None):
     ]
     print(format_report(results_by_scenario, constants, profiles, sleep_ma,
                         divider_drain_ma=divider_drain_ma, derating_by_profile=derating_by_profile))
+    if args.combined_spread:
+        print("\n" + _format_combined_spread(results_by_scenario, constants, profiles))
     return 0
 
 
