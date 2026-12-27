@@ -21,6 +21,7 @@
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
+  python3 tools/arm_sensitivity.py --monte-carlo
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -93,7 +94,9 @@ from decimal import Decimal, DecimalException
 from itertools import product
 from math import acos, asin, cos, degrees, isfinite, radians, sin, tan
 from pathlib import Path
+from random import Random
 import re
+from statistics import quantiles
 import sys
 
 CAD = Path(__file__).resolve().parent.parent / "cad/light_switch"
@@ -123,6 +126,8 @@ SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 COMPRESSED_FELT_THICKNESSES = (1.5, 1.0)
+MONTE_CARLO_SEED = 351
+MONTE_CARLO_DRAWS = 10_000
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
@@ -713,6 +718,14 @@ def print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets):
     print_table(headers, table_rows)
 
 
+def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest):
+    edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
+    varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
+    # Plate protrusion has the same effect on spacing as shaft offset.
+    row, = sweep_rows(varied, target_y, (shaft + plate,), (foam,), (0,), (1,), (rest,))
+    return row
+
+
 def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axis_ranking=False):
     swing = TUNED_SWING_MIN
     target_y = front_y(nominal, swing)
@@ -728,10 +741,7 @@ def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axi
     )
 
     def evaluate(shaft, foam, felt, tilt_edge, plate, rest):
-        edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
-        varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
-        # Plate protrusion has the same effect on spacing as shaft offset.
-        row, = sweep_rows(varied, target_y, (shaft + plate,), (foam,), (0,), (1,), (rest,))
+        row = combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest)
         return row["touch_swing"], row["req_swing"]
 
     columns = []
@@ -781,6 +791,52 @@ def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axi
               "The model can give a different loss when axes vary together.\n")
         print_table(("Axis", "Nominal", "Adverse", "Required swing (deg)",
                      "Full-press margin loss (deg)"), [row for _, row in contributions])
+
+
+def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
+    target_y = front_y(nominal, TUNED_SWING_MIN)
+    tilt = max(PAD_TILTS)
+    axes = (
+        ("Shaft offset (mm)", min(shaft_offsets), max(shaft_offsets)),
+        ("Foam thickness (mm)", min(foam_tapes), max(foam_tapes)),
+        ("Remaining felt after compression (mm)", min(COMPRESSED_FELT_THICKNESSES), nominal["felt"]),
+        ("Pad tilt edge (deg)", -tilt, tilt),
+        ("Plate protrusion offset (mm)", min(plate_offsets), max(plate_offsets)),
+        ("Upper rest-angle error (deg)", min(SEATING_ERRORS), max(SEATING_ERRORS)),
+    )
+    rng = Random(MONTE_CARLO_SEED)
+    reachable = []
+    in_window = 0
+    for _ in range(MONTE_CARLO_DRAWS):
+        inputs = [rng.uniform(low, high) for _, low, high in axes]
+        row = combined_reach(nominal, target_y, *inputs)
+        if row["req_swing"] is not None:
+            reachable.append(row["req_swing"])
+        in_window += row["in_tuned_range"]
+
+    summary = (None,) * 5
+    if len(reachable) >= 2:
+        summary = (min(reachable), *quantiles(reachable, method="inclusive"), max(reachable))
+    elif reachable:
+        summary = (reachable[0],) * 5
+
+    print("Two-spoke arm Monte Carlo reach (descriptive analysis).")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws. "
+          "Each draw combines independent uniform samples across all six axes.")
+    print("Analysis inputs from the existing studies:")
+    print_table(("Axis", "Minimum", "Maximum"),
+                [(label, f"{low:g}", f"{high:g}") for label, low, high in axes])
+    print("\nPositive pad tilt edge adds to shaft distance. Print offset and torque are nominal; "
+          "the model uses no seating cancellation.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {TUNED_SWING_MIN:g} deg swing).")
+    print(f"Inside the {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg tuning window: "
+          f"{in_window}/{MONTE_CARLO_DRAWS} draws ({in_window / MONTE_CARLO_DRAWS:.2%}).")
+    print(f"Unreachable target: {MONTE_CARLO_DRAWS - len(reachable)}/{MONTE_CARLO_DRAWS} draws.")
+    print("Required swing (deg) across reachable draws, with linearly interpolated quartiles:")
+    print_table(("Min", "Q1", "Median", "Q3", "Max"), [tuple(map(_fmt_num, summary))])
 
 
 def print_arm_radius_sweep(nominal, swing):
@@ -1001,10 +1057,17 @@ def main(argv=None):
                         help="compare nominal, adverse and favourable reach across studied endpoints")
     parser.add_argument("--axis-ranking", action="store_true",
                         help="append individual adverse-endpoint contributions to --worst-corner")
+    parser.add_argument("--monte-carlo", action="store_true",
+                        help="sample required swing with all six studied reach inputs varied together")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
         parser.exit(2, "INVALID: --axis-ranking requires --worst-corner\n")
+    if args.monte_carlo and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name != "monte_carlo"
+    ):
+        parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
     if args.bracket_creep_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
@@ -1136,14 +1199,16 @@ def main(argv=None):
         parser.exit(2, f"INVALID: --inverse-tuning uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
     sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
     try:
-        nominal = read_inputs(sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep or args.worst_corner)
+        nominal = read_inputs(
+            sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep or args.worst_corner or args.monte_carlo,
+        )
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
             or args.rocker_stiffness_sweep or args.torque_scale_sweep
-            or args.worst_corner or args.arm_flex_sweep
+            or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.command_lag_sweep or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.bracket_creep_sweep:
@@ -1196,15 +1261,18 @@ def main(argv=None):
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0
-    if args.worst_corner:
+    if args.worst_corner or args.monte_carlo:
         if swing != TUNED_SWING_MIN:
             parser.exit(2, f"INVALID: --worst-corner uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
         shaft_offsets = parse_number_list(DEFAULT_SHAFT_OFFSETS, "--shaft-offsets", parser)
         foam_tapes = parse_number_list(DEFAULT_FOAM_TAPES, "--foam-tapes", parser)
         plate_offsets = parse_number_list(DEFAULT_PLATE_OFFSETS, "--plate-offsets", parser)
         try:
-            print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets,
-                               axis_ranking=args.axis_ranking)
+            if args.monte_carlo:
+                print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets)
+            else:
+                print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets,
+                                   axis_ranking=args.axis_ranking)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0
