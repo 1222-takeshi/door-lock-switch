@@ -108,6 +108,13 @@ enum {
 using gpio_num_t = int;
 using esp_sleep_wakeup_cause_t = int;
 
+namespace {
+
+int doorSensorLevel = LOW;
+int doorSensorReads = 0;
+
+}  // namespace
+
 void pinMode(int, int) {}
 void analogReadResolution(int) {}
 void analogSetPinAttenuation(int, int) {}
@@ -293,7 +300,10 @@ void delay(uint32_t ms) {
 int digitalRead(int pin) {
   if (pin == PIN_LIGHT_BUTTON) return lightButtonHeld ? HIGH : LOW;
   if (pin == PIN_LOCK_BUTTON) return nowMs < lockButtonReleaseMs ? HIGH : LOW;
-  if (pin == PIN_DOOR_SENSOR) return LOW;
+  if (pin == PIN_DOOR_SENSOR) {
+    ++doorSensorReads;
+    return doorSensorLevel;
+  }
   assert(pin == PIN_LOCK_STATE);
   return HIGH;
 }
@@ -338,6 +348,8 @@ void resetFixture() {
   cutAt = CutAt::None;
   lightButtonHeld = false;
   lockButtonReleaseMs = 0;
+  doorSensorLevel = LOW;
+  doorSensorReads = 0;
   batteryAdcMilliVolts = 2700;
   adcReads = 0;
   ledBlinks = 0;
@@ -429,24 +441,31 @@ void runLightWake(bool upper, CutAt interruption = CutAt::None) {
   assert(g_consumedMah == consumedBefore + MAH_PER_LIGHT_PUSH);
 }
 
-void testLightWakeWithDoorOpen() {
-  resetFixture();
-  // The bench treats GPIO35 LOW as open. The harness already holds it low
-  // and models an unlocked lock. A GPIO33-only wake still presses the light
-  // rocker with the door open. The servo stub rejects any lock-servo attach.
-  assert(digitalRead(35) == LOW);
-  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
-  const uint32_t lockCyclesBefore = g_lockCycleCount;
+void testFirstBootLightWake(int doorLevel) {
+  for (const bool upperAlreadyIn : {false, true}) {
+    resetFixture();
+    doorSensorLevel = doorLevel;
+    rockerUpperIn = upperAlreadyIn;
+    assert(PIN_DOOR_SENSOR == 35);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);  // Unlocked.
 
-  startLightWake();
-  assert(wakeExt1Status == (1ULL << 33));
-  runLightWake(true);
+    // Inject only the light-button wake latch before the first setup().
+    startLightWake();
+    assert(wakeExt1Status == (1ULL << 33));
+    runLightWake(true);
 
-  assert(rockerUpperIn && rockerChanges == 1);
-  assert(g_lockCycleCount == lockCyclesBefore);
-  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
-  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
-  assert(wakeExt1Status == 0);  // The light button was released before setup.
+    // The lock guard is never reached on this wake, even with the door
+    // closed and unlocked. The servo stub rejects any lock-servo attach.
+    assert(doorSensorReads == 0);
+    assert(g_lockCycleCount == 0);
+    assert(g_bootCount == 1 && g_lastBatteryPct == 100.0f);
+    // The RTC default gives an upper stroke and advances to lower even
+    // when upper was already in and the rocker did not move.
+    assert(rockerUpperIn && rockerChanges == (upperAlreadyIn ? 0u : 1u));
+    assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+    assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+    assert(wakeExt1Status == 0);  // The sleep stub only latches held buttons.
+  }
 }
 
 void testHeldLightButtonAcrossWakes() {
@@ -1115,7 +1134,8 @@ int main() {
   testMixedManualAndButtonSequence();
   testManualBurstsBetweenTaps();
   testManualToggleDuringOutboundStroke();
-  testLightWakeWithDoorOpen();
+  testFirstBootLightWake(LOW);   // GPIO35 tied to GND: door open.
+  testFirstBootLightWake(HIGH);  // GPIO35 tied high: door closed.
   testTimerWakeWithDoorOpenThenLightPress();
   testLockShortPressWithDoorOpenThenLightPress();
   testLockShortPressAtLowBatteryThenLightPress();
