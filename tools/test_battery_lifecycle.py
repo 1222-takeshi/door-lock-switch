@@ -1148,6 +1148,67 @@ int main() {
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("INVALID: --divider-ratio-error-pct", out.stderr)
 
+    def test_nominal_resistor_inputs_preserve_report_exactly(self):
+        nominal = ("--divider-top-ohm", "120000.000", "--divider-bottom-ohm", "1e5")
+        for options in (
+            (),
+            ("--sleep-ma", "0.2", "--divider-drain", "--combined-spread", "--year-profile",
+             "--divider-ratio-error-pct", "-2", "--divider-ratio-error-pct", "5"),
+            ("--sleep-ma", "0.01", "--divider-drain-ma", "0"),
+            ("--sleep-ma", "0.2", "--divider-drain-ma", "0.05"),
+        ):
+            with self.subTest(options=options):
+                baseline = run_cli(*options)
+                explicit = run_cli(*options, *nominal)
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(explicit.returncode, 0, explicit.stderr)
+                self.assertEqual(explicit.stdout, baseline.stdout)
+
+    def test_resistor_pair_recomputes_drain_and_ratio_sensitivity(self):
+        args = ("--divider-top-ohm", "131000", "--divider-bottom-ohm", "100000",
+                "--light-presses", "4", "--sleep-ma", "0.2")
+        result = run_cli(*args, "--divider-drain", "--combined-spread", "--divider-ratio-error-pct", "-2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("131k+100k = 231k, ratio 2.31, error +5% vs. 2.20", result.stdout)
+        self.assertIn("0.0259740 mA | 0.623377 mAh/day included separately", result.stdout)
+        self.assertIn("0.2 | 5.423377 | 146 / 207 | 139 / 197", result.stdout)
+        self.assertIn("Adverse uses 1.0 mA board sleep plus 0.0259740 mA", result.stdout)
+        self.assertIn("| -2% | 0% | +5% (resistor pair)", result.stdout)
+        self.assertIn("NiMH AA x5 | 6.0 | 37.2% (+11.2 pp) | 26.0% (+0.0 pp) | 9.1% (-16.9 pp)",
+                      result.stdout)
+        self.assertIn("Custom scenario | NiMH AA x5 | 139 / 197 (+0 / +0) | 139 / 197 (+0 / +0) "
+                      "| 68 / 142 (-71 / -55)", result.stdout)
+
+        total_sleep = run_cli(*args)
+        self.assertEqual(total_sleep.returncode, 0, total_sleep.stderr)
+        self.assertIn("Standing sleep drain: 0.2 mA (4.8 mAh/day)", total_sleep.stdout)
+        self.assertIn("0.0259740 mA | 0.623377 mAh/day excluded", total_sleep.stdout)
+        self.assertIn("total 0.2 mA (4.8 mAh/day)", total_sleep.stdout)
+        override = run_cli(*args, "--divider-drain", "--divider-drain-ma", "0.05")
+        self.assertEqual(override.returncode, 0, override.stderr)
+        self.assertIn("0.0259740 mA | 0.623377 mAh/day overridden", override.stdout)
+        self.assertIn("0.05 mA | 1.2 mAh/day included separately", override.stdout)
+
+    def test_scaled_resistors_change_drain_with_zero_ratio_error(self):
+        result = run_cli("--divider-top-ohm", "60000", "--divider-bottom-ohm", "50000", "--divider-drain")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("60k+50k = 110k, ratio 2.2, error +0% vs. 2.20", result.stdout)
+        self.assertIn("0.0545455 mA | 1.30909 mAh/day included separately", result.stdout)
+        self.assertNotIn("Divider-ratio error sensitivity", result.stdout)
+
+    def test_resistor_inputs_require_two_positive_finite_values(self):
+        for option in ("--divider-top-ohm", "--divider-bottom-ohm"):
+            missing = run_cli(option, "100000")
+            self.assertEqual(missing.returncode, 2)
+            self.assertIn("must be supplied together", missing.stderr)
+            for bad in ("0", "-1", "NaN", "Infinity", "abc", "1e12"):
+                with self.subTest(option=option, bad=bad):
+                    other = "--divider-bottom-ohm" if option == "--divider-top-ohm" else "--divider-top-ohm"
+                    result = run_cli(f"{option}={bad}", other, "100000")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(f"INVALID: {option}", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
     def test_load_collapse_threshold_defaults_preserve_existing_report(self):
         args = ("--profile", "nimh", "--sleep-ma", "0.2", "--divider-drain",
                 "--nimh-self-discharge-pct-per-month", "1.25", "--derating-nimh-pct-at-0c", "10",
