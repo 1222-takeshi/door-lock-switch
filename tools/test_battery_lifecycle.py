@@ -56,12 +56,22 @@ def run_estimator_host(harness, input_text=None):
         ).stdout.splitlines()
 
 
-def adjacent_float32(value):
-    """Exact Decimal inputs at and around a nonnegative C++ float."""
-    bits = struct.unpack("!I", struct.pack("!f", float(value)))[0]
-    neighbors = (bits - 1 if bits else 0x80000001, bits, bits + 1)
+def adjacent_float32(value, radius=1):
+    """Exact Decimal inputs within radius float32 steps of a nonnegative value."""
+    center = struct.unpack("!I", struct.pack("!f", float(value)))[0]
+    bits = (n if n >= 0 else 0x80000000 - n
+            for n in range(center - radius, center + radius + 1))
     return tuple(Decimal.from_float(struct.unpack("!f", struct.pack("!I", n))[0])
-                 for n in neighbors)
+                 for n in bits)
+
+
+def cell_volts_at_percent(profile, percent):
+    """Invert a discharge curve segment to locate a sweep center."""
+    for upper, lower in zip(profile.curve, profile.curve[1:]):
+        if lower.percent <= percent < upper.percent:
+            fraction = (percent - lower.percent) / (upper.percent - lower.percent)
+            return lower.cell_volts + fraction * (upper.cell_volts - lower.cell_volts)
+    raise ValueError(f"{percent}% is outside the interpolated curve for {profile.key}")
 
 
 def parity_cases(profile, constants, rng):
@@ -97,14 +107,9 @@ def parity_cases(profile, constants, rng):
         consumed = profile.capacity_mah * (100 - boundary) / 100
         for value in adjacent_float32(consumed):
             yield "consumption at level edge", dict(baseline, consumed=value)
-        # Generate the voltage at this cutoff by inverting the curve segment.
-        for upper, lower in zip(profile.curve, profile.curve[1:]):
-            if lower.percent <= boundary < upper.percent:
-                fraction = (boundary - lower.percent) / (upper.percent - lower.percent)
-                rest_edge = profile.cells * (lower.cell_volts + fraction * (upper.cell_volts - lower.cell_volts))
-                for value in (rest_edge, *adjacent_float32(rest_edge)[::2]):
-                    yield "rest voltage at level edge", dict(baseline, rest=value, loaded=-1)
-                break
+        rest_edge = profile.cells * cell_volts_at_percent(profile, boundary)
+        for value in (rest_edge, *adjacent_float32(rest_edge)[::2]):
+            yield "rest voltage at level edge", dict(baseline, rest=value, loaded=-1)
 
     event_costs = (constants.mah_per_light_push, constants.mah_per_timer_wake,
                    constants.mah_per_notify, constants.mah_per_lock_cycle)
@@ -320,6 +325,59 @@ int main() {
                 self.assertEqual(bl.level_from_percent(python_estimate, v["ok_min"], v["low_min"]).value,
                                  estimate_level,
                                  msg=f"estimated level (Python {python_estimate}%, firmware {estimate}%): {repro}")
+
+    def test_dense_loaded_voltage_classification_parity(self):
+        harness = r"""
+int main() {
+  const battery::Profile profiles[] = {
+      battery::alkalineAaX4Profile(), battery::nimhAaX5Profile()};
+  unsigned profileIndex;
+  float rest, loaded, loadMin;
+  int fields;
+  while ((fields = std::scanf("%u %f %f %f", &profileIndex, &rest, &loaded, &loadMin)) == 4) {
+    const float estimate = battery::estimatePercent(profiles[profileIndex], rest, loaded,
+                                                    0.0f, loadMin);
+    std::puts(lvName(battery::levelFromPercent(estimate)));
+  }
+  return fields == EOF ? 0 : 1;
+}
+"""
+        c = self.constants
+        profiles = (c.alkaline, c.nimh)
+        edges = ((c.level_ok_min, bl.Level.LOW, bl.Level.OK),
+                 (c.level_low_min, bl.Level.REPLACE, bl.Level.LOW))
+        radius = 128
+        load_window = adjacent_float32(c.load_cell_min_v, radius)
+        sweeps = []
+        for index, profile in enumerate(profiles):
+            for edge, below, above in edges:
+                edge_window = adjacent_float32(cell_volts_at_percent(profile, edge), radius)
+                # With zero sag, rest pack voltage tracks loaded cell voltage.
+                # Zero consumption isolates the voltage-based classification.
+                curve_points = [(loaded * profile.cells, loaded) for loaded in edge_window]
+                sweeps.append((index, edge, (below, above), curve_points))
+                # Under load, voltage only gates the rest-based estimate. Sweep
+                # that cutoff with rest voltage on each side of the level edge.
+                for rest, rest_level in ((curve_points[0][0], below), (curve_points[-1][0], above)):
+                    load_points = [(rest, loaded) for loaded in load_window]
+                    sweeps.append((index, edge, (bl.Level.REPLACE, rest_level), load_points))
+
+        # 257 consecutive float32 values x 3 sweeps x 2 edges x 2 profiles = 3084 points.
+        rows = [f"{index} {rest} {loaded} {c.load_cell_min_v}\n"
+                for index, _, _, points in sweeps for rest, loaded in points]
+        output = run_estimator_host(harness, "".join(rows))
+        self.assertEqual(len(output), len(rows))
+        levels = iter(output)
+        for index, edge, (first, last), points in sweeps:
+            profile = profiles[index]
+            firmware_levels = [next(levels) for _ in points]
+            with self.subTest(profile=profile.key, edge=edge, span=(points[0], points[-1])):
+                self.assertEqual((firmware_levels[0], firmware_levels[-1]), (first.value, last.value))
+            for (rest, loaded), firmware_level in zip(points, firmware_levels):
+                with self.subTest(profile=profile.key, edge=edge, rest=rest, loaded=loaded):
+                    percent = bl.estimate_percent(profile, rest, loaded, 0, c.load_cell_min_v)
+                    python_level = bl.level_from_percent(percent, c.level_ok_min, c.level_low_min)
+                    self.assertEqual(python_level.value, firmware_level, f"Python estimate {percent}%")
 
     def test_mirror_nonfinite_inputs(self):
         alk = self.constants.alkaline
