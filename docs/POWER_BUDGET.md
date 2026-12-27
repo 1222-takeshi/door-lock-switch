@@ -38,6 +38,9 @@ notifications only on Low/Replace. Lifetime = usable capacity /
 (sleep drain x 24 h + sum of event costs per day). The estimator's
 level thresholds (OK 40% / Low 15%) are unchanged by this sheet.
 
+See the [light-press crossover summary](#light-press-crossover-summary) for
+the modeled comparison by daily press count.
+
 ### Self-discharge in the lifecycle estimate
 
 `tools/battery_lifecycle.py` accepts a separate assumed monthly percentage
@@ -133,6 +136,8 @@ crossover summary. The estimates use placeholder event costs, shared usage,
 sleep and divider inputs, and each pack's configured self-discharge and
 derating. `--profile` still controls the main report, and the comparison
 always shows both packs.
+
+<a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all
 other inputs held identical and reports, at each temperature, the press-count

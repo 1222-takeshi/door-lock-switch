@@ -194,6 +194,8 @@ print displacement at the bracket center (print offset is nominal in this
 view). Sampled felt compression, pad tilt, plate protrusion and rest-angle
 error still contribute to required swing.
 
+<a name="correlated-monte-carlo"></a>
+
 Add `--correlated-draws` (or `--shaft-tilt-correlations CORR,...`, values from
 −1 to 1, default `0,0.5,0.9`) to append a correlated shaft-offset vs pad-tilt
 table alongside the independent case. The stated correlations are descriptive
