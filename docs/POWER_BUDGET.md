@@ -94,6 +94,12 @@ python3 tools/battery_lifecycle.py --light-presses 0 --sleep-ma 0.2 \
 | Alkaline AA x4 | 201 / 284 | 20%, 161 / 227 | 5%, 191 / 270 |
 | NiMH AA x5 | 191 / 270 | 10%, 172 / 243 | 3%, 185 / 262 |
 
+Add `--profile-compare` to append a table with both packs' Low / Replace days
+side by side at each temperature for every report scenario. The estimates use
+placeholder event costs, shared usage, sleep and divider inputs, and each
+pack's configured self-discharge and derating. `--profile` still controls the
+main report, and the comparison always shows both packs.
+
 ## Notes
 
 - If a light press browns out the ESP32 on the bench supply, record

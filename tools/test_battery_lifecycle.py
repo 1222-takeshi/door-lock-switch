@@ -775,6 +775,43 @@ int main() {
         self.assertIn(f"Moderate use (4 presses/day, notify off) | "
                       f"{expected.days_to_low} / {expected.days_to_replace}", table)
 
+    def test_cli_profile_compare_appends_both_profiles_using_existing_inputs(self):
+        args = ("--profile", "alkaline", "--sleep-ma", "0.2", "--divider-drain-ma", "0.05",
+                "--light-presses", "4", "--timer-wakes", "12", "--notifications", "1", "--lock-cycles", "2",
+                "--alkaline-self-discharge-pct-per-month", "0.25", "--nimh-self-discharge-pct-per-month", "1.25",
+                "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+                "--combined-spread", "--usage-patterns")
+        baseline = run_cli(*args)
+        comparison = run_cli(*args, "--profile-compare")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(comparison.returncode, 0, comparison.stderr)
+        report, table = comparison.stdout.split("\nBattery profile comparison", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn("estimates only, based on placeholder event costs", table)
+        self.assertIn("Low / Replace (days)", table)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Scenario | Temperature | Alkaline AA x4 | NiMH AA x5",
+            "Custom scenario | Nominal (20–25 °C) | 90 / 124 | 82 / 113",
+            "Custom scenario | Winter (0 °C) | 90 / 124 | 74 / 101",
+            "Custom scenario | Summer (40 °C) | 90 / 124 | 80 / 109",
+        ])
+
+    def test_cli_profile_compare_reports_every_scenario_and_unbounded_days(self):
+        comparison = run_cli("--profile-compare")
+        self.assertEqual(comparison.returncode, 0, comparison.stderr)
+        _, table = comparison.stdout.split("\nBattery profile comparison", 1)
+        rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line][1:]
+        self.assertEqual([row[0] for row in rows],
+                         [scenario.name for scenario in bl.default_scenarios(self.constants) for _ in range(3)])
+        self.assertEqual(rows[0][2:], ["1001 / 1417", "951 / 1346"])
+
+        unbounded = run_cli("--profile-compare", "--timer-wakes", "0")
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        _, table = unbounded.stdout.split("\nBattery profile comparison", 1)
+        self.assertEqual(table.count(" | unbounded / unbounded | unbounded / unbounded"), 3)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):
