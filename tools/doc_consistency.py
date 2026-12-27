@@ -84,6 +84,9 @@ BENCH_SERIAL_KEYS = {
 }
 QUICKSTART = "docs/BENCH_QUICKSTART.md"
 _CHAR_ESCAPES = {"\\n": "\n", "\\r": "\r", "\\t": "\t", "\\'": "'", "\\\\": "\\"}
+_SERIAL_PREFIX = r"\bSerial\s*\.\s*"
+_SERIAL_INPUT = re.compile(_SERIAL_PREFIX + r"(?:available|read)\b")
+_SKETCH_INT = r"(0[0-7]*|[1-9][0-9]*)"
 # (label, regex with group 1 = number, firmware value key)
 CONST_CLAIMS = (
     ("light rest angle", r"centre \((\d+) deg\)", "LIGHT_SERVO_REST_ANGLE"),
@@ -254,6 +257,10 @@ def _quickstart_action(action):
     return action
 
 
+def _sketch_int(literal):
+    return int(literal, 8 if literal.startswith("0") else 10)
+
+
 def _classify_sketch_branch(extra, body):
     stmts = [s.strip() for s in _split_outside_quotes(body, ";") if s.strip()]
     if not extra and len(stmts) == 1:
@@ -265,16 +272,18 @@ def _classify_sketch_branch(extra, body):
             return ("report",)
     if len(extra) == 1 and len(stmts) == 2 and re.fullmatch(r"report\s*\(\s*\)", stmts[1]):
         guard, update = extra[0], stmts[0]
-        m_lt = re.fullmatch(r"pressDelta\s*<\s*(\d+)", guard) or re.fullmatch(r"(\d+)\s*>\s*pressDelta", guard)
-        m_inc = (re.fullmatch(r"pressDelta\s*\+=\s*(\d+)", update)
-                 or re.fullmatch(r"pressDelta\s*=\s*pressDelta\s*\+\s*(\d+)", update))
+        m_lt = (re.fullmatch(rf"pressDelta\s*<\s*{_SKETCH_INT}", guard)
+                or re.fullmatch(rf"{_SKETCH_INT}\s*>\s*pressDelta", guard))
+        m_inc = (re.fullmatch(rf"pressDelta\s*\+=\s*{_SKETCH_INT}", update)
+                 or re.fullmatch(rf"pressDelta\s*=\s*pressDelta\s*\+\s*{_SKETCH_INT}", update))
         if m_lt and m_inc:
-            return ("delta", int(m_inc.group(1)), int(m_lt.group(1)))
-        m_gt = re.fullmatch(r"pressDelta\s*>\s*(\d+)", guard) or re.fullmatch(r"(\d+)\s*<\s*pressDelta", guard)
-        m_dec = (re.fullmatch(r"pressDelta\s*-=\s*(\d+)", update)
-                 or re.fullmatch(r"pressDelta\s*=\s*pressDelta\s*-\s*(\d+)", update))
+            return ("delta", _sketch_int(m_inc.group(1)), _sketch_int(m_lt.group(1)))
+        m_gt = (re.fullmatch(rf"pressDelta\s*>\s*{_SKETCH_INT}", guard)
+                or re.fullmatch(rf"{_SKETCH_INT}\s*<\s*pressDelta", guard))
+        m_dec = (re.fullmatch(rf"pressDelta\s*-=\s*{_SKETCH_INT}", update)
+                 or re.fullmatch(rf"pressDelta\s*=\s*pressDelta\s*-\s*{_SKETCH_INT}", update))
         if m_gt and m_dec:
-            return ("delta", -int(m_dec.group(1)), int(m_gt.group(1)))
+            return ("delta", -_sketch_int(m_dec.group(1)), _sketch_int(m_gt.group(1)))
     desc = "; ".join(stmts)
     if extra:
         desc = f"{' && '.join(extra)}: {desc}"
@@ -284,7 +293,7 @@ def _classify_sketch_branch(extra, body):
 def bench_serial_keys(root):
     """Parse the bench sketch's Serial.available() key map handler."""
     src = sketch_code(root, BENCH)
-    m = re.search(r"\bif\s*\(\s*Serial\.available\s*\(\s*\)\s*(?:>\s*0\s*)?\)\s*\{", src)
+    m = re.search(rf"\bif\s*\(\s*{_SERIAL_PREFIX}available\s*\(\s*\)\s*(?:>\s*0\s*)?\)\s*\{{", src)
     if not m:
         raise Setup(f"{BENCH}: expected Serial.available() command handler")
     handler_line = src.count("\n", 0, m.start()) + 1
@@ -293,18 +302,18 @@ def bench_serial_keys(root):
     if close_brace < 0:
         raise Setup(f"{BENCH}:{handler_line}: unclosed Serial.available() block")
     parse_errors = []
-    for extra_m in re.finditer(r"\bSerial\.(?:available|read)\b", src):
+    for extra_m in _SERIAL_INPUT.finditer(src):
         if not (m.start() <= extra_m.start() <= close_brace):
             no = src.count("\n", 0, extra_m.start()) + 1
             parse_errors.append(f"{BENCH}:{no}: unexpected serial input outside key map handler ({extra_m.group(0)})")
     block_offset = open_brace + 1
     block = src[block_offset:close_brace]
-    rm = re.match(r"\s*(?:char|int)\s+(\w+)\s*=\s*(?:\(\s*char\s*\)\s*)?Serial\.read\s*\(\s*\)\s*;", block)
+    rm = re.match(rf"\s*(?:char|int)\s+(\w+)\s*=\s*(?:\(\s*char\s*\)\s*)?{_SERIAL_PREFIX}read\s*\(\s*\)\s*;", block)
     if not rm:
         raise Setup(f"{BENCH}:{handler_line}: expected Serial.read() in Serial.available() handler")
     var, pos = rm.group(1), rm.end()
-    for extra_m in re.finditer(r"\bSerial\.(?:available|read)\b", block[pos:]):
-        no = src.count("\n", 0, block_offset + pos + extra_m.start()) + 1
+    for extra_m in _SERIAL_INPUT.finditer(block, pos):
+        no = src.count("\n", 0, block_offset + extra_m.start()) + 1
         parse_errors.append(f"{BENCH}:{no}: unexpected extra serial input inside key map handler ({extra_m.group(0)})")
     eq_rx = re.compile(
         rf"^(?:{re.escape(var)}\s*==\s*'((?:\\.|[^'\\]))'|'((?:\\.|[^'\\]))'\s*==\s*{re.escape(var)})$"
@@ -560,7 +569,7 @@ def check(root):
             errors.append(f"{BENCH}:{no}: {name}={value} differs from firmware {fw_key}={production} "
                           f"and declared intentional bench value {declared_bench}")
     fw_src = sketch_code(root, FW)
-    for m in re.finditer(r"\bSerial\.(?:available|read)\b", fw_src):
+    for m in _SERIAL_INPUT.finditer(fw_src):
         no = fw_src.count("\n", 0, m.start()) + 1
         errors.append(f"{FW}:{no}: production firmware must not read serial input ({m.group(0)}); "
                       "serial key map is bench-only")

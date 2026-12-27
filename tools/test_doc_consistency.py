@@ -185,6 +185,23 @@ class DocConsistencyTest(unittest.TestCase):
         self.run_copy([(b, "else if (c == 'b') press(false);", "// else if (c == 'b') press(false);")],
                       1, f"{b}:72: bench serial key 'b' missing from sketch (expected press(B))", "FAIL: 1 mismatch(es)")
 
+    def test_bench_keymap_spaced_serial_access(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "  static unsigned long last = 0;",
+                        "  if (Serial . available()) {\n"
+                        "    if (Serial . read() == 'p') report();\n"
+                        "  }\n"
+                        "  static unsigned long last = 0;")],
+                      1, "unexpected serial input outside key map handler (Serial . read)")
+        self.run_copy([(b, "Serial.available()", "Serial . available()"),
+                       (b, "Serial.read()", "Serial . read()")], 0, "OK: 0 mismatch")
+
+    def test_bench_keymap_octal_threshold(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "pressDelta < 30", "pressDelta < 030")],
+                      1, "bench serial key '+' in sketch is pressDelta += 2 (max 24) + report")
+        self.run_copy([(b, "pressDelta < 30", "pressDelta < 036")], 0, "OK: 0 mismatch")
+
     def test_bench_keymap_sketch_key_remapped(self):
         b = "tools/light_servo_bench/light_servo_bench.ino"
         self.run_copy([(b, "if (c == 'a') press(true);\n    else if (c == 'b') press(false);",
