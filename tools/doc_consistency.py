@@ -22,7 +22,9 @@ Coverage (explicit phrases only, no prose inference):
         match their production counterparts in firmware/door_lock.ino.
         An intentional difference declares both the bench and production values.
         CYCLE_MS and TIMER_WAKEUP_US are compared in milliseconds. The checker
-        also recognises the bench press guard and the production timer registration.
+        also recognises the bench press guard and the production timer registration,
+        and checks that the bench serial key map (a, b, +, -, r) matches its
+        documented actions while production accepts no serial input.
   svg:  docs/assets/bench-wiring.svg GPIO labels must be pins that
         BENCH_WIRING.md verifiably uses; label-to-role layout is NOT parsed.
 Excluded (see EXCLUDED, each must still match or it is reported stale):
@@ -71,6 +73,20 @@ BENCH_CONSTS = (
     ("STEP_MS_PER_DEG", "LIGHT_SWEEP_STEP_MS", None),
     ("CYCLE_MS", "TIMER_WAKEUP_MS", (4_000, 21_600_000)),  # auto-press vs deep-sleep timer
 )
+# Declared bench-only serial key map (production firmware accepts no serial input).
+# key -> canonical action: ("press", "A"|"B"), ("delta", signed_step, bound), ("report",)
+BENCH_SERIAL_KEYS = {
+    "a": ("press", "A"),
+    "b": ("press", "B"),
+    "+": ("delta", 2, 30),
+    "-": ("delta", -2, 4),
+    "r": ("report",),
+}
+QUICKSTART = "docs/BENCH_QUICKSTART.md"
+_CHAR_ESCAPES = {"\\n": "\n", "\\r": "\r", "\\t": "\t", "\\'": "'", "\\\\": "\\"}
+_SERIAL_PREFIX = r"\bSerial\s*\.\s*"
+_SERIAL_INPUT = re.compile(_SERIAL_PREFIX + r"(?:available|read)\b")
+_SKETCH_INT = r"(0[0-7]*|[1-9][0-9]*)"
 # (label, regex with group 1 = number, firmware value key)
 CONST_CLAIMS = (
     ("light rest angle", r"centre \((\d+) deg\)", "LIGHT_SERVO_REST_ANGLE"),
@@ -152,6 +168,336 @@ def bench_constants(root):
     return bench
 
 
+def _skip_quoted(src, i):
+    q = src[i]
+    i += 1
+    while i < len(src):
+        if src[i] == "\\":
+            i += 2
+            continue
+        if src[i] == q:
+            return i + 1
+        i += 1
+    return len(src)
+
+
+def _scan_delimited(src, start, open_ch, close_ch):
+    depth = 0
+    i, n = start, len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"'):
+            i = _skip_quoted(src, i)
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _scan_statement_end(src, start):
+    depth = 0
+    i, n = start, len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"'):
+            i = _skip_quoted(src, i)
+            continue
+        if ch in "({":
+            depth += 1
+        elif ch in ")}":
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            return i
+        i += 1
+    return -1
+
+
+def _split_outside_quotes(text, sep):
+    parts, start, i, n, slen = [], 0, 0, len(text), len(sep)
+    while i < n:
+        if text[i] in ("'", '"'):
+            i = _skip_quoted(text, i)
+            continue
+        if text[i:i + slen] == sep:
+            parts.append(text[start:i])
+            i += slen
+            start = i
+            continue
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _format_key_action(action):
+    kind = action[0]
+    if kind == "press":
+        return f"press({action[1]})" if len(action) > 1 else "single press"
+    if kind == "delta":
+        step, bound = action[1], action[2]
+        if step > 0:
+            return f"pressDelta += {step} (max {bound}) + report"
+        return f"pressDelta -= {-step} (min {bound}) + report"
+    if kind == "delta_step":
+        return f"swing by {action[1]} deg"
+    if kind == "report":
+        return "report"
+    return action[1]
+
+
+def _quickstart_action(action):
+    if action[0] == "press":
+        return ("press",)
+    if action[0] == "delta":
+        return ("delta_step", abs(action[1]))
+    return action
+
+
+def _sketch_int(literal):
+    return int(literal, 8 if literal.startswith("0") else 10)
+
+
+def _classify_sketch_branch(extra, body):
+    stmts = [s.strip() for s in _split_outside_quotes(body, ";") if s.strip()]
+    if not extra and len(stmts) == 1:
+        if re.fullmatch(r"press\s*\(\s*true\s*\)", stmts[0]):
+            return ("press", "A")
+        if re.fullmatch(r"press\s*\(\s*false\s*\)", stmts[0]):
+            return ("press", "B")
+        if re.fullmatch(r"report\s*\(\s*\)", stmts[0]):
+            return ("report",)
+    if len(extra) == 1 and len(stmts) == 2 and re.fullmatch(r"report\s*\(\s*\)", stmts[1]):
+        guard, update = extra[0], stmts[0]
+        m_lt = (re.fullmatch(rf"pressDelta\s*<\s*{_SKETCH_INT}", guard)
+                or re.fullmatch(rf"{_SKETCH_INT}\s*>\s*pressDelta", guard))
+        m_inc = (re.fullmatch(rf"pressDelta\s*\+=\s*{_SKETCH_INT}", update)
+                 or re.fullmatch(rf"pressDelta\s*=\s*pressDelta\s*\+\s*{_SKETCH_INT}", update))
+        if m_lt and m_inc:
+            return ("delta", _sketch_int(m_inc.group(1)), _sketch_int(m_lt.group(1)))
+        m_gt = (re.fullmatch(rf"pressDelta\s*>\s*{_SKETCH_INT}", guard)
+                or re.fullmatch(rf"{_SKETCH_INT}\s*<\s*pressDelta", guard))
+        m_dec = (re.fullmatch(rf"pressDelta\s*-=\s*{_SKETCH_INT}", update)
+                 or re.fullmatch(rf"pressDelta\s*=\s*pressDelta\s*-\s*{_SKETCH_INT}", update))
+        if m_gt and m_dec:
+            return ("delta", -_sketch_int(m_dec.group(1)), _sketch_int(m_gt.group(1)))
+    desc = "; ".join(stmts)
+    if extra:
+        desc = f"{' && '.join(extra)}: {desc}"
+    return ("other", desc)
+
+
+def bench_serial_keys(root):
+    """Parse the bench sketch's Serial.available() key map handler."""
+    src = sketch_code(root, BENCH)
+    m = re.search(rf"\bif\s*\(\s*{_SERIAL_PREFIX}available\s*\(\s*\)\s*(?:>\s*0\s*)?\)\s*\{{", src)
+    if not m:
+        raise Setup(f"{BENCH}: expected Serial.available() command handler")
+    handler_line = src.count("\n", 0, m.start()) + 1
+    open_brace = m.end() - 1
+    close_brace = _scan_delimited(src, open_brace, "{", "}")
+    if close_brace < 0:
+        raise Setup(f"{BENCH}:{handler_line}: unclosed Serial.available() block")
+    parse_errors = []
+    for extra_m in _SERIAL_INPUT.finditer(src):
+        if not (m.start() <= extra_m.start() <= close_brace):
+            no = src.count("\n", 0, extra_m.start()) + 1
+            parse_errors.append(f"{BENCH}:{no}: unexpected serial input outside key map handler ({extra_m.group(0)})")
+    block_offset = open_brace + 1
+    block = src[block_offset:close_brace]
+    rm = re.match(rf"\s*(?:char|int)\s+(\w+)\s*=\s*(?:\(\s*char\s*\)\s*)?{_SERIAL_PREFIX}read\s*\(\s*\)\s*;", block)
+    if not rm:
+        raise Setup(f"{BENCH}:{handler_line}: expected Serial.read() in Serial.available() handler")
+    var, pos = rm.group(1), rm.end()
+    for extra_m in _SERIAL_INPUT.finditer(block, pos):
+        no = src.count("\n", 0, block_offset + extra_m.start()) + 1
+        parse_errors.append(f"{BENCH}:{no}: unexpected extra serial input inside key map handler ({extra_m.group(0)})")
+    eq_rx = re.compile(
+        rf"^(?:{re.escape(var)}\s*==\s*'((?:\\.|[^'\\]))'|'((?:\\.|[^'\\]))'\s*==\s*{re.escape(var)})$"
+    )
+    keys = {}
+    while True:
+        pos += re.match(r"\s*", block[pos:]).end()
+        if pos >= len(block):
+            break
+        branch_line = src.count("\n", 0, block_offset + pos) + 1
+        bm = re.match(r"(?:else\s+)?if\s*\(", block[pos:])
+        if bm:
+            open_p = pos + bm.end() - 1
+            close_p = _scan_delimited(block, open_p, "(", ")")
+            if close_p < 0:
+                raise Setup(f"{BENCH}:{branch_line}: unclosed serial key condition")
+            cond = block[open_p + 1:close_p].strip()
+            pos = close_p + 1
+            pos += re.match(r"\s*", block[pos:]).end()
+            if pos < len(block) and block[pos] == "{":
+                close_b = _scan_delimited(block, pos, "{", "}")
+                if close_b < 0:
+                    raise Setup(f"{BENCH}:{branch_line}: unclosed serial key body")
+                body = block[pos + 1:close_b].strip()
+                pos = close_b + 1
+            else:
+                semi = _scan_statement_end(block, pos)
+                if semi < 0:
+                    raise Setup(f"{BENCH}:{branch_line}: unterminated serial key statement")
+                body = block[pos:semi].strip()
+                pos = semi + 1
+            key_matches, extra = [], []
+            for part in (p.strip() for p in _split_outside_quotes(cond, "&&")):
+                em = eq_rx.fullmatch(part)
+                if em:
+                    raw = em.group(1) or em.group(2)
+                    key_matches.append(_CHAR_ESCAPES.get(raw, raw))
+                else:
+                    extra.append(part)
+            if len(key_matches) != 1:
+                parse_errors.append(f"{BENCH}:{branch_line}: unrecognised bench serial key condition ({cond})")
+                continue
+            key = key_matches[0]
+            action = _classify_sketch_branch(extra, body)
+            if key in keys:
+                parse_errors.append(f"{BENCH}:{branch_line}: duplicate bench serial key {key!r}")
+            else:
+                keys[key] = (action, branch_line)
+            continue
+        em = re.match(r"else\b", block[pos:])
+        if em:
+            pos += em.end()
+            pos += re.match(r"\s*", block[pos:]).end()
+            if pos < len(block) and block[pos] == "{":
+                close_b = _scan_delimited(block, pos, "{", "}")
+                if close_b < 0:
+                    raise Setup(f"{BENCH}:{branch_line}: unclosed serial else body")
+                pos = close_b + 1
+            else:
+                semi = _scan_statement_end(block, pos)
+                if semi < 0:
+                    raise Setup(f"{BENCH}:{branch_line}: unterminated serial else statement")
+                pos = semi + 1
+            parse_errors.append(f"{BENCH}:{branch_line}: unexpected fallback else branch in bench serial key map")
+            continue
+        raise Setup(f"{BENCH}:{branch_line}: cannot parse serial command handler statement")
+    return handler_line, keys, parse_errors
+
+
+def bench_header_serial_keys(root):
+    """Parse the bench sketch's '// Serial commands ...:' header comment block."""
+    lines = read(root, BENCH).splitlines()
+    header_line = None
+    for idx, line in enumerate(lines):
+        if re.match(r"^//\s*Serial commands\b.*:", line):
+            header_line = idx + 1
+            break
+    if header_line is None:
+        raise Setup(f"{BENCH}: expected Serial commands comment block")
+    keys, parse_errors = {}, []
+    for no in range(header_line + 1, len(lines) + 1):
+        cm = re.match(r"^//(.*)$", lines[no - 1])
+        if not cm:
+            break
+        text = cm.group(1).strip()
+        if not text:
+            break
+        for seg in re.split(r"\s{2,}(?='(?:\\.|[^'\\])')", text):
+            sm = re.match(r"^('(?:\\.|[^'\\])'(?:\s*/\s*'(?:\\.|[^'\\])')*)\s+(.+)$", seg.strip())
+            if not sm:
+                parse_errors.append(f"{BENCH}:{no}: malformed header serial command entry {seg!r}")
+                continue
+            seg_keys = [_CHAR_ESCAPES.get(k.strip()[1:-1], k.strip()[1:-1]) for k in sm.group(1).split("/")]
+            desc = re.sub(r"\s+", " ", sm.group(2).strip())
+            if len(seg_keys) == 1:
+                if desc == "press direction A once":
+                    pairs = [(seg_keys[0], ("press", "A"))]
+                elif desc == "press direction B once":
+                    pairs = [(seg_keys[0], ("press", "B"))]
+                elif desc == "report current settings":
+                    pairs = [(seg_keys[0], ("report",))]
+                else:
+                    pairs = [(seg_keys[0], ("other", desc))]
+            elif len(seg_keys) == 2:
+                dm = re.fullmatch(r"PRESS_DELTA \+- (\d+) deg \(range (\d+)\.\.(\d+)\)", desc)
+                if dm:
+                    step, lo, hi = int(dm.group(1)), int(dm.group(2)), int(dm.group(3))
+                    pairs = [(seg_keys[0], ("delta", step, hi)), (seg_keys[1], ("delta", -step, lo))]
+                else:
+                    pairs = [(k, ("other", desc)) for k in seg_keys]
+            else:
+                pairs = [(k, ("other", desc)) for k in seg_keys]
+            for key, action in pairs:
+                if key in keys:
+                    parse_errors.append(f"{BENCH}:{no}: duplicate bench serial key {key!r} in header comment")
+                else:
+                    keys[key] = (action, no)
+    return header_line, keys, parse_errors
+
+
+def doc_serial_keys(root, rel=QUICKSTART):
+    """Parse the documented 'Serial keys: ...' map from docs/BENCH_QUICKSTART.md."""
+    text = read(root, rel)
+    line_no, keys, parse_errors = None, {}, []
+    for no, line in enumerate(text.splitlines(), 1):
+        m = re.search(r"Serial keys:\s*(.+?)\.(?:\s|$)", line)
+        if not m:
+            continue
+        line_no = no
+        for clause in (c.strip() for c in m.group(1).split(",")):
+            cm = re.match(r"^(`[^`]+`(?:/`[^`]+`)*)\s+(.+)$", clause)
+            if not cm:
+                parse_errors.append(f"{rel}:{no}: malformed bench serial key entry {clause!r}")
+                continue
+            clause_keys = [k[1:-1] for k in cm.group(1).split("/")]
+            desc = re.sub(r"\s+", " ", cm.group(2).strip())
+            if desc == "single press":
+                action = ("press",)
+            elif desc == "report":
+                action = ("report",)
+            else:
+                sm = re.fullmatch(r"swing by (\d+) deg", desc)
+                action = ("delta_step", int(sm.group(1))) if sm else ("other", desc)
+            for key in clause_keys:
+                if key in keys:
+                    parse_errors.append(f"{rel}:{no}: duplicate bench serial key {key!r} in documented key map")
+                else:
+                    keys[key] = (action, no)
+    if line_no is None:
+        raise Setup(f"{rel}: expected bench serial key map not found")
+    m_dir = re.search(r"Direction:\s*press `([^`]+)` once", text)
+    if not m_dir:
+        raise Setup(f"{rel}: expected U6 direction key claim not found")
+    dir_key = m_dir.group(1)
+    if BENCH_SERIAL_KEYS.get(dir_key) != ("press", "A"):
+        no = text.count("\n", 0, m_dir.start()) + 1
+        parse_errors.append(f"{rel}:{no}: U6 direction A key {dir_key!r} does not map to press(A)")
+    m_inc = re.search(r"raise in (\d+) deg steps\s+with `([^`]+)`", text)
+    if not m_inc:
+        raise Setup(f"{rel}: expected U6 swing-raise key claim not found")
+    inc_step, inc_key = int(m_inc.group(1)), m_inc.group(2)
+    inc_action = BENCH_SERIAL_KEYS.get(inc_key)
+    if not (inc_action and inc_action[0] == "delta" and inc_action[1] == inc_step):
+        no = text.count("\n", 0, m_inc.start()) + 1
+        parse_errors.append(f"{rel}:{no}: U6 swing-raise key {inc_key!r} ({inc_step} deg) "
+                            "does not match bench serial key map")
+    return line_no, keys, parse_errors
+
+
+def check_keymap(source, fallback_line, where_desc, got, expected, parse_errors, errors):
+    errors.extend(parse_errors)
+    for key, want in expected.items():
+        if key not in got:
+            errors.append(f"{source}:{fallback_line}: bench serial key {key!r} missing from {where_desc} "
+                          f"(expected {_format_key_action(want)})")
+    for key, (action, no) in got.items():
+        if key not in expected:
+            errors.append(f"{source}:{no}: unexpected bench serial key {key!r} in {where_desc} "
+                          f"({_format_key_action(action)})")
+        elif action != expected[key]:
+            errors.append(f"{source}:{no}: bench serial key {key!r} in {where_desc} is "
+                          f"{_format_key_action(action)}, expected {_format_key_action(expected[key])}")
+
+
 def check(root):
     vals = firmware(root)
     bench = bench_constants(root)
@@ -222,6 +568,18 @@ def check(root):
         elif value not in (declared_bench, declared_production):
             errors.append(f"{BENCH}:{no}: {name}={value} differs from firmware {fw_key}={production} "
                           f"and declared intentional bench value {declared_bench}")
+    fw_src = sketch_code(root, FW)
+    for m in _SERIAL_INPUT.finditer(fw_src):
+        no = fw_src.count("\n", 0, m.start()) + 1
+        errors.append(f"{FW}:{no}: production firmware must not read serial input ({m.group(0)}); "
+                      "serial key map is bench-only")
+    handler_line, sketch_keys, sketch_errs = bench_serial_keys(root)
+    check_keymap(BENCH, handler_line, "sketch", sketch_keys, BENCH_SERIAL_KEYS, sketch_errs, errors)
+    comment_line, comment_keys, comment_errs = bench_header_serial_keys(root)
+    check_keymap(BENCH, comment_line, "header comment", comment_keys, BENCH_SERIAL_KEYS, comment_errs, errors)
+    qs_line, qs_keys, qs_errs = doc_serial_keys(root, QUICKSTART)
+    qs_expected = {k: _quickstart_action(v) for k, v in BENCH_SERIAL_KEYS.items()}
+    check_keymap(QUICKSTART, qs_line, "documented key map", qs_keys, qs_expected, qs_errs, errors)
     return errors, notes
 
 
