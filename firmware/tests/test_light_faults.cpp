@@ -504,6 +504,8 @@ void runLightWake(bool upper, CutAt interruption = CutAt::None) {
   const float batteryBefore = g_lastBatteryPct;
   const int adcBefore = adcReads;
   const int blinksBefore = ledBlinks;
+  const uint32_t bootBefore = g_bootCount;
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
 
   // Bound simulated time by the sketch's debug startup, rail settling,
   // rest delays, two sweeps and press hold (setup and pushLightSwitch).
@@ -537,8 +539,17 @@ void runLightWake(bool upper, CutAt interruption = CutAt::None) {
   }
 
   assertCompletedMotion(upper);
+  assert(g_bootCount == bootBefore + 1);
+  assert(g_lockCycleCount == lockCyclesBefore);
+  assert(wakeTrace.doorSensorReads == 0);
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty());
+  assert(wakeTrace.chargeAtFirstAdc < 0.0f);
   assert(g_lightNextUpper == !upper);
   assert(g_consumedMah == consumedBefore + MAH_PER_LIGHT_PUSH);
+  assert(!powered && !attached);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
 }
 
 void testFirstBootLightWake(int doorLevel) {
@@ -1052,6 +1063,10 @@ void runBatteryResetWake(uint32_t releaseAfterMs, uint32_t sleepAfterMs) {
   const int adcBefore = adcReads;
   const int blinksBefore = ledBlinks;
   const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t bootBefore = g_bootCount;
+  const bool nextUpperBefore = g_lightNextUpper;
+  const bool rockerUpperBefore = rockerUpperIn;
+  const unsigned rockerChangesBefore = rockerChanges;
   assert(g_consumedMah > 0.0f && g_lastBatteryPct < 100.0f);
 
   wakeCause = ESP_SLEEP_WAKEUP_EXT1;
@@ -1060,10 +1075,20 @@ void runBatteryResetWake(uint32_t releaseAfterMs, uint32_t sleepAfterMs) {
 
   assert(nowMs == wakeDeadlineMs);
   wakeDeadlineMs = 0;
+  assert(g_bootCount == bootBefore + 1);
   assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
   assert(g_lockCycleCount == lockCyclesBefore);
+  assert(g_lightNextUpper == nextUpperBefore);
+  assert(rockerUpperIn == rockerUpperBefore && rockerChanges == rockerChangesBefore);
   assert(!railEnabledThisWake && commands.empty());
+  assert(wakeTrace.doorSensorReads == 0);
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty());
+  assert(wakeTrace.chargeAtFirstAdc < 0.0f);
   assert(adcReads == adcBefore && ledBlinks == blinksBefore + 5);
+  assert(!powered && !attached);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
   assertNoNetworkCalls();
 }
 
@@ -1124,6 +1149,99 @@ void testBatteryEstimateAfterReset() {
   assert(g_consumedMah == MAH_PER_TIMER_WAKE && g_lastBatteryPct < 100.0f);
   assert(g_lockCycleCount == 7);
   assertNoNetworkCalls();
+}
+
+void testBatteryResetThenLightPress() {
+  // Complements testBatteryResetDuringLightSequence(): when no prior light
+  // press has flipped RTC state (g_lightNextUpper stays at its default upper),
+  // a completed >5 s lock-button reset clears consumption to zero, and a later
+  // light-button wake presses upper, lands MAH_PER_LIGHT_PUSH on the fresh
+  // estimator, and returns to deep sleep.
+  const struct {
+    uint32_t releaseAfterMs;
+    uint32_t sleepAfterMs;
+  } holds[] = {
+      {5021u, 5020u + 5u * 120u},  // Tightest poll past 5 s; released before flashes finish.
+      {8000u, 8000u},              // Held past flashes into the release-wait loop.
+  };
+  for (const auto& hold : holds) {
+    for (const int doorLevel : {LOW, HIGH}) {
+      for (const bool upperAlreadyIn : {false, true}) {
+        resetFixture();
+        doorSensorLevel = doorLevel;
+        rockerUpperIn = upperAlreadyIn;
+        // Fresh 4x AA alkaline pack (1.65 V/cell -> 100% by voltage) so the
+        // hybrid estimator is strictly charge-limited after the reset.
+        batteryAdcMilliVolts = 3000;
+        g_lockCycleCount = 7;
+        g_consumedMah = activeProfile().capacityMah * 0.9f;
+        runWake();
+        assert(g_consumedMah == activeProfile().capacityMah * 0.9f);
+        assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+        assert(ledBlinks == 3);
+        assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+        assertNoNetworkCalls();
+
+        // Wake 1: battery-reset gesture completes and restarts consumption at 0.
+        const uint32_t bootAfterCold = g_bootCount;
+        runBatteryResetWake(hold.releaseAfterMs, hold.sleepAfterMs);
+        assert(g_bootCount == bootAfterCold + 1);
+        assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+        assert(wakeCause == 0 && wakeExt1Status == 0);
+        assert(g_lightNextUpper);
+        assert(battery::estimatePercent(activeProfile(), fixtureRestVolts(),
+                                        -1.0f, g_consumedMah,
+                                        LOAD_CELL_MIN_V) == 100.0f);
+
+        // Wake 2: later light-button press defaults to upper, charges the
+        // fresh estimator, skips ADC/LED/lock/Wi-Fi, and returns to deep sleep.
+        startLightWake();
+        runLightWake(true);
+        assert(g_bootCount == bootAfterCold + 2);
+        assert(g_consumedMah == MAH_PER_LIGHT_PUSH);
+        assert(g_lastBatteryPct == 100.0f);
+        assert(!g_lightNextUpper);
+        assert(rockerUpperIn && rockerChanges == (upperAlreadyIn ? 0u : 1u));
+        assert(g_lockCycleCount == 7);
+        assert(wakeCause == 0 && wakeExt1Status == 0);
+        const float pctAfterLight = battery::estimatePercent(
+            activeProfile(), fixtureRestVolts(), -1.0f, g_consumedMah,
+            LOAD_CELL_MIN_V);
+        assert(pctAfterLight ==
+               battery::percentFromConsumedMah(activeProfile(),
+                                               MAH_PER_LIGHT_PUSH));
+        assert(pctAfterLight < 100.0f &&
+               batteryLevel(pctAfterLight) == battery::Level::Ok);
+        assertNoNetworkCalls();
+
+        // Wake 3: a subsequent open-door timer wake confirms the firmware's
+        // own estimator integrates MAH_PER_LIGHT_PUSH + MAH_PER_TIMER_WAKE
+        // from the zeroed baseline (no stale pre-reset charge, no notify).
+        doorSensorLevel = LOW;
+        const float timerOnlyPct = battery::estimatePercent(
+            activeProfile(), fixtureRestVolts(), -1.0f, MAH_PER_TIMER_WAKE,
+            LOAD_CELL_MIN_V);
+        runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+        assert(g_bootCount == bootAfterCold + 3);
+        assert(g_consumedMah == MAH_PER_LIGHT_PUSH + MAH_PER_TIMER_WAKE);
+        assert(g_lastBatteryPct < timerOnlyPct && g_lastBatteryPct > 99.0f);
+        assert(!g_lightNextUpper && g_lockCycleCount == 7);
+        assertNoNetworkCalls();
+
+        // Wake 4: second light press after reset presses lower and always
+        // toggles the rocker, completing self-correction if upper was already in.
+        startLightWake();
+        runLightWake(false);
+        assert(g_bootCount == bootAfterCold + 4);
+        assert(!rockerUpperIn && rockerChanges == (upperAlreadyIn ? 1u : 2u));
+        assert(g_lightNextUpper);
+        assert(g_consumedMah ==
+               MAH_PER_LIGHT_PUSH + MAH_PER_TIMER_WAKE + MAH_PER_LIGHT_PUSH);
+        assert(wakeCause == 0 && wakeExt1Status == 0);
+        assertNoNetworkCalls();
+      }
+    }
+  }
 }
 
 // Drive the fixture from a cold boot into Low using only completed light
@@ -1426,6 +1544,67 @@ void testNotificationAfterCompletedBatteryResetWake() {
   assert(g_lockCycleCount == 7);
 }
 
+void testBatteryResetThenLightPressBeforeLowNotification() {
+  resetFixture();
+  doorSensorLevel = HIGH;
+  batteryAdcMilliVolts = 2240;  // Rest voltage alone gives Low.
+  g_lockCycleCount = 7;
+  g_consumedMah = activeProfile().capacityMah * 0.9f;
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assert(g_lightNextUpper);
+
+  // Wake 1: completed battery-reset gesture clears charge and sleeps before
+  // lock dispatch or notification, even with the door closed.
+  const uint32_t bootAfterCold = g_bootCount;
+  runBatteryResetWake(8000, 8000);
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_lightNextUpper);
+
+  // Wake 2: later light-button press defaults to upper, charges the zeroed
+  // accumulator, and sleeps without ADC reads, lock dispatch, or Wi-Fi calls.
+  startLightWake();
+  runLightWake(true);
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(g_consumedMah == MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == 100.0f);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assert(g_lockCycleCount == 7);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assertNoNetworkCalls();
+
+  // Wake 3: separate open-door timer wake sees the fresh accumulator including
+  // MAH_PER_LIGHT_PUSH, posts Low (not Replace), charges MAH_PER_NOTIFY, and sleeps.
+  doorSensorLevel = LOW;
+  const float expectedChargeBeforeNotify =
+      MAH_PER_LIGHT_PUSH + MAH_PER_TIMER_WAKE;
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, expectedChargeBeforeNotify,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(expectedPct) == battery::Level::Low);
+  expectNotification(battery::Level::Low, expectedPct, true, true, 200);
+  wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+  wakeExt1Status = 0;
+  runWake();
+
+  assertSuccessfulNotification();
+  assert(g_bootCount == bootAfterCold + 3);
+  assert(wakeTrace.chargeAtFirstAdc == expectedChargeBeforeNotify);
+  assert(network.chargeAtPost == expectedChargeBeforeNotify);
+  assert(network.cachedPctAtPost == expectedPct);
+  assert(g_consumedMah == expectedChargeBeforeNotify + MAH_PER_NOTIFY);
+  assert(g_lastBatteryPct == expectedPct);
+  assert(!g_lightNextUpper && g_lockCycleCount == 7);
+  assert(!railEnabledThisWake && commands.empty());
+  assert(wakeTrace.doorSensorReads == 1 && wakeTrace.lockAttachCount == 0);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+}
+
 void testTimerWakeCrossesBatteryThreshold(float chargeBefore, battery::Level levelBefore,
                                           battery::Level expectedLevel) {
   resetFixture();
@@ -1666,11 +1845,13 @@ int main() {
   testBatteryResetWithDoorOpen();
   testBatteryResetDuringLightSequence();
   testBatteryEstimateAfterReset();
+  testBatteryResetThenLightPress();
   testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);
   testLightPressesWithStoredBatteryLevel(2100, battery::Level::Replace, 3);
   testLightPressesAcrossBatteryThresholds();
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testNotificationAfterCompletedBatteryResetWake();
+  testBatteryResetThenLightPressBeforeLowNotification();
   testNotificationAttemptAtLowStubSuccess();
   testNotificationAttemptAtLowPostFailure();
   testNotificationAttemptAtLowHttpBeginFailure();
