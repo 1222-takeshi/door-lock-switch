@@ -169,7 +169,11 @@ distributions over their studied ranges. These ranges are descriptive analysis
 inputs. The full-press target is the nominal depth at 11°. The report gives the
 fraction of all draws within the existing 11–15° tuning window, the unreachable
 count, and the minimum, quartiles, median and maximum required swing among
-reachable draws.
+reachable draws. A second summary applies the [#216 bracket seating cancellation](OFFSET_MITIGATION.md#option-2---bracket-seating-variation-existing---print-tols)
+to the same draws. Full seating cancellation removes the shaft, foam and
+print displacement at the bracket center (print offset is nominal in this
+view). Sampled felt compression, pad tilt, plate protrusion and rest-angle
+error still contribute to required swing.
 
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
