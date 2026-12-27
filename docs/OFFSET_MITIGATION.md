@@ -201,3 +201,24 @@ python3 tools/arm_sensitivity.py --sweep --swing 11 --shaft-offsets 0 \
   --foam-tapes 0,1.0,0.5,0.25 --print-tols 0 --torque-scales 1 \
   --rest-angle-offsets 0
 ```
+
+## Rest-angle seating error (Issue #247)
+
+The arm is rotated on the horn at servo rest while shaft offset, foam, print
+stackup and torque stay nominal. The grid runs from −3° to +3° in 1° steps.
+A positive error adds to the upper spoke's angle from the wall-pointing
+direction and subtracts from the lower spoke's angle. The upper pad gains
+rest clearance and needs more swing, while the lower pad loses clearance
+and needs less swing. Negative errors reverse the roles of the pads.
+
+```sh
+python3 tools/arm_sensitivity.py --seating-error-sweep
+```
+
+At the default target of 1.75 mm into the out-tilted half, both pads need
+11° of swing with zero error. At +3°, the upper pad has 3.60 mm flat and
+2.40 mm out-tilted clearance and needs 14° of swing. The lower pad has
+1.68 mm flat and 0.48 mm out-tilted clearance and needs 8°. For this fixed
+target, every nonzero error in the grid takes one pad below the existing
+11–15° tuning range. Use `--swing DEG` to set the nominal target depth
+for both pads.

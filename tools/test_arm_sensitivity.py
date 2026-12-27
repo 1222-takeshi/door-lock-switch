@@ -18,7 +18,7 @@ def parse_sweep_table(text):
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] == "shaft_off (mm)" or set(cells[0]) == {"-"}:
+        if cells[0] in ("shaft_off (mm)", "error (deg)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -218,6 +218,26 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(len(parse_sweep_table(out.stdout)), 162)
 
+    def test_seating_error_sweep_at_nominal_geometry(self):
+        out = run("--seating-error-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("upper pad farther from the wall at rest and the lower pad closer", out.stdout)
+        self.assertIn("1.75 mm of press depth", out.stdout)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual([row[0] for row in rows], ["-3", "-2", "-1", "0", "+1", "+2", "+3"])
+        self.assertEqual(rows[3][1:], ["2.62", "1.42", "11.00"] * 2)
+        self.assertEqual(rows[-1][1:], ["3.60", "2.40", "14.00", "1.68", "0.48", "8.00"])
+        for upper_error, lower_error in zip(rows, reversed(rows)):
+            self.assertEqual(upper_error[1:4], lower_error[4:7])
+
+        out = run("--seating-error-sweep", "--swing", "13")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        deeper_rows = parse_sweep_table(out.stdout)
+        for row, deeper in zip(rows, deeper_rows):
+            self.assertEqual(row[1:3] + row[4:6], deeper[1:3] + deeper[4:6])
+            self.assertEqual(float(row[3]) + 2, float(deeper[3]))
+            self.assertEqual(float(row[6]) + 2, float(deeper[6]))
+
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",
@@ -241,6 +261,10 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--print-tols", "0"),                     # missing --sweep
             ("--torque-scales", "1"),                  # missing --sweep
             ("--rest-angle-offsets", "0"),             # missing --sweep
+            ("--seating-error-sweep", "--sweep"),       # conflicting modes
+            ("--seating-error-sweep", "--delta", "1"),  # single-input option
+            ("--seating-error-sweep", "--foam-tapes", "1"),  # nominal geometry only
+            ("--seating-error-sweep", "--swing", "50"), # exceeds nominal spoke_angle 45
             ("--sweep", "--delta", "1"),               # single-input option in sweep mode
             ("--sweep", "--delta-deg", "1"),           # single-input option in sweep mode
             ("--sweep", "--swing", "50"),              # exceeds nominal spoke_angle 45
