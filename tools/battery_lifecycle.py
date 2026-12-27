@@ -1262,6 +1262,14 @@ def _format_notification_cadence(constants, profiles, sleep_ma, divider_drain_ma
     return "\n".join(lines)
 
 
+def _format_spread_margin(nominal_day, adverse_day):
+    if nominal_day is None or adverse_day is None:
+        return "n/a"
+    days = nominal_day - adverse_day
+    months = days / SELF_DISCHARGE_MONTH_DAYS
+    return f"{months:+.2f} months ({days:+d} days)"
+
+
 def _format_combined_spread(results_by_scenario, constants, profiles, divider_ma):
     high_sleep = max(SLEEP_SENSITIVITY_MA)
     low_sleep = min(SLEEP_SENSITIVITY_MA)
@@ -1282,6 +1290,13 @@ def _format_combined_spread(results_by_scenario, constants, profiles, divider_ma
                      f"favourable 0%/month and {warm}% derating.")
 
     lines.append("    Scenario | Profile | Adverse | Nominal | Favourable")
+    margins = [
+        "",
+        "Nominal-to-adverse margin (estimates only, using the spread assumptions above)",
+        f"  Nominal days minus adverse days, at {SELF_DISCHARGE_MONTH_DAYS} days per month. "
+        "A margin is n/a when either estimate is unbounded.",
+        "    Scenario | Profile | Low margin | Replace margin",
+    ]
     for scenario, results in results_by_scenario:
         adverse_scenario = replace(scenario, sleep_ma=high_sleep, divider_drain_ma=divider_ma)
         favourable_scenario = replace(scenario, sleep_ma=low_sleep, divider_drain_ma=Decimal(0))
@@ -1299,7 +1314,10 @@ def _format_combined_spread(results_by_scenario, constants, profiles, divider_ma
             )
             days = [_format_transition_days(result) for result in (adverse, nominal, favourable)]
             lines.append("    " + " | ".join([scenario.name, profile.label, *days]))
-    return "\n".join(lines)
+            low_margin = _format_spread_margin(nominal.days_to_low, adverse.days_to_low)
+            replace_margin = _format_spread_margin(nominal.days_to_replace, adverse.days_to_replace)
+            margins.append("    " + " | ".join((scenario.name, profile.label, low_margin, replace_margin)))
+    return "\n".join(lines + margins)
 
 
 def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_drain_ma=Decimal(0),
