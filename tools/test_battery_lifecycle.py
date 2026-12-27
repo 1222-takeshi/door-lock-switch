@@ -1054,6 +1054,117 @@ int main() {
                 self.assertIn("error:", result.stderr)
                 self.assertIn("month", result.stderr.split("error:", 1)[1])
 
+    def test_cli_year_away_days_zero_reproduces_existing_outputs(self):
+        for base_args in (
+            (),
+            ("--year-profile", "--sleep-ma", "0.2", "--profile", "nimh", "--held-button-drain"),
+            ("--year-profile", "--year-rhythm", "weekend-heavy", "--winter-month", "1",
+             "--summer-month", "8", "--derating-alkaline-pct-at-0c", "20",
+             "--alkaline-self-discharge-pct-per-month", "0.25"),
+        ):
+            with self.subTest(base_args=base_args):
+                baseline = run_cli(*base_args)
+                zero = run_cli(*base_args, "--away-days", "0", "--away-days", "0.0")
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(zero.returncode, 0, zero.stderr)
+                self.assertEqual(zero.stdout, baseline.stdout)
+
+    def test_cli_year_away_days_reports_timing_shifts_next_to_year_profile(self):
+        args = ("--profile", "nimh", "--sleep-ma", "0.2", "--light-presses", "10",
+                "--notifications", "4", "--lock-cycles", "2", "--year-profile")
+        baseline = run_cli(*args)
+        away = run_cli(*args, "--away-days", "360", "--away-days", "30",
+                       "--away-days", "14", "--away-days", "14.0")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(away.returncode, 0, away.stderr)
+        report, table = away.stdout.split("\nYear-profile holiday away period", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates only, from existing assumptions and placeholder event costs", table)
+        self.assertIn("timer wakes only", table)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Away days/year | Alkaline AA x4 | NiMH AA x5",
+            "0 | 158 / 224 (+0 / +0) | 151 / 213 (+0 / +0)",
+            "14 | 160 / 226 (+2 / +2) | 152 / 215 (+1 / +2)",
+            "30 | 161 / 228 (+3 / +4) | 153 / 217 (+2 / +4)",
+            "360 | 201 / 284 (+43 / +60) | 191 / 270 (+40 / +57)",
+        ])
+
+        # Verify 0 and 360 away-days match flat moderate and timer-only idle exactly.
+        idle, _, moderate, _ = bl._usage_pattern_scenarios(self.constants, Decimal("0.2"), Decimal(0))
+        for row_text, scenario in ((rows[1], moderate), (rows[4], idle)):
+            expected = [
+                f"{res.days_to_low} / {res.days_to_replace}"
+                for res in (bl.simulate_lifecycle(p, scenario, self.constants)
+                            for p in (self.constants.alkaline, self.constants.nimh))
+            ]
+            for cell in expected:
+                self.assertIn(cell, row_text)
+
+        # Placed immediately after Year profile and before subsequent sections.
+        combined = run_cli("--year-profile", "--held-button-drain", "--away-days", "14", "--away-days", "30")
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        self.assertLess(combined.stdout.index("\nYear profile"),
+                        combined.stdout.index("\nYear-profile holiday away period"))
+        self.assertLess(combined.stdout.index("\nYear-profile holiday away period"),
+                        combined.stdout.index("\nHeld-button drain"))
+        self.assertIn("0 | 429 / 608 (+0 / +0) | 408 / 577 (+0 / +0)", combined.stdout)
+        self.assertIn("14 | 439 / 621 (+10 / +13) | 417 / 590 (+9 / +13)", combined.stdout)
+        self.assertIn("30 | 451 / 638 (+22 / +30) | 428 / 606 (+20 / +29)", combined.stdout)
+
+    def test_cli_year_away_days_composes_rhythm_seasons_and_parsed_costs(self):
+        seasonal = run_cli(
+            "--year-profile", "--year-rhythm", "weekend-heavy",
+            "--winter-month", "1", "--winter-month", "2", "--winter-month", "12", "--summer-month", "8",
+            "--sleep-ma", "0.2",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--away-days", "14", "--away-days", "30",
+        )
+        self.assertEqual(seasonal.returncode, 0, seasonal.stderr)
+        _, table = seasonal.stdout.split("\nYear-profile holiday away period", 1)
+        self.assertIn("Weekend-heavy: 2 presses/weekday, 8 presses/weekend day", table)
+        self.assertIn("0 | 158 / 212 (+0 / +0) | 139 / 196 (+0 / +0)", table)
+        self.assertIn("14 | 159 / 213 (+1 / +1) | 139 / 197 (+0 / +1)", table)
+        self.assertIn("30 | 160 / 215 (+2 / +3) | 140 / 199 (+1 / +3)", table)
+
+        # Severe winter derating in month 1 with recovery in month 2 catches both month-1
+        # crossings (0 away-days) and delaying Replace until year-2 winter day 361 (30 away-days).
+        recovery = run_cli(
+            "--year-profile", "--winter-month", "1", "--derating-nimh-pct-at-0c", "95",
+            "--away-days", "30",
+        )
+        self.assertEqual(recovery.returncode, 0, recovery.stderr)
+        _, rec_table = recovery.stdout.split("\nYear-profile holiday away period", 1)
+        self.assertIn("0 | 429 / 608 (+0 / +0) | 21 / 29 (+0 / +0)", rec_table)
+        self.assertIn("30 | 451 / 638 (+22 / +30) | 22 / 361 (+1 / +332)", rec_table)
+
+        # Parsed firmware timer cost = 0 makes 360 away-days unbounded cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            unbounded = run_cli("--root", tmp, "--year-profile", "--away-days", "360")
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        self.assertIn(
+            "360 | unbounded / unbounded (n/a / n/a) | unbounded / unbounded (n/a / n/a)",
+            unbounded.stdout,
+        )
+
+    def test_cli_year_away_days_rejects_invalid_values(self):
+        for bad in ("-1", "360.1", "361", "NaN", "Infinity", "abc", "1e12"):
+            with self.subTest(bad=bad):
+                out = run_cli("--year-profile", f"--away-days={bad}")
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID: --away-days", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_cli_held_button_drain_appends_a_what_if_grid(self):
         baseline = run_cli()
         drain = run_cli("--held-button-drain")

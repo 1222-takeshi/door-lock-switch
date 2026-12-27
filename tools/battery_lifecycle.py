@@ -14,6 +14,7 @@
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
+                                     [--away-days DAYS] ...
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -31,6 +32,12 @@ profiles after storage. Each 30-day month uses the configured self-discharge
 rates and the resistor-based divider standing drain (or --divider-drain-ma).
 The storage estimate starts from full nominal capacity and uses only these
 two drains. A zero-only request produces the usual report.
+
+Repeat --away-days to compare holiday away-days per 360-day model year (0–360)
+against 0 away-days next to the year profile for both profiles. Away days
+consume timer wakes only (no light presses, no notifications, no lock cycles;
+standing sleep, divider and self-discharge continue), spread evenly across the
+year. A zero-only request reproduces existing outputs exactly.
 
 Each scenario also shows sensitivity to four constant sleep-current analysis
 inputs spanning U4's documented bands, with the same event rates. Next to that
@@ -129,6 +136,8 @@ ASSUMED_LOAD_DROP_CELL_V = Decimal("0.15")
 ASSUMED_TIMER_WAKE_DURATION_S = Decimal("10")
 MAX_TIMER_WAKE_DURATION_S = Decimal(86400)
 SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
+YEAR_PROFILE_MONTHS = 12
+YEAR_PROFILE_DAYS = Decimal(YEAR_PROFILE_MONTHS) * SELF_DISCHARGE_MONTH_DAYS
 MAX_SELF_DISCHARGE_PCT = Decimal(100)
 DERATING_TEMPERATURES_C = (0, 40)
 # Example assumptions from docs/POWER_BUDGET.md, used only in the combined view.
@@ -846,16 +855,25 @@ def _temperature_transition_days(scenario, nominal, constants, derating_by_profi
     return days
 
 
+def _format_day_pair(days):
+    return " / ".join("unbounded" if day is None else str(day) for day in days)
+
+
+def _format_day_shift(days, baseline):
+    shifts = ["n/a" if None in (current, base) else f"{current - base:+d}"
+              for current, base in zip(days, baseline)]
+    return f"{_format_day_pair(days)} ({' / '.join(shifts)})"
+
+
 def _format_transition_days(result):
-    return " / ".join("unbounded" if day is None else str(day)
-                      for day in (result.days_to_low, result.days_to_replace))
+    return _format_day_pair((result.days_to_low, result.days_to_replace))
 
 
 def _format_transition_shift(result, nominal):
-    shifts = ["n/a" if None in (current, base) else f"{current - base:+d}"
-              for current, base in ((result.days_to_low, nominal.days_to_low),
-                                    (result.days_to_replace, nominal.days_to_replace))]
-    return f"{_format_transition_days(result)} ({' / '.join(shifts)})"
+    return _format_day_shift(
+        (result.days_to_low, result.days_to_replace),
+        (nominal.days_to_low, nominal.days_to_replace),
+    )
 
 
 def _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, errors, *, resistor_error=Decimal(0)):
@@ -1190,6 +1208,111 @@ def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profi
     return "\n".join(lines)
 
 
+def _year_profile_daily_drains(profile, weekday, weekend, away_scenario, away_days, constants):
+    weekday_mah = _base_daily_mah(profile, weekday, constants)
+    weekend_mah = _base_daily_mah(profile, weekend, constants)
+    if away_days == 0:
+        return weekday_mah, weekend_mah
+    away_mah = _base_daily_mah(profile, away_scenario, constants)
+    if away_days == YEAR_PROFILE_DAYS:
+        return away_mah, away_mah
+    active_days = YEAR_PROFILE_DAYS - away_days
+    return (
+        (active_days * weekday_mah + away_days * away_mah) / YEAR_PROFILE_DAYS,
+        (active_days * weekend_mah + away_days * away_mah) / YEAR_PROFILE_DAYS,
+    )
+
+
+def _year_profile_transition_days(profile, weekday_mah, weekend_mah, seasons, derating, constants):
+    if 5 * weekday_mah + 2 * weekend_mah <= 0:
+        return None, None
+    month_days = int(SELF_DISCHARGE_MONTH_DAYS)
+    winter, summer = DERATING_TEMPERATURES_C
+    cold, hot = derating
+    derating_for = {None: Decimal(0), winter: cold, summer: hot}
+    month_profiles = [_derated_profile(profile, derating_for[season]) for season in seasons]
+
+    def first_crossing(predicate):
+        earliest = None
+        for month_index, model_profile in enumerate(month_profiles):
+            def month_end_matches(year):
+                end_day = (YEAR_PROFILE_MONTHS * year + month_index + 1) * month_days
+                consumed = _weekly_consumption(end_day, weekday_mah, weekend_mah)
+                return predicate(_estimate_from_consumption(model_profile, consumed, constants)[1])
+
+            hi = 0
+            while not month_end_matches(hi):
+                hi = 1 if hi == 0 else hi * 2
+            lo = 0 if hi == 0 else hi // 2
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if month_end_matches(mid):
+                    hi = mid
+                else:
+                    lo = mid + 1
+            start_day = (YEAR_PROFILE_MONTHS * lo + month_index) * month_days + 1
+            for day in range(start_day, start_day + month_days):
+                consumed = _weekly_consumption(day, weekday_mah, weekend_mah)
+                if predicate(_estimate_from_consumption(model_profile, consumed, constants)[1]):
+                    if earliest is None or day < earliest:
+                        earliest = day
+                    break
+        return earliest
+
+    return (
+        first_crossing(lambda level: level != Level.OK),
+        first_crossing(lambda level: level == Level.REPLACE),
+    )
+
+
+def _format_year_away_period(constants, profiles, rhythm, seasons, derating_by_profile, away_days):
+    name, weekday, weekend = rhythm
+    away_scenario = replace(
+        weekday,
+        light_presses_per_day=Decimal(0),
+        notifications_per_day=Decimal(0),
+        lock_cycles_per_day=Decimal(0),
+    )
+    sorted_days = sorted({Decimal(0), *away_days})
+    baseline = [
+        _year_profile_transition_days(
+            profile,
+            *_year_profile_daily_drains(profile, weekday, weekend, away_scenario, Decimal(0), constants),
+            seasons, derating_by_profile[profile.key], constants,
+        )
+        for profile in profiles
+    ]
+    timer_wakes = _fmt_num(weekday.timer_wakes_per_day)
+    lines = [
+        "Year-profile holiday away period (estimates only, from existing assumptions and placeholder event costs) "
+        "— Low / Replace (days)",
+        f"  Uses the year-profile rhythm ({name}: {weekday.light_presses_per_day} presses/weekday, "
+        f"{weekend.light_presses_per_day} presses/weekend day, {timer_wakes} timer wakes/day from firmware, "
+        "zero notifications and lock cycles).",
+        f"  Away days out of {YEAR_PROFILE_DAYS} model days/year ({YEAR_PROFILE_MONTHS} x "
+        f"{SELF_DISCHARGE_MONTH_DAYS}-day months) consume timer wakes only "
+        "(no light presses, no notifications, no lock cycles; sleep, divider and self-discharge continue), "
+        "spread evenly across the year.",
+        "  Uses the report's sleep, divider, self-discharge and seasonal derating assumptions "
+        "(seasons repeat every 12 months).",
+        "  Parentheses show day shifts from 0 away-days/year.",
+        "    Away days/year | " + " | ".join(profile.label for profile in profiles),
+    ]
+    for days in sorted_days:
+        cells = []
+        for profile, base_days in zip(profiles, baseline):
+            drains = _year_profile_daily_drains(profile, weekday, weekend, away_scenario, days, constants)
+            current = (
+                base_days if days == 0
+                else _year_profile_transition_days(
+                    profile, *drains, seasons, derating_by_profile[profile.key], constants,
+                )
+            )
+            cells.append(_format_day_shift(current, base_days))
+        lines.append(f"    {_fmt_num(days)} | " + " | ".join(cells))
+    return "\n".join(lines)
+
+
 def _format_storage_period(profiles, storage_months, divider_ma):
     divider_daily_mah = _standing_daily_mah(divider_ma)
     daily_drains = [_self_discharge_daily_mah(profile) + divider_daily_mah for profile in profiles]
@@ -1509,11 +1632,14 @@ def main(argv=None):
                              "zero alone keeps the usual report)")
     parser.add_argument("--year-rhythm", choices=("flat", "weekend-heavy", "same-total"), default="flat",
                         help="existing weekly rhythm to use in --year-profile (default: flat moderate)")
-    months = range(1, 13)
+    months = range(1, YEAR_PROFILE_MONTHS + 1)
     parser.add_argument("--winter-month", type=int, choices=months, action="append", default=[], metavar="MONTH",
                         help="apply the 0 °C assumption in this year-profile month (1–12, repeatable)")
     parser.add_argument("--summer-month", type=int, choices=months, action="append", default=[], metavar="MONTH",
                         help="apply the 40 °C assumption in this year-profile month (1–12, repeatable)")
+    parser.add_argument("--away-days", action="append", default=[], metavar="DAYS",
+                        help="assumed holiday away days per 360-day year for the year profile "
+                             "(0–360, repeatable; timer wakes only, zero alone keeps the usual report)")
     parser.add_argument("--held-button-drain", action="store_true",
                         help="append held-button drain what-if estimates for both profiles (limitation #117)")
     parser.add_argument("--notification-cadence", action="store_true",
@@ -1557,6 +1683,10 @@ def main(argv=None):
         for raw in args.timer_wake_duration_s
     ]
     storage_months = [_nonnegative_decimal(raw, "--storage-months", parser) for raw in args.storage_months]
+    away_days = [
+        _nonnegative_decimal(raw, "--away-days", parser, maximum=YEAR_PROFILE_DAYS)
+        for raw in args.away_days
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -1619,17 +1749,22 @@ def main(argv=None):
         print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
-    if args.year_profile:
+    if args.year_profile or any(away_days):
         seasons_by_month = {
             month: temperature
             for temperature, season_months in zip(DERATING_TEMPERATURES_C, (args.winter_month, args.summer_month))
             for month in season_months
         }
+        year_seasons = [seasons_by_month.get(month) for month in months]
         rhythm = _weekly_rhythms(constants, sleep_ma, divider_drain_ma)[args.year_rhythm]
-        print("\n" + _format_year_profile(
-            constants, configured_profiles, rhythm, [seasons_by_month.get(month) for month in months],
-            derating_by_profile,
-        ))
+        if args.year_profile:
+            print("\n" + _format_year_profile(
+                constants, configured_profiles, rhythm, year_seasons, derating_by_profile,
+            ))
+        if any(away_days):
+            print("\n" + _format_year_away_period(
+                constants, configured_profiles, rhythm, year_seasons, derating_by_profile, away_days,
+            ))
     if args.held_button_drain:
         print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if args.notification_cadence:

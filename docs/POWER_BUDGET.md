@@ -149,6 +149,18 @@ These are estimates from stated assumptions and placeholder event costs.
 With flat moderate use, no season assignments and zero self-discharge, the
 percentages and crossing months follow the existing moderate-use estimate.
 
+Repeat `--away-days` (0–360 days per 360-day model year) to compare holiday
+away periods against 0 away-days next to the year profile for both packs.
+Away days consume timer wakes only (no light presses, no notifications and
+no lock cycles; sleep, divider drain and self-discharge continue), spread
+evenly across the year. A zero-only request reproduces existing outputs
+exactly.
+
+```sh
+python3 tools/battery_lifecycle.py --year-profile --sleep-ma 0.2 \
+  --away-days 0 --away-days 14 --away-days 30
+```
+
 ### Divider-ratio error assumptions for U5
 
 Repeat `--divider-ratio-error-pct` to compare assumed ratio errors with 0%.

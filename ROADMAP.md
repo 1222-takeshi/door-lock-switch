@@ -41,6 +41,7 @@ notify-only.
 
 - [x] Compose the existing lifecycle assumptions in a year-profile estimate (Issue #315)
 - [x] Estimate starting battery percentages after storage (Issue #335)
+- [x] Add holiday away-period estimates to the year profile (Issue #355)
 - [ ] Log pack voltage over real use and compare the estimate against the
   actual service life; tune the curve/consumption constants
 
