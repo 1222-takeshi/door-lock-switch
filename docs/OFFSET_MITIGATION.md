@@ -322,3 +322,31 @@ tool counts it as unreachable and reports the range among the reachable samples.
 | 0.50 | 4.28–24.82 | 9.65–12.40 |
 | 0.75 | 3.69–25.97 | 8.99–13.12 |
 | 1 | 3.12–27.18 | 8.34–13.86 |
+
+## Wall plate protrusion (Issue #280)
+
+```sh
+python3 tools/arm_sensitivity.py --plate-protrusion-sweep
+```
+
+The default samples span ±1 mm from the U0-measured plate face, which sits
+about 6 mm proud of the wall. The model assumes both rocker faces follow
+the plate by the same amount, with the bracket mounted beside it on the wall.
+In the nominal rocker frame, a +1 mm protrusion shifts the entire servo
+assembly 1 mm toward the rocker. This reduces the modeled `shaft_y` by 1 mm
+and gives the same pad-to-rocker geometry as a +1 mm shaft-offset delta in
+the fixed cradle. The servo's shaft-to-body offset stays nominal in this study.
+
+All other inputs are nominal. First touch is with the out-tilted half.
+Required swing reaches the nominal 1.75 mm press depth from the 11° reference
+swing. Use `--plate-offsets=-1,-0.5,0,0.5,1` to sample other offsets and
+`--swing DEG` to set a different nominal target depth.
+
+| Plate offset from U0 (mm) | Flat rest clearance (mm) | Out-tilted rest clearance (mm) | First touch (deg) | Required swing (deg) |
+|---:|---:|---:|---:|---:|
+| −1 | 3.62 | 2.42 | 8.13 | 15.17 |
+| 0 | 2.62 | 1.42 | 4.60 | 11.00 |
+| +1 | 1.62 | 0.42 | 1.31 | 7.24 |
+
+Across the sampled range, greater protrusion reduces both rest clearances
+and both swings. The offsets are illustrative analysis inputs.

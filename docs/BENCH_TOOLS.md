@@ -95,6 +95,13 @@ to compare effective pad radius, rest clearances, first touch, required swing
 and wall-directed force projection at three modeled felt thicknesses. See the
 [arm pad felt compression study](OFFSET_MITIGATION.md#arm-pad-felt-compression-issue-261).
 
+Run `python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]`
+to report flat and out-tilted rest clearances, first touch and required swing
+at plate offsets of −1, 0 and +1 mm from the U0 measurement by default.
+Positive protrusion shifts the whole servo assembly toward the rocker in
+the model, with the same effect on these outputs as a positive shaft-offset
+delta. See the [wall plate protrusion study](OFFSET_MITIGATION.md#wall-plate-protrusion-issue-280).
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print
