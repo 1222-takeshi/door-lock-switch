@@ -870,6 +870,39 @@ int main() {
         _, table = unbounded.stdout.split("\nBattery profile comparison", 1)
         self.assertEqual(table.count(" | unbounded / unbounded | unbounded / unbounded"), 3)
 
+    def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
+        baseline = run_cli()
+        rhythm = run_cli("--weekly-rhythm")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(rhythm.returncode, 0, rhythm.stderr)
+        report, table = rhythm.stdout.split("\nWeekly usage rhythm", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates only, based on placeholder event costs", table)
+        self.assertIn("Low / Replace (days)", table)
+        self.assertIn("Each week starts Monday", table)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Rhythm | Presses/weekday | Presses/weekend day | Presses/week | Alkaline AA x4 | NiMH AA x5",
+            "Flat moderate | 4 | 4 | 28 | 429 / 608 | 408 / 577",
+            "Weekend-heavy | 2 | 8 | 26 | 448 / 635 | 426 / 602",
+            "Weekend-heavy (same total as flat moderate) | 2 | 9 | 28 | 430 / 608 | 408 / 578",
+        ])
+
+    def test_cli_weekly_rhythm_uses_nominal_inputs_for_both_profiles(self):
+        args = ("--profile", "alkaline", "--sleep-ma", "0.2", "--divider-drain-ma", "0.05",
+                "--nimh-self-discharge-pct-per-month", "1.25", "--derating-nimh-pct-at-0c", "10",
+                "--light-presses", "42", "--timer-wakes", "0", "--notifications", "4", "--lock-cycles", "2",
+                "--combined-spread", "--usage-patterns", "--profile-compare")
+        baseline = run_cli(*args)
+        rhythm = run_cli(*args, "--weekly-rhythm")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(rhythm.returncode, 0, rhythm.stderr)
+        report, table = rhythm.stdout.split("\nWeekly usage rhythm", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("4 timer wakes/day from firmware, zero notifications and zero lock cycles", table)
+        self.assertIn("Flat moderate | 4 | 4 | 28 | 137 / 194 | 119 / 169", table)
+        self.assertIn("Weekend-heavy | 2 | 8 | 26 | 139 / 196 | 121 / 171", table)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):

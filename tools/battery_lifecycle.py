@@ -6,6 +6,7 @@
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
+                                     [--weekly-rhythm]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -40,6 +41,11 @@ sleep, divider and self-discharge inputs at nominal capacity.
 report scenario at the existing nominal, winter and summer temperatures.
 It uses the same sleep and divider inputs and each profile's configured
 self-discharge and temperature derating assumptions.
+
+--weekly-rhythm compares weekday and weekend press rates for both profiles at
+nominal capacity. It uses the same timer, sleep, divider and self-discharge
+assumptions as --usage-patterns. Weeks start on Monday, and estimates count
+through the first day that crosses each threshold, including partial weeks.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -438,6 +444,23 @@ def _self_discharge_daily_mah(profile):
     return profile.capacity_mah * rate / (Decimal(100) * SELF_DISCHARGE_MONTH_DAYS)
 
 
+def _base_daily_mah(profile, scenario, constants):
+    return (
+        _standing_daily_mah(scenario.sleep_ma)
+        + _standing_daily_mah(scenario.divider_drain_ma)
+        + _to_decimal(scenario.light_presses_per_day) * constants.mah_per_light_push
+        + _to_decimal(scenario.timer_wakes_per_day) * constants.mah_per_timer_wake
+        + _to_decimal(scenario.lock_cycles_per_day) * constants.mah_per_lock_cycle
+        + _self_discharge_daily_mah(profile)
+    )
+
+
+def _estimate_from_consumption(profile, consumed, constants):
+    rest_pack_volts = Decimal(profile.cells) * profile.curve[0].cell_volts
+    pct = estimate_percent(profile, rest_pack_volts, Decimal(-1), consumed, constants.load_cell_min_v)
+    return pct, level_from_percent(pct, constants.level_ok_min, constants.level_low_min)
+
+
 def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0)):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
@@ -469,14 +492,7 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
         usable_capacity = profile.capacity_mah * ((100 - derating) / 100)
         model_profile = replace(profile, capacity_mah=usable_capacity)
 
-    base_daily = (
-        _standing_daily_mah(scenario.sleep_ma)
-        + _standing_daily_mah(scenario.divider_drain_ma)
-        + _to_decimal(scenario.light_presses_per_day) * constants.mah_per_light_push
-        + _to_decimal(scenario.timer_wakes_per_day) * constants.mah_per_timer_wake
-        + _to_decimal(scenario.lock_cycles_per_day) * constants.mah_per_lock_cycle
-        + _self_discharge_daily_mah(profile)
-    )
+    base_daily = _base_daily_mah(profile, scenario, constants)
     notify_daily = _to_decimal(scenario.notifications_per_day) * constants.mah_per_notify
     low_daily = base_daily + notify_daily
 
@@ -494,13 +510,8 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
             consumed_at_replace=None,
         )
 
-    rest_pack_volts = Decimal(profile.cells) * profile.curve[0].cell_volts
-    skip_load = Decimal(-1)
-
     def eval_level(consumed):
-        pct = estimate_percent(model_profile, rest_pack_volts, skip_load, consumed, constants.load_cell_min_v)
-        lv = level_from_percent(pct, constants.level_ok_min, constants.level_low_min)
-        return pct, lv
+        return _estimate_from_consumption(model_profile, consumed, constants)
 
     # Phase 1: replay days in OK state (no Low/Replace notifications yet).
     ok_budget = model_profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100)
@@ -729,6 +740,58 @@ def _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma):
     return "\n".join(lines)
 
 
+def _weekly_transition_days(profile, weekday, weekend, constants):
+    weekday_mah = _base_daily_mah(profile, weekday, constants)
+    weekend_mah = _base_daily_mah(profile, weekend, constants)
+    weekly_mah = 5 * weekday_mah + 2 * weekend_mah
+    if weekly_mah <= 0:
+        return "unbounded / unbounded"
+
+    def level_on_day(day):
+        weeks, remaining = divmod(day, 7)
+        consumed = (
+            weeks * weekly_mah
+            + min(remaining, 5) * weekday_mah
+            + max(0, remaining - 5) * weekend_mah
+        )
+        return _estimate_from_consumption(profile, consumed, constants)[1]
+
+    # The average seeds the search. Threshold checks use the actual days elapsed.
+    daily_average = weekly_mah / 7
+    ok_budget = profile.capacity_mah * (100 - constants.level_ok_min) / 100
+    low_budget = profile.capacity_mah * (100 - constants.level_low_min) / 100
+    low_day = _first_day_matching(lambda day: level_on_day(day) != Level.OK, daily_average, ok_budget)
+    replace_day = _first_day_matching(lambda day: level_on_day(day) == Level.REPLACE, daily_average, low_budget)
+    return f"{low_day} / {replace_day}"
+
+
+def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
+    _, light, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
+    weekend_busy = replace(light, light_presses_per_day=Decimal(8))
+    weekend_same_total = replace(light, light_presses_per_day=Decimal(9))
+    timer_wakes = _fmt_num(constants.default_timer_wakes_per_day)
+    lines = [
+        "Weekly usage rhythm (estimates only, based on placeholder event costs) — Low / Replace (days)",
+        "  Each week starts Monday with five weekdays followed by two weekend days.",
+        f"  Uses {timer_wakes} timer wakes/day from firmware, zero notifications and zero lock cycles.",
+        "  Uses the report's sleep and divider inputs and both profiles' configured "
+        "self-discharge at nominal capacity (20–25 °C).",
+        "    Rhythm | Presses/weekday | Presses/weekend day | Presses/week | "
+        + " | ".join(profile.label for profile in profiles),
+    ]
+    for name, weekday, weekend in (
+        ("Flat moderate", moderate, moderate),
+        ("Weekend-heavy", light, weekend_busy),
+        ("Weekend-heavy (same total as flat moderate)", light, weekend_same_total),
+    ):
+        weekday_presses = weekday.light_presses_per_day
+        weekend_presses = weekend.light_presses_per_day
+        weekly_presses = 5 * weekday_presses + 2 * weekend_presses
+        days = [_weekly_transition_days(profile, weekday, weekend, constants) for profile in profiles]
+        lines.append(f"    {name} | {weekday_presses} | {weekend_presses} | {weekly_presses} | " + " | ".join(days))
+    return "\n".join(lines)
+
+
 def _format_combined_spread(results_by_scenario, constants, profiles):
     high_sleep = max(SLEEP_SENSITIVITY_MA)
     low_sleep = min(SLEEP_SENSITIVITY_MA)
@@ -934,6 +997,8 @@ def main(argv=None):
     parser.add_argument("--profile-compare", action="store_true",
                         help="append side-by-side estimates for both profiles at the report's usage, "
                              "sleep and temperature inputs")
+    parser.add_argument("--weekly-rhythm", action="store_true",
+                        help="append weekday/weekend usage estimates for both profiles at nominal capacity")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
@@ -993,6 +1058,8 @@ def main(argv=None):
         print("\n" + _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma))
     if args.profile_compare:
         print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
+    if args.weekly_rhythm:
+        print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
     return 0
 
 
