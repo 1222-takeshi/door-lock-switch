@@ -740,6 +740,52 @@ void testTimerWakeWithDoorOpenThenLightPress() {
   assertNoNetworkCalls();
 }
 
+void testTimerWakeThenManualToggleThenLightPress() {
+  for (const bool lastPressUpper : {true, false}) {
+    resetFixture();
+    // Keep the open-door fixture on the charge-limited part of the estimate.
+    g_consumedMah = activeProfile().capacityMah / 4.0f;
+    runWake();
+    tapLightButton(true);  // Upper.
+    if (!lastPressUpper) tapLightButton(true);  // Lower.
+    const unsigned changesBeforeTimer = rockerChanges;
+    const float pctBeforeTimer = g_lastBatteryPct;
+
+    // The timer adds its charge before estimating and leaves the rocker and
+    // pending press side in sync.
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    const float chargeAfterTimer = g_consumedMah;
+    const float pctAfterTimer = g_lastBatteryPct;
+    assert(pctAfterTimer < pctBeforeTimer);
+    assert(rockerChanges == changesBeforeTimer && rockerUpperIn == lastPressUpper);
+    assert(g_lightNextUpper == !rockerUpperIn);
+
+    // The hand toggle happens during the same sleep interval.
+    const uint32_t bootAfterTimer = g_bootCount;
+    toggleRockerByHand();
+    assert(rockerChanges == changesBeforeTimer + 1u && rockerUpperIn == !lastPressUpper);
+    assert(wakeCause == 0 && wakeExt1Status == 0 && g_bootCount == bootAfterTimer);
+    assert(g_consumedMah == chargeAfterTimer && g_lastBatteryPct == pctAfterTimer);
+    assert(g_lightNextUpper == rockerUpperIn);
+
+    // UC1: the first stroke misses and still costs a push. It advances the
+    // pending side, so the next released tap must toggle the rocker.
+    tapLightButton(false);
+    const float chargeAfterMiss = chargeAfterTimer + MAH_PER_LIGHT_PUSH;
+    assert(g_consumedMah == chargeAfterMiss && g_lastBatteryPct == pctAfterTimer);
+    tapLightButton(true);
+    assert(rockerUpperIn == lastPressUpper && g_lightNextUpper == !rockerUpperIn);
+    assert(g_consumedMah == chargeAfterMiss + MAH_PER_LIGHT_PUSH);
+    assert(g_lastBatteryPct == pctAfterTimer);
+
+    // The next timer estimate includes both completed pushes.
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_lastBatteryPct < pctAfterTimer);
+    assert(g_lockCycleCount == 0);
+    assertNoNetworkCalls();
+  }
+}
+
 void runLockShortPressWake(uint32_t releaseAfterMs) {
   assert(digitalRead(PIN_DOOR_SENSOR) == LOW);
   assert(digitalRead(PIN_LOCK_STATE) == HIGH);
@@ -1180,6 +1226,7 @@ int main() {
   testFirstBootLightWake(LOW);   // GPIO35 tied to GND: door open.
   testFirstBootLightWake(HIGH);  // GPIO35 tied high: door closed.
   testTimerWakeWithDoorOpenThenLightPress();
+  testTimerWakeThenManualToggleThenLightPress();
   testLockShortPressWithDoorOpenThenLightPress();
   testLockShortPressAtLowBatteryThenLightPress();
   testHeldLightButtonAcrossWakes();
