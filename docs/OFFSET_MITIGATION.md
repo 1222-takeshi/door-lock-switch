@@ -490,6 +490,37 @@ wall-directed component of the tangential pad force at each required swing
 with nominal servo torque. These travel scales are illustrative. The
 2–4 N rocker force estimate remains unverified.
 
+## Required press travel scale (Issue #393)
+
+```sh
+python3 tools/arm_sensitivity.py --travel-scale-sweep
+```
+
+The 0.8, 1.0, 1.2 and 1.5 travel scale multipliers are illustrative analysis
+inputs, not measurements. At the nominal configuration (`shaft_y` 37 mm,
+`spoke_angle` 45°, `pad_radius` 26 mm, `pad_r` 5 mm, felt 2 mm), the 11°
+reference swing reaches 1.75 mm of press travel into the out-tilted rocker
+half. Each multiplier scales that required press travel after contact while
+all other inputs stay nominal, so first touch remains 4.60° in every row.
+
+| Travel scale input (×) | Target travel (mm) | First touch (deg) | Required swing (deg) | Wall-directed projection (N) |
+|---:|---:|---:|---:|---:|
+| 0.8 | 1.40 | 4.60 | 9.64 | 3.93 |
+| 1.0 | 1.75 | 4.60 | 11.00 | 3.80 |
+| 1.2 | 2.11 | 4.60 | 12.41 | 3.66 |
+| 1.5 | 2.63 | 4.60 | 14.63 | 3.43 |
+
+Across these analysis inputs, required swing runs from 9.64° at 0.8× to
+14.63° at 1.5× (0.37° below the top of the existing 11–15° tuning window).
+The wall-directed projection is `(T / R) × sin(phi)` at each required swing
+with nominal 1.8 kg cm servo torque, not the contact normal force; deeper
+required travel reduces `phi` and lowers the projection from 3.93 N at 0.8×
+to 3.43 N at 1.5×. The legacy 5.5 N figure in [`LIGHT_SWITCH.md`](LIGHT_SWITCH.md)
+remains unreconciled and the 2–4 N rocker force estimate remains unverified.
+Use `--travel-scales SCALE,...` to supply other positive multipliers and
+`--swing DEG` to set the reference travel; the reference swing must reach
+past first touch and can go up to the nominal spoke angle.
+
 ## Servo torque scale (Issue #300)
 
 ```sh
