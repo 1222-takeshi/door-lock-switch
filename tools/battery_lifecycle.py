@@ -4,6 +4,7 @@
                                      [--divider-drain] [--divider-drain-ma MA]
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
+                                     [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -13,6 +14,8 @@ and level thresholds directly from firmware/battery_estimator.h and
 firmware/door_lock.ino (also summarized in docs/POWER_BUDGET.md), then mirrors the
 estimator logic from firmware/battery_estimator.h. Optional self-discharge
 assumptions add a constant daily loss of nominal capacity over a 30-day month.
+Optional temperature derating assumptions compare reduced usable capacity at
+0 °C and 40 °C against the 20–25 °C nominal profile.
 
 Each scenario also shows sensitivity to four constant sleep-current analysis
 inputs spanning U4's documented bands, with the same event rates. Next to that
@@ -53,6 +56,7 @@ DIVIDER_BOTTOM_OHM = Decimal(100000)
 DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
 SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
 MAX_SELF_DISCHARGE_PCT = Decimal(100)
+DERATING_TEMPERATURES_C = (0, 40)
 MAX_CLI_VALUE = Decimal("1000000000")
 DAY_LOOP_THRESHOLD = 50000
 
@@ -403,7 +407,7 @@ def _self_discharge_daily_mah(profile):
     return profile.capacity_mah * rate / (Decimal(100) * SELF_DISCHARGE_MONTH_DAYS)
 
 
-def simulate_lifecycle(profile, scenario, constants):
+def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0)):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
     Uses the estimator's coulomb-count path (rest pack voltage at the top of
@@ -411,7 +415,8 @@ def simulate_lifecycle(profile, scenario, constants):
     loaded_cell_volts = -1 to skip the under-load collapse check, matching
     door_lock.ino timer wakes). Notifications apply only once the level reaches
     Low or Replace, matching notifyBatteryIfNeeded(). Self-discharge adds the
-    same daily charge loss in each phase.
+    same daily charge loss in each phase, based on nominal capacity. An assumed
+    temperature derating reduces the usable capacity for the coulomb count.
     """
     for name, raw in (
         ("light_presses_per_day", scenario.light_presses_per_day),
@@ -424,6 +429,14 @@ def simulate_lifecycle(profile, scenario, constants):
         val = _to_decimal(raw)
         if not val.is_finite() or val < 0:
             raise ValueError(f"INVALID {name}: {raw!r} (need a finite value >= 0)")
+
+    derating = _to_decimal(temperature_derating_pct)
+    if not derating.is_finite() or not 0 <= derating < 100:
+        raise ValueError("INVALID temperature_derating_pct (need a finite percentage >= 0 and < 100)")
+    model_profile = profile
+    if derating:
+        usable_capacity = profile.capacity_mah * ((100 - derating) / 100)
+        model_profile = replace(profile, capacity_mah=usable_capacity)
 
     base_daily = (
         _standing_daily_mah(scenario.sleep_ma)
@@ -454,12 +467,12 @@ def simulate_lifecycle(profile, scenario, constants):
     skip_load = Decimal(-1)
 
     def eval_level(consumed):
-        pct = estimate_percent(profile, rest_pack_volts, skip_load, consumed, constants.load_cell_min_v)
+        pct = estimate_percent(model_profile, rest_pack_volts, skip_load, consumed, constants.load_cell_min_v)
         lv = level_from_percent(pct, constants.level_ok_min, constants.level_low_min)
         return pct, lv
 
     # Phase 1: replay days in OK state (no Low/Replace notifications yet).
-    ok_budget = profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100)
+    ok_budget = model_profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100)
     day_low = _first_day_matching(
         lambda d: eval_level(Decimal(d) * base_daily)[1] != Level.OK,
         base_daily,
@@ -500,7 +513,7 @@ def simulate_lifecycle(profile, scenario, constants):
         )
 
     # Phase 2: replay days in Low state (base events + Low/Replace notifications).
-    replace_budget = profile.capacity_mah * (Decimal(100) - constants.level_low_min) / Decimal(100)
+    replace_budget = model_profile.capacity_mah * (Decimal(100) - constants.level_low_min) / Decimal(100)
     remaining_budget = max(Decimal(0), replace_budget - consumed_after_low_day)
     extra_days = _first_day_matching(
         lambda m: eval_level(consumed_after_low_day + Decimal(m) * low_daily)[1] == Level.REPLACE,
@@ -623,7 +636,27 @@ def _format_sleep_sensitivity(scenario, constants, profiles):
     return lines
 
 
-def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_drain_ma=Decimal(0)):
+def _format_temperature_sensitivity(scenario, results, constants, derating_by_profile):
+    lines = [
+        "  Temperature sensitivity (capacity derating assumptions) — Low / Replace (days)",
+        "    Profile | Nominal (20–25 °C) | Winter (0 °C) | Summer (40 °C)",
+    ]
+    for nominal in results:
+        profile = nominal.profile
+        variants = [nominal]
+        for rate in derating_by_profile[profile.key]:
+            result = (simulate_lifecycle(profile, scenario, constants, temperature_derating_pct=rate)
+                      if rate else nominal)
+            variants.append(result)
+        days = ["unbounded / unbounded" if result.days_to_low is None
+                else f"{result.days_to_low} / {result.days_to_replace}" for result in variants]
+        lines.append("    " + " | ".join([profile.label, *days]))
+    return lines
+
+
+def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_drain_ma=Decimal(0),
+                  *, derating_by_profile=None):
+    show_temperature = derating_by_profile and any(any(rates) for rates in derating_by_profile.values())
     lines = [
         "Battery lifecycle simulation (ESTIMATES ONLY — based on placeholder event costs; not measured lifetime).",
         "Uses existing firmware/battery_estimator.h profiles and firmware/door_lock.ino constants as-is.",
@@ -671,11 +704,27 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
             f"  {profile.label}: {_fmt_num(profile.self_discharge_pct_per_month)}%/month "
             f"({_fmt_estimated_drain(daily_mah)} mAh/day)"
         )
+    if show_temperature:
+        lines.append(
+            "Temperature derating assumptions (analysis inputs, not measurements): "
+            "percentage reduction in usable capacity from nominal (20–25 °C)."
+        )
+        for profile in profiles:
+            rates = derating_by_profile[profile.key]
+            assumptions = ", ".join(f"{_fmt_num(rate)}% at {temperature} °C"
+                                    for temperature, rate in zip(DERATING_TEMPERATURES_C, rates))
+            lines.append(f"  {profile.label}: {assumptions}")
+    excluded_effects = ("voltage sag and cutoff derating" if show_temperature
+                        else "voltage sag, temperature effects and cutoff derating")
     lines.append(
         "Model note: replays coulomb-count consumption through the mirrored estimator (non-limiting rest voltage, "
-        "under-load check skipped); notifications apply only once Low/Replace is reached; excludes voltage sag, "
-        "temperature effects and cutoff derating."
+        f"under-load check skipped); notifications apply only once Low/Replace is reached; excludes {excluded_effects}."
     )
+    if show_temperature:
+        lines.append(
+            "Nominal results and U4 sleep-current sensitivity use nominal capacity. "
+            "Temperature sensitivity scales usable capacity only, with the daily drain in each phase held fixed."
+        )
 
     profile_specific_drain = any(p.self_discharge_pct_per_month for p in profiles)
     format_daily_mah = (_fmt_estimated_drain if (profile_specific_drain or divider_drain_ma > 0)
@@ -713,6 +762,8 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
                     f"(Low->Replace {window} days)"
                 )
         lines.extend(_format_sleep_sensitivity(scenario, constants, profiles))
+        if show_temperature:
+            lines.extend(_format_temperature_sensitivity(scenario, results, constants, derating_by_profile))
 
     lines.append("")
     lines.append(
@@ -722,13 +773,14 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
     return "\n".join(lines)
 
 
-def _nonnegative_decimal(text, opt_name, parser, maximum=MAX_CLI_VALUE):
+def _nonnegative_decimal(text, opt_name, parser, maximum=MAX_CLI_VALUE, *, inclusive=True):
     try:
         value = Decimal(text)
-        if not value.is_finite() or value < 0 or value > maximum:
+        if not value.is_finite() or value < 0 or value > maximum or (value == maximum and not inclusive):
             raise ValueError
     except (DecimalException, ValueError):
-        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value >= 0 and <= {maximum})\n")
+        upper_bound = "<=" if inclusive else "<"
+        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value >= 0 and {upper_bound} {maximum})\n")
     return value
 
 
@@ -747,6 +799,10 @@ def main(argv=None):
     for key in ("alkaline", "nimh"):
         parser.add_argument(f"--{key}-self-discharge-pct-per-month", default="0",
                             help=f"{key} self-discharge assumption in %% of nominal capacity per 30 days (default: 0)")
+        for temperature in DERATING_TEMPERATURES_C:
+            parser.add_argument(f"--derating-{key}-pct-at-{temperature}c", default="0", metavar="PCT",
+                                help=f"{key} assumed capacity loss at {temperature} °C vs. 20–25 °C "
+                                     "(percent, >= 0 and < 100, default: 0)")
     parser.add_argument("--light-presses", default=None,
                         help="custom scenario: light presses per day (>= 0)")
     parser.add_argument("--timer-wakes", default=None,
@@ -787,12 +843,19 @@ def main(argv=None):
         scenarios = default_scenarios(constants, sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma)
 
     configured_profiles = []
+    derating_by_profile = {}
     for profile in (constants.alkaline, constants.nimh):
         opt_name = f"{profile.key}-self-discharge-pct-per-month"
         rate = _nonnegative_decimal(getattr(args, opt_name.replace("-", "_")),
                                     f"--{opt_name}", parser, maximum=MAX_SELF_DISCHARGE_PCT)
+        derating_rates = []
+        for temperature in DERATING_TEMPERATURES_C:
+            opt_name = f"derating-{profile.key}-pct-at-{temperature}c"
+            derating_rates.append(_nonnegative_decimal(getattr(args, opt_name.replace("-", "_")),
+                                                       f"--{opt_name}", parser, maximum=100, inclusive=False))
         if args.profile in ("all", profile.key):
             configured_profiles.append(replace(profile, self_discharge_pct_per_month=rate))
+            derating_by_profile[profile.key] = tuple(derating_rates)
     profiles = tuple(configured_profiles)
 
     results_by_scenario = [
@@ -800,7 +863,7 @@ def main(argv=None):
         for scenario in scenarios
     ]
     print(format_report(results_by_scenario, constants, profiles, sleep_ma,
-                        divider_drain_ma=divider_drain_ma))
+                        divider_drain_ma=divider_drain_ma, derating_by_profile=derating_by_profile))
     return 0
 
 

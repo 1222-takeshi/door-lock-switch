@@ -66,6 +66,34 @@ figures at 20 °C as a basis and linearly divide the reported annual loss by
   after one year for eneloop pro, a specific low-self-discharge NiMH cell.
   Use a rate suited to the intended cells and storage conditions. [Panasonic eneloop lineup, storage retention](https://www.panasonic.com/global/energy/products/eneloop/en/lineup.html)
 
+### Temperature derating in the lifecycle estimate
+
+Each profile accepts an assumed percentage reduction in usable capacity at
+0 °C (winter) and 40 °C (summer), relative to the 20–25 °C nominal case.
+Each input defaults to 0% and accepts finite values from 0% up to, but excluding,
+100%. When any selected profile has a nonzero assumption, each usage scenario
+shows the estimated days to Low and Replace at all three temperatures.
+
+The temperature comparison uses `nominal capacity × (1 − derating percentage / 100)`
+for the estimator's coulomb count. It holds event costs, sleep and divider drain,
+the nominal-capacity basis for self-discharge, and level thresholds fixed. The
+U4 sleep-current sensitivity table uses nominal capacity.
+
+The following example uses illustrative what-if assumptions for both packs and
+0.2 mA sleep current, with only the default timer wakes. The project has no
+pack capacity measurements at these temperatures.
+
+```sh
+python3 tools/battery_lifecycle.py --light-presses 0 --sleep-ma 0.2 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3
+```
+
+| Profile | Nominal (20–25 °C), Low / Replace days | Winter (0 °C), assumed derating and Low / Replace days | Summer (40 °C), assumed derating and Low / Replace days |
+|---|---:|---:|---:|
+| Alkaline AA x4 | 201 / 284 | 20%, 161 / 227 | 5%, 191 / 270 |
+| NiMH AA x5 | 191 / 270 | 10%, 172 / 243 | 3%, 185 / 262 |
+
 ## Notes
 
 - If a light press browns out the ESP32 on the bench supply, record
