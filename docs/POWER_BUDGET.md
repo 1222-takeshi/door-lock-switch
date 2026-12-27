@@ -128,10 +128,21 @@ python3 tools/battery_lifecycle.py --light-presses 0 --sleep-ma 0.2 \
 | NiMH AA x5 | 191 / 270 | 10%, 172 / 243 | 3%, 185 / 262 |
 
 Add `--profile-compare` to append a table with both packs' Low / Replace days
-side by side at each temperature for every report scenario. The estimates use
-placeholder event costs, shared usage, sleep and divider inputs, and each
-pack's configured self-discharge and derating. `--profile` still controls the
-main report, and the comparison always shows both packs.
+side by side at each temperature for every report scenario, followed by a
+crossover summary. The estimates use placeholder event costs, shared usage,
+sleep and divider inputs, and each pack's configured self-discharge and
+derating. `--profile` still controls the main report, and the comparison
+always shows both packs.
+
+The crossover summary sweeps 0–100 light presses per day (step 1) with all
+other inputs held identical and reports, at each temperature, the press-count
+ranges where each pack has the longer days-to-Replace, any equal press counts,
+and the crossover press count if one exists in range. With the example
+self-discharge (0.25% / 1.25% per month), temperature derating (20% / 5% and
+10% / 3%) and 0.2 mA sleep current above, Alkaline AA x4 is longer across
+0–100 presses/day at Nominal and Summer; at Winter (0 °C), Alkaline AA x4 is
+longer across 0–5 presses/day, both packs are equal across 6–9 presses/day,
+and NiMH AA x5 is longer across 10–100 presses/day (crossover at 10).
 
 ### Year-profile estimate
 

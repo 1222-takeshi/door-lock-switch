@@ -989,7 +989,8 @@ int main() {
         comparison = run_cli(*args, "--profile-compare")
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
         self.assertEqual(comparison.returncode, 0, comparison.stderr)
-        report, table = comparison.stdout.split("\nBattery profile comparison", 1)
+        report, combined = comparison.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
         self.assertEqual(report, baseline.stdout)
         self.assertNotIn("NiMH AA x5", report)
         self.assertIn("estimates only, based on placeholder event costs", table)
@@ -1001,20 +1002,147 @@ int main() {
             "Custom scenario | Winter (0 °C) | 90 / 124 | 74 / 101",
             "Custom scenario | Summer (40 °C) | 90 / 124 | 80 / 109",
         ])
+        self.assertIn("0–100 light presses/day (step 1) with timer 12/day, notify 1/day on Low/Replace, lock 2/day",
+                      crossover)
+        crossover_rows = [line.strip() for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(crossover_rows, [
+            "Temperature | Alkaline AA x4 longer (presses/day) | NiMH AA x5 longer (presses/day) | "
+            "Equal (presses/day) | Crossover (presses/day)",
+            "Nominal (20–25 °C) | 0–100 | none | none | none",
+            "Winter (0 °C) | 0–100 | none | none | none",
+            "Summer (40 °C) | 0–100 | none | none | none",
+        ])
 
     def test_cli_profile_compare_reports_every_scenario_and_unbounded_days(self):
         comparison = run_cli("--profile-compare")
         self.assertEqual(comparison.returncode, 0, comparison.stderr)
-        _, table = comparison.stdout.split("\nBattery profile comparison", 1)
+        _, combined = comparison.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
         rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line][1:]
         self.assertEqual([row[0] for row in rows],
                          [scenario.name for scenario in bl.default_scenarios(self.constants) for _ in range(3)])
         self.assertEqual(rows[0][2:], ["1001 / 1417", "951 / 1346"])
+        self.assertIn("0–100 light presses/day (step 1) with timer 4/day, notify 0/day on Low/Replace, lock 0/day",
+                      crossover)
+        self.assertEqual(crossover.count(" | 0–100 | none | none | none"), 3)
 
         unbounded = run_cli("--profile-compare", "--timer-wakes", "0")
         self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
-        _, table = unbounded.stdout.split("\nBattery profile comparison", 1)
+        _, combined_unbounded = unbounded.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined_unbounded.split("\n\nProfile crossover summary", 1)
         self.assertEqual(table.count(" | unbounded / unbounded | unbounded / unbounded"), 3)
+        self.assertEqual(crossover.count(" | 1–100 | none | 0 | none"), 3)
+
+    def test_profile_crossover_helpers_and_edge_cases(self):
+        self.assertEqual(bl._longer_replace_profile(None, None), "equal")
+        self.assertEqual(bl._longer_replace_profile(None, 10), "alkaline")
+        self.assertEqual(bl._longer_replace_profile(10, None), "nimh")
+        self.assertEqual(bl._longer_replace_profile(10, 10), "equal")
+        self.assertEqual(bl._longer_replace_profile(11, 10), "alkaline")
+        self.assertEqual(bl._longer_replace_profile(10, 11), "nimh")
+        self.assertEqual(bl._format_int_ranges([]), "none")
+        self.assertEqual(bl._format_int_ranges([0]), "0")
+        self.assertEqual(bl._format_int_ranges([0, 1, 2]), "0–2")
+        self.assertEqual(bl._format_int_ranges([0, 2, 3, 5, 6, 7]), "0, 2–3, 5–7")
+
+    def test_cli_profile_compare_crossover_reports_crossover_and_no_recommendation(self):
+        args = (
+            "--profile", "nimh", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        baseline = run_cli(*args)
+        comparison = run_cli(*args, "--profile-compare")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(comparison.returncode, 0, comparison.stderr)
+        report, combined = comparison.stdout.split("\nBattery profile comparison", 1)
+        self.assertEqual(report, baseline.stdout)
+        _, crossover = combined.split("\n\nProfile crossover summary", 1)
+        rows = [line.strip() for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Temperature | Alkaline AA x4 longer (presses/day) | NiMH AA x5 longer (presses/day) | "
+            "Equal (presses/day) | Crossover (presses/day)",
+            "Nominal (20–25 °C) | 0–100 | none | none | none",
+            "Winter (0 °C) | 0–5 | 10–100 | 6–9 | 10 (equal at 6–9)",
+            "Summer (40 °C) | 0–100 | none | none | none",
+        ])
+        lower = crossover.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        # Verify boundary press counts directly against simulate_lifecycle.
+        alk = replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        for presses, expected_cmp in ((5, "alkaline"), (6, "equal"), (9, "equal"), (10, "nimh")):
+            sc = bl.Scenario("s", Decimal(presses), self.constants.default_timer_wakes_per_day,
+                             Decimal(0), sleep_ma=Decimal("0.2"))
+            ra = bl.simulate_lifecycle(alk, sc, self.constants, temperature_derating_pct=Decimal(20)).days_to_replace
+            rn = bl.simulate_lifecycle(nimh, sc, self.constants, temperature_derating_pct=Decimal(10)).days_to_replace
+            self.assertEqual(bl._longer_replace_profile(ra, rn), expected_cmp, (presses, ra, rn))
+
+    def test_cli_profile_compare_crossover_covers_sharp_reversed_all_equal_and_parsed_costs(self):
+        # Sharp crossover with no equal press count between leaders.
+        sharp = run_cli(
+            "--profile-compare", "--light-presses", "0", "--sleep-ma", "0.2",
+            "--nimh-self-discharge-pct-per-month", "5",
+            "--derating-alkaline-pct-at-0c", "40", "--derating-nimh-pct-at-0c", "10",
+        )
+        self.assertEqual(sharp.returncode, 0, sharp.stderr)
+        self.assertIn("Winter (0 °C) | 0–3 | 4–100 | none | 4", sharp.stdout)
+
+        # Reversed crossover (NiMH longer at lower press counts, Alkaline longer at higher press counts).
+        reversed_x = run_cli(
+            "--profile-compare", "--light-presses", "0", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "2",
+            "--nimh-self-discharge-pct-per-month", "0.5",
+        )
+        self.assertEqual(reversed_x.returncode, 0, reversed_x.stderr)
+        _, crossover = reversed_x.stdout.split("\n\nProfile crossover summary", 1)
+        self.assertIn("Nominal (20–25 °C) | 36, 39, 42–54, 56–100 | 0–24, 26–30 | "
+                      "25, 31–35, 37–38, 40–41, 55 | 36 (equal at 31–35)", crossover)
+
+        # Equal effective capacity across the entire swept range (no crossover).
+        all_equal = run_cli("--profile-compare", "--sleep-ma", "0.2", "--derating-alkaline-pct-at-0c", "5")
+        self.assertEqual(all_equal.returncode, 0, all_equal.stderr)
+        self.assertIn("Winter (0 °C) | none | none | 0–100 | none", all_equal.stdout)
+
+        # NiMH longer across the entire swept range (no crossover).
+        nimh_all = run_cli(
+            "--profile-compare", "--sleep-ma", "0.2",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+        )
+        self.assertEqual(nimh_all.returncode, 0, nimh_all.stderr)
+        self.assertIn("Winter (0 °C) | none | 0–100 | none | none", nimh_all.stdout)
+
+        # One profile unbounded at 0 presses (alkaline) crossing over to NiMH at higher presses.
+        one_unbounded = run_cli(
+            "--profile-compare", "--timer-wakes", "0",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+        )
+        self.assertEqual(one_unbounded.returncode, 0, one_unbounded.stderr)
+        self.assertIn("Winter (0 °C) | 0–26 | 31, 35–100 | 27–30, 32–34 | 31 (equal at 27–30)",
+                      one_unbounded.stdout)
+
+        # Crossover recomputes from parsed firmware MAH_PER_LIGHT_PUSH (doubling halves the crossover).
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.8f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare", "--light-presses", "4", "--sleep-ma", "0.2",
+                "--alkaline-self-discharge-pct-per-month", "0.25",
+                "--nimh-self-discharge-pct-per-month", "1.25",
+                "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertIn("Winter (0 °C) | 0–2 | 5–100 | 3–4 | 5 (equal at 3–4)", parsed.stdout)
 
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
