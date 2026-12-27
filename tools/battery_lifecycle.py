@@ -2,6 +2,7 @@
 
   python3 tools/battery_lifecycle.py [--profile {all,alkaline,nimh}] [--sleep-ma MA]
                                      [--divider-drain] [--divider-drain-ma MA]
+                                     [--divider-top-ohm OHM --divider-bottom-ohm OHM]
                                      [--divider-ratio-error-pct PCT] ...
                                      [--load-collapse-threshold-v V] ...
                                      [--timer-wake-duration-s S] ...
@@ -32,7 +33,14 @@ kOhm, ratio 2.20, 6 V nominal pack -> about 27 uA) and splits a sleep input into
 divider share versus board share. By default (or with a zero component),
 --sleep-ma is the total sleep input. With a separate divider component,
 --sleep-ma is the board-only input and the model adds the divider current.
---divider-drain uses the nominal estimate; --divider-drain-ma overrides it.
+--divider-drain uses the resistor-based estimate; --divider-drain-ma overrides it.
+
+To model a U5 resistor pair, supply both --divider-top-ohm and
+--divider-bottom-ohm in ohms. For example, use --divider-top-ohm 110000
+--divider-bottom-ohm 90000 for an illustrative pair. The report computes the
+standing current at 6 V and the effective ratio and its error versus 2.20
+from the same pair. Add --divider-drain when --sleep-ma is board-only.
+Nonzero derived errors also appear in the divider-ratio sensitivity table.
 
 Repeat --divider-ratio-error-pct to compare assumed actual divider ratios
 against the 2.20 design ratio. The optional report uses U5 pack-voltage points
@@ -102,6 +110,7 @@ SLEEP_SENSITIVITY_MA = (Decimal("0.1"), Decimal("0.2"), Decimal("0.5"), Decimal(
 # (220 kOhm total, ratio 2.20), 6 V nominal pack -> about 27 uA.
 DIVIDER_TOP_OHM = Decimal(120000)
 DIVIDER_BOTTOM_OHM = Decimal(100000)
+DIVIDER_DESIGN_RESISTORS = (DIVIDER_TOP_OHM, DIVIDER_BOTTOM_OHM)
 DIVIDER_DESIGN_RATIO = (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / DIVIDER_BOTTOM_OHM
 DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
 # Supply points from the U5 procedure in docs/BENCH_QUICKSTART.md.
@@ -314,9 +323,14 @@ def load_constants(root=None):
     )
 
 
-def divider_standing_drain_ma():
-    """Estimated divider standing current in mA from the documented nominal values."""
-    return DIVIDER_NOMINAL_PACK_V * Decimal(1000) / (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM)
+def divider_standing_drain_ma(top_ohm=DIVIDER_TOP_OHM, bottom_ohm=DIVIDER_BOTTOM_OHM):
+    """Estimated divider standing current in mA at nominal pack voltage."""
+    return DIVIDER_NOMINAL_PACK_V * Decimal(1000) / (top_ohm + bottom_ohm)
+
+
+def _divider_ratio_and_error(top_ohm, bottom_ohm):
+    ratio = (top_ohm + bottom_ohm) / bottom_ohm
+    return ratio, 100 * (ratio / DIVIDER_DESIGN_RATIO - 1)
 
 
 def timer_wake_derived_current_ma(constants):
@@ -717,36 +731,47 @@ def _fmt_estimated_drain(value):
     return f"{value.normalize():.6g}"
 
 
-def _format_divider_lines(scenario):
-    estimated_ma = divider_standing_drain_ma()
+def _format_divider_lines(scenario, divider_resistors):
+    measured = divider_resistors != DIVIDER_DESIGN_RESISTORS
+    estimated_ma = divider_standing_drain_ma(*divider_resistors)
+    estimate_label = "resistor-based" if measured else "nominal"
     component_ma = _to_decimal(scenario.divider_drain_ma)
     sleep_ma = _to_decimal(scenario.sleep_ma)
     lines = []
-    if component_ma > 0 and component_ma != estimated_ma:
+    overridden = component_ma > 0 and component_ma != estimated_ma
+    if measured or not overridden:
+        status = ("included separately" if component_ma > 0
+                  else "excluded (pass --divider-drain to include)")
+        top_ohm, bottom_ohm = divider_resistors
+        ratio_details = f"ratio {DIVIDER_DESIGN_RATIO:.2f}"
+        if measured:
+            ratio, error = _divider_ratio_and_error(top_ohm, bottom_ohm)
+            ratio_details = (f"ratio {ratio.normalize():.6g}, "
+                             f"error {error.normalize():+.6g}% vs. {DIVIDER_DESIGN_RATIO:.2f}")
+        if overridden:
+            status = "overridden by --divider-drain-ma"
+        top_kohm, bottom_kohm, total_kohm = (
+            f"{value / 1000:.6g}" for value in (top_ohm, bottom_ohm, top_ohm + bottom_ohm)
+        )
+        nominal_v = _fmt_num(DIVIDER_NOMINAL_PACK_V)
+        lines.append(
+            f"    Divider standing drain (analysis estimate, {top_kohm}k+{bottom_kohm}k = {total_kohm}k, "
+            f"{ratio_details}, {nominal_v} V nominal): "
+            f"{_fmt_estimated_drain(estimated_ma)} mA | "
+            f"{_fmt_estimated_drain(_standing_daily_mah(estimated_ma))} mAh/day {status}."
+        )
+    if overridden:
         lines.append(
             "    Divider standing drain component (custom analysis input): "
             f"{_fmt_estimated_drain(component_ma)} mA | "
             f"{_fmt_estimated_drain(_standing_daily_mah(component_ma))} mAh/day "
-            f"included separately (nominal estimate {_fmt_estimated_drain(estimated_ma)} mA)."
-        )
-    else:
-        status = ("included separately" if component_ma > 0
-                  else "excluded (pass --divider-drain to include)")
-        top_kohm = _fmt_num(DIVIDER_TOP_OHM / Decimal(1000))
-        bottom_kohm = _fmt_num(DIVIDER_BOTTOM_OHM / Decimal(1000))
-        total_kohm = _fmt_num((DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / Decimal(1000))
-        nominal_v = _fmt_num(DIVIDER_NOMINAL_PACK_V)
-        lines.append(
-            f"    Divider standing drain (analysis estimate, {top_kohm}k+{bottom_kohm}k = {total_kohm}k, "
-            f"ratio {DIVIDER_DESIGN_RATIO:.2f}, {nominal_v} V nominal): "
-            f"{_fmt_estimated_drain(estimated_ma)} mA | "
-            f"{_fmt_estimated_drain(_standing_daily_mah(estimated_ma))} mAh/day {status}."
+            f"included separately ({estimate_label} estimate {_fmt_estimated_drain(estimated_ma)} mA)."
         )
     separate_component = component_ma > 0
     if not separate_component and 0 < sleep_ma < estimated_ma:
         lines.append(
             f"    Divider/board split unavailable for sleep input {_fmt_num(sleep_ma)} mA. "
-            "The input is below the unrounded nominal divider estimate."
+            f"The input is below the unrounded {estimate_label} divider estimate."
         )
         return lines
 
@@ -772,7 +797,7 @@ def _displayed_standing_shares(sleep, divider, separate_component):
     return divider, sleep - divider, sleep
 
 
-def _format_sleep_sensitivity(scenario, constants, profiles):
+def _format_sleep_sensitivity(scenario, constants, profiles, divider_resistors):
     divider_ma = _to_decimal(scenario.divider_drain_ma)
     columns_header = ("Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
                       if divider_ma > 0 else "Sleep input (mA) | Sleep drain (mAh/day)")
@@ -789,7 +814,7 @@ def _format_sleep_sensitivity(scenario, constants, profiles):
             result = simulate_lifecycle(profile, variant, constants)
             columns.append(f"{result.days_to_low} / {result.days_to_replace}")
         lines.append("    " + " | ".join(columns))
-    lines.extend(_format_divider_lines(scenario))
+    lines.extend(_format_divider_lines(scenario, divider_resistors))
     return lines
 
 
@@ -826,10 +851,14 @@ def _format_transition_shift(result, nominal):
     return f"{_format_transition_days(result)} ({' / '.join(shifts)})"
 
 
-def _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, errors):
+def _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, errors, *, resistor_error=Decimal(0)):
     errors = sorted({Decimal(0), *errors})
     scales = [_divider_voltage_scale(error) for error in errors]
-    headers = " | ".join(f"{error.normalize():+}%" if error else "0%" for error in errors)
+    headers = " | ".join(
+        f"{error.normalize():+.6g}% (resistor pair)" if error and error == resistor_error
+        else f"{error.normalize():+}%" if error else "0%"
+        for error in errors
+    )
     ratios = " | ".join(f"{DIVIDER_DESIGN_RATIO * (100 + error) / 100:.6g}" for error in errors)
     lines = [
         "Divider-ratio error sensitivity (analysis assumptions)",
@@ -1203,10 +1232,9 @@ def _format_notification_cadence(constants, profiles, sleep_ma, divider_drain_ma
     return "\n".join(lines)
 
 
-def _format_combined_spread(results_by_scenario, constants, profiles):
+def _format_combined_spread(results_by_scenario, constants, profiles, divider_ma):
     high_sleep = max(SLEEP_SENSITIVITY_MA)
     low_sleep = min(SLEEP_SENSITIVITY_MA)
-    divider_ma = divider_standing_drain_ma()
     winter, summer = DERATING_TEMPERATURES_C
     lines = [
         "Combined adverse/favourable spread (estimates only) — Low / Replace (days)",
@@ -1245,7 +1273,7 @@ def _format_combined_spread(results_by_scenario, constants, profiles):
 
 
 def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_drain_ma=Decimal(0),
-                  *, derating_by_profile=None):
+                  *, derating_by_profile=None, divider_resistors=DIVIDER_DESIGN_RESISTORS):
     show_temperature = derating_by_profile and any(any(rates) for rates in derating_by_profile.values())
     lines = [
         "Battery lifecycle simulation (ESTIMATES ONLY — based on placeholder event costs; not measured lifetime).",
@@ -1351,7 +1379,7 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
                     f"Low day {res.days_to_low}, Replace day {res.days_to_replace} "
                     f"(Low->Replace {window} days)"
                 )
-        lines.extend(_format_sleep_sensitivity(scenario, constants, profiles))
+        lines.extend(_format_sleep_sensitivity(scenario, constants, profiles, divider_resistors))
         if show_temperature:
             lines.extend(_format_temperature_sensitivity(scenario, results, constants, derating_by_profile))
 
@@ -1363,14 +1391,17 @@ def format_report(results_by_scenario, constants, profiles, sleep_ma, divider_dr
     return "\n".join(lines)
 
 
-def _nonnegative_decimal(text, opt_name, parser, maximum=MAX_CLI_VALUE, *, inclusive=True):
+def _nonnegative_decimal(text, opt_name, parser, maximum=MAX_CLI_VALUE, *, inclusive=True, positive=False):
     try:
         value = Decimal(text)
-        if not value.is_finite() or value < 0 or value > maximum or (value == maximum and not inclusive):
+        if (not value.is_finite() or value < 0 or (positive and value == 0)
+                or value > maximum or (value == maximum and not inclusive)):
             raise ValueError
     except (DecimalException, ValueError):
         upper_bound = "<=" if inclusive else "<"
-        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value >= 0 and {upper_bound} {maximum})\n")
+        lower_bound = ">" if positive else ">="
+        parser.exit(2, f"INVALID: {opt_name} {text!r} (need a finite value {lower_bound} 0 "
+                       f"and {upper_bound} {maximum})\n")
     return value
 
 
@@ -1385,7 +1416,11 @@ def main(argv=None):
                         help="add the estimated divider standing drain as a separate analysis component (default: excluded)")
     parser.add_argument("--divider-drain-ma", default=None,
                         help="optional divider standing drain analysis input in mA (>= 0; 0 disables; "
-                             "--divider-drain uses the documented nominal estimate)")
+                             "overrides --divider-drain)")
+    parser.add_argument("--divider-top-ohm", metavar="OHM",
+                        help="top divider resistor in ohms; supply with --divider-bottom-ohm (default: 120000)")
+    parser.add_argument("--divider-bottom-ohm", metavar="OHM",
+                        help="bottom divider resistor in ohms; supply with --divider-top-ohm (default: 100000)")
     parser.add_argument("--divider-ratio-error-pct", action="append", default=[], metavar="PCT",
                         help="assumed percent error in the actual divider ratio relative to 2.20 "
                              "(default: 0); repeat to compare multiple errors against zero")
@@ -1444,6 +1479,24 @@ def main(argv=None):
             ratio_errors.append(_divider_ratio_error(raw))
         except (DecimalException, ValueError) as error:
             parser.exit(2, f"INVALID: --divider-ratio-error-pct {raw!r} ({error})\n")
+    divider_resistors = DIVIDER_DESIGN_RESISTORS
+    if (args.divider_top_ohm is None) != (args.divider_bottom_ohm is None):
+        parser.error("--divider-top-ohm and --divider-bottom-ohm must be supplied together")
+    if args.divider_top_ohm is not None:
+        stated_resistors = (
+            _nonnegative_decimal(args.divider_top_ohm, "--divider-top-ohm", parser, positive=True),
+            _nonnegative_decimal(args.divider_bottom_ohm, "--divider-bottom-ohm", parser, positive=True),
+        )
+        if stated_resistors != DIVIDER_DESIGN_RESISTORS:
+            divider_resistors = stated_resistors
+    try:
+        estimated_divider_ma = divider_standing_drain_ma(*divider_resistors)
+        if estimated_divider_ma > MAX_CLI_VALUE:
+            raise ValueError(f"need a standing drain <= {MAX_CLI_VALUE} mA")
+        _, resistor_error = _divider_ratio_and_error(*divider_resistors)
+        resistor_error = _divider_ratio_error(resistor_error)
+    except (DecimalException, ValueError) as error:
+        parser.exit(2, f"INVALID: --divider-top-ohm/--divider-bottom-ohm ({error})\n")
     collapse_thresholds = [
         _nonnegative_decimal(raw, "--load-collapse-threshold-v", parser)
         for raw in args.load_collapse_threshold_v
@@ -1468,7 +1521,7 @@ def main(argv=None):
     if args.divider_drain_ma is not None:
         divider_drain_ma = _nonnegative_decimal(args.divider_drain_ma, "--divider-drain-ma", parser)
     elif args.divider_drain:
-        divider_drain_ma = divider_standing_drain_ma()
+        divider_drain_ma = estimated_divider_ma
     else:
         divider_drain_ma = Decimal(0)
 
@@ -1504,9 +1557,10 @@ def main(argv=None):
     ]
     print(format_report(results_by_scenario, constants, profiles, sleep_ma,
                         divider_drain_ma=divider_drain_ma,
+                        divider_resistors=divider_resistors,
                         derating_by_profile={profile.key: derating_by_profile[profile.key] for profile in profiles}))
     if args.combined_spread:
-        print("\n" + _format_combined_spread(results_by_scenario, constants, profiles))
+        print("\n" + _format_combined_spread(results_by_scenario, constants, profiles, estimated_divider_ma))
     if args.usage_patterns:
         print("\n" + _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma))
     if args.profile_compare:
@@ -1528,8 +1582,11 @@ def main(argv=None):
         print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if args.notification_cadence:
         print("\n" + _format_notification_cadence(constants, configured_profiles, sleep_ma, divider_drain_ma))
-    if any(ratio_errors):
-        print("\n" + _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, ratio_errors))
+    if resistor_error or any(ratio_errors):
+        print("\n" + _format_divider_ratio_sensitivity(
+            results_by_scenario, constants, profiles, [*ratio_errors, resistor_error],
+            resistor_error=resistor_error,
+        ))
     if any(value != constants.load_cell_min_v for value in collapse_thresholds):
         print("\n" + _format_load_collapse_sensitivity(scenarios, constants, configured_profiles, collapse_thresholds))
     if timer_wake_durations:
