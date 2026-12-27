@@ -21,7 +21,8 @@ def parse_sweep_table(text):
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
                         "torque scale (x)", "arm flex (deg)", "horn twist (deg)", "lag (%)",
-                        "pivot offset (mm)", "dome height (mm)", "elapsed (months)") or set(cells[0]) == {"-"}:
+                        "pivot offset (mm)", "dome height (mm)", "elapsed (months)",
+                        "radius diff (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -606,6 +607,65 @@ class ArmSensitivityTest(unittest.TestCase):
         rows = parse_sweep_table(out.stdout)
         self.assertEqual(rows[0][4:], ["n/a", "1.90"])
         self.assertEqual(rows[2][4:], ["30.00", "1.76"])
+
+    def test_asymmetric_pad_radius_sweep_at_nominal_geometry(self):
+        out = run("--asymmetric-pad-radius-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs, not measurements", out.stdout)
+        self.assertIn("Nominal pad_radius is 26 mm for both pads", out.stdout)
+        self.assertIn("1.75 mm of press depth", out.stdout)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, out.stdout)
+        for pad in ("upper", "lower"):
+            for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)"):
+                self.assertIn(f"{pad} {metric}", out.stdout)
+        rows = parse_sweep_table(out.stdout)
+        nominal_pad = ["2.62", "1.42", "4.60", "11.00"]
+        self.assertEqual(rows, [
+            ["-2", "4.03", "2.83", "10.59", "18.91", *nominal_pad],
+            ["-1", "3.32", "2.12", "7.37", "14.56", *nominal_pad],
+            ["0", "2.62", "1.42", "4.60", "11.00", *nominal_pad],
+            ["+1", "1.91", "0.71", "2.17", "7.97", *nominal_pad],
+            ["+2", "1.20", "0.00", "0.00", "5.34", *nominal_pad],
+        ])
+        symmetric = parse_sweep_table(run("--arm-radius-sweep").stdout)
+        self.assertEqual([row[1:5] for row in rows], [row[1:5] for row in symmetric])
+
+    def test_asymmetric_pad_radius_sweep_custom_diffs_and_unreachable_target(self):
+        out = run("--asymmetric-pad-radius-sweep", "--radius-diffs", "-25,-2,0,+1.5", "--swing", "30")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        lower_at_30 = ["2.62", "1.42", "4.60", "30.00"]
+        self.assertEqual([row[0] for row in rows], ["-25", "-2", "0", "+1.5"])
+        self.assertEqual(rows[0], ["-25", "20.29", "19.09", "n/a", "n/a", *lower_at_30])
+        self.assertEqual(rows[1], ["-2", "4.03", "2.83", "10.59", "n/a", *lower_at_30])
+        self.assertEqual(rows[2], ["0", *lower_at_30, *lower_at_30])
+        self.assertEqual(rows[3][5:], lower_at_30)
+        self.assertLess(float(rows[3][4]), 30.0)
+
+    def test_asymmetric_pad_radius_sweep_rejects_invalid_inputs(self):
+        mode = "--asymmetric-pad-radius-sweep"
+        cases = [
+            ("--radius-diffs", "0"),
+            (mode, "--sweep"),
+            (mode, "--arm-radius-sweep"),
+            (mode, "--horn-flex-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend((mode, "--radius-diffs", value)
+                     for value in ("", "0,", "nan", "inf", "1e999", "-26", "-30", "0,-26"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
 
     def test_rocker_stiffness_sweep_scales_travel_after_first_touch(self):
         out = run("--rocker-stiffness-sweep")
