@@ -379,6 +379,35 @@ nonnegative inputs. Use `--swing DEG` to change the reference swing and its
 zero-drift target depth. The reference swing must reach past first touch and
 can go up to the nominal spoke angle.
 
+## Vertical centre offset (Issue #378)
+
+```sh
+python3 tools/arm_sensitivity.py --vertical-offset-sweep
+```
+
+The −3, −1.5, 0, +1.5 and +3 mm vertical offsets are illustrative analysis
+inputs, not measurements. Positive offsets place the servo centre above
+rocker-centre height and negative offsets place it below, with all other
+arm and bracket inputs held nominal. Using the existing nominal 1.2 mm rise
+at the 18.38 mm rest pad height to estimate the local rocker-face slope,
+the flat face stays fixed while a positive servo offset shifts the out-tilted
+face away from the wall for the upper pad and toward the wall for the lower
+pad (equivalent to an equal and opposite rocker pivot offset). First touch
+is at each pad's out-tilted face, and required swing targets the nominal
+1.75 mm press depth from the 11° reference swing.
+
+| Vertical offset input (mm) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| −3 | 2.62 | 1.61 | 5.27 | 11.78 | 2.62 | 1.22 | 3.94 | 10.24 |
+| −1.5 | 2.62 | 1.51 | 4.93 | 11.39 | 2.62 | 1.32 | 4.27 | 10.62 |
+| 0 | 2.62 | 1.42 | 4.60 | 11.00 | 2.62 | 1.42 | 4.60 | 11.00 |
+| +1.5 | 2.62 | 1.32 | 4.27 | 10.62 | 2.62 | 1.51 | 4.93 | 11.39 |
+| +3 | 2.62 | 1.22 | 3.94 | 10.24 | 2.62 | 1.61 | 5.27 | 11.78 |
+
+Use `--vertical-offsets MM,...` to supply other analysis inputs and
+`--swing DEG` to change the nominal target press depth. The reference swing
+must reach past nominal first touch and can go up to the nominal spoke angle.
+
 ## Effective arm radius (Issue #285)
 
 ```sh

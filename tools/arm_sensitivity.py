@@ -14,6 +14,7 @@
       [--creep-months MONTHS,...] [--creep-drifts MM,...]
   python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]
   python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
+  python3 tools/arm_sensitivity.py --vertical-offset-sweep [--swing DEG] [--vertical-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --asymmetric-pad-radius-sweep [--swing DEG] [--radius-diffs MM,...]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
@@ -120,6 +121,7 @@ DEFAULT_CREEP_MONTHS = "6,12"     # elapsed-time analysis inputs
 DEFAULT_CREEP_DRIFTS = "0,0.5,1"  # mm of outward assembly drift, analysis inputs
 DEFAULT_DOME_HEIGHTS = "0,0.5,1.0,1.5"  # mm of assumed rise at the rocker centre
 DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nominal center
+DEFAULT_VERTICAL_OFFSETS = "-3,-1.5,0,1.5,3"  # mm servo centre offset above/below rocker centre, analysis inputs
 DEFAULT_RADIUS_DIFFS = "-2,-1,0,1,2"   # mm delta on the upper pad's pad_radius, analysis inputs
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
@@ -137,7 +139,8 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
                     "--flex-deflections", "--horn-twists", "--lag-fractions", "--pivot-offsets",
-                    "--dome-heights", "--creep-months", "--creep-drifts", "--radius-diffs")
+                    "--vertical-offsets", "--dome-heights", "--creep-months", "--creep-drifts",
+                    "--radius-diffs")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -724,6 +727,57 @@ def print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets):
     print_table(headers, table_rows)
 
 
+def print_vertical_offset_sweep(nominal, swing, vertical_offsets):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --vertical-offset-sweep")
+    rest_y = front_y(nominal)
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --vertical-offset-sweep")
+    pad_height = nominal["pad_radius"] * sin(radians(nominal["spoke_angle"]))
+    if not isfinite(pad_height) or pad_height <= 0:
+        raise ValueError("nominal rest pad height must be finite and positive for --vertical-offset-sweep")
+    # Use the nominal rise at rest pad height to estimate the local face slope.
+    # Moving the servo centre vertically above rocker-centre height shifts the
+    # upper pad farther from the pivot and the lower pad closer by the same amount
+    # (opposite sign to moving the rocker pivot upward).
+    rise_per_mm = (TILTED_FACE - FLAT_FACE) / pad_height
+    table_rows = []
+    for offset in vertical_offsets:
+        shift = offset * rise_per_mm
+        if not isfinite(shift):
+            raise ValueError(f"--vertical-offsets value {offset:g} overflows face shift")
+        row = [_fmt_signed(offset)]
+        for face_shift in (shift, -shift):  # upper, lower
+            tilted_y = TILTED_FACE + face_shift
+            row.extend(map(_fmt_num, (
+                rest_y - FLAT_FACE,
+                rest_y - tilted_y,
+                swing_for_front_y(nominal, tilted_y),
+                swing_for_front_y(nominal, target_y + face_shift),
+            )))
+        table_rows.append(row)
+
+    print("Vertical centre offset at nominal arm geometry (descriptive analysis).")
+    print("Vertical offsets are analysis inputs, not measurements, relative to rocker-centre height. "
+          "Positive places the servo centre above rocker-centre height; negative places it below.")
+    print(f"The model uses the nominal {TILTED_FACE - FLAT_FACE:g} mm rise at the "
+          f"{pad_height:.2f} mm rest pad height to estimate a local slope. "
+          "The flat face stays fixed while a positive servo offset shifts the out-tilted face "
+          "away from the wall for the upper pad and toward the wall for the lower pad "
+          "(equivalent to an equal and opposite rocker pivot offset).")
+    print(f"First touch is at each pad's out-tilted face. Required swing targets "
+          f"{nominal_depth:.2f} mm into that face (zero-offset depth at {swing:g} deg swing).")
+    print("Negative swing means the pad is already past that position at rest. "
+          "n/a means the face or target is unreachable in this model.\n")
+    headers = ("vertical offset (mm)",) + tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
+    )
+    print_table(headers, table_rows)
+
+
 def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest, *, cancel_seating=False):
     edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
     varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
@@ -1142,6 +1196,11 @@ def main(argv=None):
     parser.add_argument("--pivot-offsets",
                         help="comma-separated pivot offset analysis inputs from the nominal center, "
                              f"mm (default {DEFAULT_PIVOT_OFFSETS})")
+    parser.add_argument("--vertical-offset-sweep", action="store_true",
+                        help="compare servo centre vertical offsets above and below rocker-centre height at nominal arm geometry")
+    parser.add_argument("--vertical-offsets",
+                        help="comma-separated servo centre vertical offset analysis inputs from rocker-centre height, "
+                             f"mm (default {DEFAULT_VERTICAL_OFFSETS})")
     parser.add_argument("--arm-radius-sweep", action="store_true",
                         help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
     parser.add_argument("--asymmetric-pad-radius-sweep", action="store_true",
@@ -1208,6 +1267,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --asymmetric-pad-radius-sweep is a standalone study mode\n")
     if args.radius_diffs is not None and not args.asymmetric_pad_radius_sweep:
         parser.exit(2, "INVALID: --radius-diffs requires --asymmetric-pad-radius-sweep\n")
+    if args.vertical_offset_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("vertical_offset_sweep", "swing", "vertical_offsets")
+    ):
+        parser.exit(2, "INVALID: --vertical-offset-sweep is a standalone study mode\n")
+    if args.vertical_offsets is not None and not args.vertical_offset_sweep:
+        parser.exit(2, "INVALID: --vertical-offsets requires --vertical-offset-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1342,7 +1408,7 @@ def main(argv=None):
             or args.asymmetric_pad_radius_sweep or args.rocker_stiffness_sweep or args.torque_scale_sweep
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.horn_flex_sweep or args.command_lag_sweep
-            or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
+            or args.rocker_pivot_offset_sweep or args.vertical_offset_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.bracket_creep_sweep:
         months = parse_number_list(
@@ -1373,6 +1439,16 @@ def main(argv=None):
             "--pivot-offsets", parser,
         )
         print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets)
+        return 0
+    if args.vertical_offset_sweep:
+        vertical_offsets = parse_number_list(
+            DEFAULT_VERTICAL_OFFSETS if args.vertical_offsets is None else args.vertical_offsets,
+            "--vertical-offsets", parser,
+        )
+        try:
+            print_vertical_offset_sweep(nominal, swing, vertical_offsets)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
         return 0
     if args.command_lag_sweep:
         lag_fractions = parse_number_list(
