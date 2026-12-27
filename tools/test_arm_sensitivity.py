@@ -19,7 +19,7 @@ def parse_sweep_table(text):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
-                        "plate offset (mm)", "R (mm)") or set(cells[0]) == {"-"}:
+                        "plate offset (mm)", "R (mm)", "stiffness scale (x)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -306,6 +306,47 @@ class ArmSensitivityTest(unittest.TestCase):
         rows = parse_sweep_table(out.stdout)
         self.assertEqual(rows[0][4:], ["n/a", "1.90"])
         self.assertEqual(rows[2][4:], ["30.00", "1.76"])
+
+    def test_rocker_stiffness_sweep_scales_travel_after_first_touch(self):
+        out = run("--rocker-stiffness-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("at the required swing", out.stdout)
+        self.assertIn("2-4 N rocker force estimate remains unverified", out.stdout)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows, [
+            ["0.75", "1.32", "4.60", "9.31", "3.96"],
+            ["1", "1.75", "4.60", "11.00", "3.80"],
+            ["1.5", "2.63", "4.60", "14.63", "3.43"],
+            ["2", "3.51", "4.60", "18.71", "3.01"],
+        ])
+        nominal = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                      "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(nominal.returncode, 0, nominal.stderr)
+        nominal_row, = parse_sweep_table(nominal.stdout)
+        self.assertEqual(rows[1][2:], nominal_row[6:8] + nominal_row[9:])
+
+    def test_rocker_stiffness_custom_grid_and_unreachable_target(self):
+        out = run("--rocker-stiffness-sweep", "--rocker-stiffness-scales", "2,1,0.75", "--swing", "45")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["2", "12.40", "4.60", "n/a", "n/a"],
+            ["1", "6.20", "4.60", "45.00", "0.00"],
+            ["0.75", "4.65", "4.60", "25.12", "2.31"],
+        ])
+
+    def test_rocker_stiffness_invalid_options(self):
+        mode = "--rocker-stiffness-sweep"
+        scales = "--rocker-stiffness-scales"
+        cases = [(scales, "1"), (mode, "--sweep"), (mode, "--arm-radius-sweep"),
+                 (mode, "--torque-scales", "1"), (mode, "--delta", "1"),
+                 (mode, "--swing", "2"), (mode, "--swing", "50")]
+        cases.extend((mode, scales, value) for value in ("", "1,", "0", "-1,1", "nan", "inf", "1.1e308"))
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
 
     def test_sweep_unreachable_geometry(self):
         out = run(

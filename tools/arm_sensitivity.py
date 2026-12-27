@@ -11,6 +11,7 @@
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
@@ -102,13 +103,14 @@ DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm norm
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
+DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
-                    "--rest-angle-offsets", "--plate-offsets")
+                    "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -590,6 +592,34 @@ def print_arm_radius_sweep(nominal, swing):
                  "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
 
 
+def print_rocker_stiffness_sweep(nominal, swing, scales):
+    nominal_depth = TILTED_FACE - front_y(nominal, swing)
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --rocker-stiffness-sweep")
+
+    touch_swing = swing_for_front_y(nominal, TILTED_FACE)
+    table_rows = []
+    for scale in scales:
+        depth = scale * nominal_depth
+        if not isfinite(depth):
+            raise ValueError(f"target press depth overflows at rocker stiffness scale {scale:g}")
+        required_swing = swing_for_front_y(nominal, TILTED_FACE - depth)
+        wall_force = (wall_force_projection(nominal, required_swing)
+                      if required_swing is not None else None)
+        table_rows.append((f"{scale:g}", *map(_fmt_num, (depth, touch_swing, required_swing, wall_force))))
+
+    print("Rocker stiffness at nominal geometry (descriptive analysis).")
+    print(f"Each illustrative stiffness scale multiplies the nominal {nominal_depth:.2f} mm "
+          f"press depth at the {swing:g} deg reference swing.")
+    print("Press depth starts at first touch with the out-tilted half, which is fixed across the sweep.")
+    print("Wall force is the wall-directed projection of the tangential pad force at the required swing "
+          f"and nominal torque ({TORQUE_KG_CM:g} kg cm).")
+    print("The 2-4 N rocker force estimate remains unverified.")
+    print("n/a means the target is unreachable in this geometry.\n")
+    print_table(("stiffness scale (x)", "target depth (mm)", "first touch (deg)",
+                 "required swing (deg)", "wall force (N)"), table_rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
@@ -625,11 +655,25 @@ def main(argv=None):
                         help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
     parser.add_argument("--arm-radius-sweep", action="store_true",
                         help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
+    parser.add_argument("--rocker-stiffness-sweep", action="store_true",
+                        help="scale required rocker press depth at nominal geometry and torque")
+    parser.add_argument("--rocker-stiffness-scales",
+                        help="comma-separated press-depth multipliers > 0 "
+                             f"(default {DEFAULT_ROCKER_STIFFNESS_SCALES})")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
 
     sweep_opts_given = any(getattr(args, name) is not None
                            for name in ("foam_tapes", "print_tols", "torque_scales", "rest_angle_offsets"))
+    if args.rocker_stiffness_scales is not None and not args.rocker_stiffness_sweep:
+        parser.exit(2, "INVALID: --rocker-stiffness-scales requires --rocker-stiffness-sweep\n")
+    if args.rocker_stiffness_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.arm_radius_sweep or sweep_opts_given or args.shaft_offsets is not None
+        or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --rocker-stiffness-sweep is a standalone study mode\n")
     if args.plate_offsets is not None and not args.plate_protrusion_sweep:
         parser.exit(2, "INVALID: --plate-offsets requires --plate-protrusion-sweep\n")
     if args.arm_radius_sweep and (
@@ -676,8 +720,19 @@ def main(argv=None):
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
-            or args.plate_protrusion_sweep or args.arm_radius_sweep) and swing > nominal["spoke_angle"]:
+            or args.plate_protrusion_sweep or args.arm_radius_sweep
+            or args.rocker_stiffness_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.rocker_stiffness_sweep:
+        scales = parse_number_list(
+            DEFAULT_ROCKER_STIFFNESS_SCALES if args.rocker_stiffness_scales is None else args.rocker_stiffness_scales,
+            "--rocker-stiffness-scales", parser, allow_negative=False, allow_zero=False,
+        )
+        try:
+            print_rocker_stiffness_sweep(nominal, swing, scales)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.arm_radius_sweep:
         if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 2:
             parser.exit(2, "INVALID: nominal pad_radius must be finite and greater than 2 mm for --arm-radius-sweep\n")
