@@ -165,6 +165,128 @@ class DocConsistencyTest(unittest.TestCase):
                         "// esp_sleep_enable_timer_wakeup(TIMER_WAKEUP_US);")],
                       2, "expected deep-sleep timer registration with TIMER_WAKEUP_US")
 
+    def test_bench_keymap_sketch_key_added(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "else if (c == 'r') report();",
+                        "else if (c == 'r') report();\n    else if (c == 'p') report();")],
+                      1, f"{b}:79: unexpected bench serial key 'p' in sketch (report)", "FAIL: 1 mismatch(es)")
+        self.run_copy([(b, "if (c == 'a') press(true);", "if (c == 'a' || c == 'A') press(true);")],
+                      1, "unrecognised bench serial key condition", "bench serial key 'a' missing from sketch")
+        self.run_copy([(b, "else if (c == 'r') report();",
+                        "else if (c == 'r') report();\n    else report();")],
+                      1, "unexpected fallback else branch in bench serial key map")
+        self.run_copy([(b, "nextIsA = !nextIsA;", "nextIsA = !nextIsA;\n    (void)Serial.read();")],
+                      1, "unexpected serial input outside key map handler (Serial.read)")
+
+    def test_bench_keymap_sketch_key_removed(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "    else if (c == 'r') report();\n", "")],
+                      1, f"{b}:72: bench serial key 'r' missing from sketch (expected report)", "FAIL: 1 mismatch(es)")
+        self.run_copy([(b, "else if (c == 'b') press(false);", "// else if (c == 'b') press(false);")],
+                      1, f"{b}:72: bench serial key 'b' missing from sketch (expected press(B))", "FAIL: 1 mismatch(es)")
+
+    def test_bench_keymap_sketch_key_remapped(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "if (c == 'a') press(true);\n    else if (c == 'b') press(false);",
+                        "if (c == 'a') press(false);\n    else if (c == 'b') press(true);")],
+                      1, f"{b}:74: bench serial key 'a' in sketch is press(B), expected press(A)",
+                      f"{b}:75: bench serial key 'b' in sketch is press(A), expected press(B)")
+        self.run_copy([(b, "else if (c == 'r') report();", "else if (c == 's') report();")],
+                      1, "bench serial key 'r' missing from sketch", "unexpected bench serial key 's' in sketch")
+        self.run_copy([(b, "else if (c == 'r') report();", "else if (c == 'r') press(true);")],
+                      1, f"{b}:78: bench serial key 'r' in sketch is press(A), expected report")
+        self.run_copy([(b, "pressDelta += 2", "pressDelta += 3")],
+                      1, f"{b}:76: bench serial key '+' in sketch is pressDelta += 3 (max 30) + report, "
+                      "expected pressDelta += 2 (max 30) + report")
+        self.run_copy([(b, "pressDelta < 30", "pressDelta < 25")],
+                      1, f"{b}:76: bench serial key '+' in sketch is pressDelta += 2 (max 25) + report, "
+                      "expected pressDelta += 2 (max 30) + report")
+        self.run_copy([(b, "pressDelta > 4", "pressDelta > 6")],
+                      1, f"{b}:77: bench serial key '-' in sketch is pressDelta -= 2 (min 6) + report, "
+                      "expected pressDelta -= 2 (min 4) + report")
+        self.run_copy([(b, "{ pressDelta += 2; report(); }", "{ pressDelta -= 2; report(); }")],
+                      1, f"{b}:76: bench serial key '+' in sketch is pressDelta < 30: pressDelta -= 2; report()")
+        self.run_copy([(b, "{ pressDelta += 2; report(); }", "{ pressDelta += 2; }")],
+                      1, f"{b}:76: bench serial key '+' in sketch is pressDelta < 30: pressDelta += 2")
+        self.run_copy([(b, "else if (c == 'b') press(false);", "else if (c == 'a') press(false);")],
+                      1, "duplicate bench serial key 'a'", "bench serial key 'b' missing from sketch")
+
+    def test_bench_keymap_quickstart_doc_drift(self):
+        q = "docs/BENCH_QUICKSTART.md"
+        self.run_copy([(q, "`r` report.", "`r` report, `p` pause.")],
+                      1, f"{q}:453: unexpected bench serial key 'p' in documented key map (pause)",
+                      "FAIL: 1 mismatch(es)")
+        self.run_copy([(q, ", `r` report.", ".")],
+                      1, f"{q}:453: bench serial key 'r' missing from documented key map (expected report)",
+                      "FAIL: 1 mismatch(es)")
+        self.run_copy([(q, "`a`/`b` single press", "`a` single press")],
+                      1, f"{q}:453: bench serial key 'b' missing from documented key map (expected single press)",
+                      "FAIL: 1 mismatch(es)")
+        self.run_copy([(q, "`a`/`b` single press, `+`/`-` swing by 2 deg, `r` report.",
+                        "`a`/`b` report, `+`/`-` swing by 2 deg, `r` single press.")],
+                      1, "bench serial key 'a' in documented key map is report, expected single press",
+                      "bench serial key 'r' in documented key map is single press, expected report")
+        self.run_copy([(q, "`r` report.", "`s` report.")],
+                      1, "bench serial key 'r' missing from documented key map",
+                      "unexpected bench serial key 's' in documented key map")
+        self.run_copy([(q, "swing by 2 deg", "swing by 3 deg")],
+                      1, "bench serial key '+' in documented key map is swing by 3 deg, expected swing by 2 deg",
+                      "bench serial key '-' in documented key map is swing by 3 deg, expected swing by 2 deg")
+        self.run_copy([(q, "Direction: press `a` once.", "Direction: press `b` once.")],
+                      1, "U6 direction A key 'b' does not map to press(A)")
+        self.run_copy([(q, "with `+` if a press falls short", "with `-` if a press falls short")],
+                      1, "U6 swing-raise key '-' (2 deg) does not match bench serial key map")
+
+    def test_bench_keymap_header_comment_drift(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "//   'r' report current settings",
+                        "//   'r' report current settings\n//   'p' pause auto-cycle")],
+                      1, f"{b}:19: unexpected bench serial key 'p' in header comment (pause auto-cycle)",
+                      "FAIL: 1 mismatch(es)")
+        self.run_copy([(b, "//   'r' report current settings\n", "")],
+                      1, f"{b}:15: bench serial key 'r' missing from header comment (expected report)",
+                      "FAIL: 1 mismatch(es)")
+        self.run_copy([(b, "'a' press direction A once    'b' press direction B once",
+                        "'a' press direction B once    'b' press direction A once")],
+                      1, f"{b}:16: bench serial key 'a' in header comment is press(B), expected press(A)",
+                      f"{b}:16: bench serial key 'b' in header comment is press(A), expected press(B)")
+        self.run_copy([(b, "'+' / '-'  PRESS_DELTA +- 2 deg (range 4..30)",
+                        "'-' / '+'  PRESS_DELTA +- 2 deg (range 4..30)")],
+                      1, f"{b}:17: bench serial key '+' in header comment is pressDelta -= 2 (min 4) + report",
+                      f"{b}:17: bench serial key '-' in header comment is pressDelta += 2 (max 30) + report")
+        self.run_copy([(b, "PRESS_DELTA +- 2 deg (range 4..30)", "PRESS_DELTA +- 3 deg (range 4..30)")],
+                      1, f"{b}:17: bench serial key '+' in header comment is pressDelta += 3 (max 30) + report")
+        self.run_copy([(b, "(range 4..30)", "(range 6..30)")],
+                      1, f"{b}:17: bench serial key '-' in header comment is pressDelta -= 2 (min 6) + report")
+
+    def test_bench_keymap_missing_structure_and_production_guard(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        q = "docs/BENCH_QUICKSTART.md"
+        fw = "firmware/door_lock.ino"
+        self.run_copy([(b, "if (Serial.available())", "if (false)")],
+                      2, f"{b}: expected Serial.available() command handler")
+        self.run_copy([(b, "// Serial commands (115200):", "// Commands:")],
+                      2, f"{b}: expected Serial commands comment block")
+        self.run_copy([(q, "Serial keys: `a`/`b` single press, `+`/`-` swing by 2 deg, `r` report.",
+                        "No serial keys listed.")],
+                      2, f"{q}: expected bench serial key map not found")
+        self.run_copy([(fw, "Serial.begin(115200);", "Serial.begin(115200);\n  if (Serial.available()) (void)Serial.read();")],
+                      1, f"{fw}:", "production firmware must not read serial input")
+
+    def test_bench_keymap_declared_table_enforced(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        q = "docs/BENCH_QUICKSTART.md"
+        # Adding a key across sketch, header comment, and quickstart still fails until declared.
+        self.run_copy([(b, "//   'r' report current settings",
+                        "//   'r' report current settings\n//   'p' pause auto-cycle"),
+                       (b, "else if (c == 'r') report();",
+                        "else if (c == 'r') report();\n    else if (c == 'p') report();"),
+                       (q, "`r` report.", "`r` report, `p` pause.")],
+                      1, "unexpected bench serial key 'p' in sketch",
+                      "unexpected bench serial key 'p' in header comment",
+                      "unexpected bench serial key 'p' in documented key map",
+                      "FAIL: 3 mismatch(es)")
+
     def test_svg_label(self):
         self.run_copy([("docs/assets/bench-wiring.svg", ">GPIO36<", ">GPIO32<")], 1, "bench-wiring.svg:", "GPIO32 label")
 
