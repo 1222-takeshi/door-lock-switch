@@ -112,6 +112,11 @@ to report effective swing, first touch, required swing and both angular
 margins at nominal geometry for illustrative printed-arm deflections.
 See the [printed arm flex study](OFFSET_MITIGATION.md#printed-arm-flex-issue-318).
 
+Run `python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]`
+to compare effective swing, first touch and travel margins at hold start
+for assumed servo lag at nominal geometry. The
+[command lag study](OFFSET_MITIGATION.md#servo-command-lag-issue-323) defines the inputs.
+
 Run `python3 tools/arm_sensitivity.py --rocker-stiffness-sweep` to compare
 first touch, required swing and wall-directed force projection at nominal
 geometry and torque for illustrative press-depth multipliers.

@@ -12,6 +12,7 @@
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
+  python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
@@ -109,6 +110,7 @@ DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
+DEFAULT_LAG_FRACTIONS = "0,0.10,0.25,0.50"
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
@@ -117,7 +119,7 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
-                    "--flex-deflections")
+                    "--flex-deflections", "--lag-fractions")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -191,7 +193,7 @@ def positive(text, what, parser):
     return value
 
 
-def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=True):
+def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=True, maximum=None):
     parts = text.split(",")
     values = []
     for raw in parts:
@@ -209,6 +211,8 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
             value = float(number)
             if not isfinite(value) or (value == 0 and number != 0):
                 raise ValueError
+            if maximum is not None and number > maximum:
+                raise ValueError
         except (DecimalException, ValueError):
             if not allow_negative and not allow_zero:
                 need = "finite values > 0"
@@ -216,6 +220,8 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
                 need = "finite values >= 0"
             else:
                 need = "finite values"
+            if maximum is not None:
+                need += f" and <= {maximum:g}"
             parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated {need})\n")
         values.append(value)
     return values
@@ -715,6 +721,36 @@ def print_arm_flex_sweep(nominal, swing, deflections):
                 table_rows)
 
 
+def print_command_lag_sweep(nominal, swing, lag_fractions):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --command-lag-sweep")
+    nominal_depth = TILTED_FACE - front_y(nominal, swing)
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --command-lag-sweep")
+
+    touch = swing_for_front_y(nominal, TILTED_FACE)
+    table_rows = []
+    for lag in lag_fractions:
+        effective = swing * (1 - lag)
+        depth = TILTED_FACE - front_y(nominal, effective)
+        touch_margin = effective - touch if touch is not None else None
+        table_rows.append((f"{lag * 100:g}", *map(_fmt_num, (
+            effective, depth, touch, touch_margin, effective - swing,
+        ))))
+
+    print("Servo command lag at nominal geometry (descriptive analysis).")
+    print("Lag fractions are illustrative analysis inputs for the share of commanded swing "
+          "still outstanding when the hold begins.")
+    print(f"Effective swing equals the {swing:g} deg command multiplied by (1 - lag fraction). "
+          f"The full-press target is the zero-lag depth of {nominal_depth:.2f} mm.")
+    print("First touch is the geometric swing to the out-tilted half. Margins subtract the "
+          "first-touch and full-press swings from the effective swing.")
+    print("Negative depth is a gap at hold start. Negative margins are shortfalls. "
+          "n/a means the threshold is unreachable.\n")
+    print_table(("lag (%)", "effective swing (deg)", "press depth (mm)", "first touch (deg)",
+                 "first-touch margin (deg)", "full-press margin (deg)"), table_rows)
+
+
 def print_rocker_stiffness_sweep(nominal, swing, scales):
     nominal_depth = TILTED_FACE - front_y(nominal, swing)
     if nominal_depth <= 0:
@@ -812,6 +848,11 @@ def main(argv=None):
     parser.add_argument("--flex-deflections",
                         help="comma-separated angular deflection analysis inputs at the reference press load, "
                              f"deg >= 0 (default {DEFAULT_FLEX_DEFLECTIONS})")
+    parser.add_argument("--command-lag-sweep", action="store_true",
+                        help="compare nominal travel and margins at hold start for assumed servo lag")
+    parser.add_argument("--lag-fractions",
+                        help="comma-separated analysis inputs from 0 to 1 for the share of swing "
+                             f"outstanding at hold start (default {DEFAULT_LAG_FRACTIONS})")
     parser.add_argument("--rocker-stiffness-sweep", action="store_true",
                         help="scale required rocker press depth at nominal geometry and torque")
     parser.add_argument("--rocker-stiffness-scales",
@@ -831,6 +872,17 @@ def main(argv=None):
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
     sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
+    if args.lag_fractions is not None and not args.command_lag_sweep:
+        parser.exit(2, "INVALID: --lag-fractions requires --command-lag-sweep\n")
+    if args.command_lag_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.arm_radius_sweep or args.arm_flex_sweep or args.rocker_stiffness_sweep
+        or args.torque_scale_sweep or args.worst_corner or sweep_opts_given or args.shaft_offsets is not None
+        or args.plate_offsets is not None or args.rocker_stiffness_scales is not None
+        or args.flex_deflections is not None or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --command-lag-sweep is a standalone study mode\n")
     if args.flex_deflections is not None and not args.arm_flex_sweep:
         parser.exit(2, "INVALID: --flex-deflections requires --arm-flex-sweep\n")
     if args.arm_flex_sweep and (
@@ -920,8 +972,19 @@ def main(argv=None):
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.arm_radius_sweep
             or args.rocker_stiffness_sweep or args.torque_scale_sweep
-            or args.worst_corner or args.arm_flex_sweep) and swing > nominal["spoke_angle"]:
+            or args.worst_corner or args.arm_flex_sweep
+            or args.command_lag_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.command_lag_sweep:
+        lag_fractions = parse_number_list(
+            DEFAULT_LAG_FRACTIONS if args.lag_fractions is None else args.lag_fractions,
+            "--lag-fractions", parser, allow_negative=False, maximum=1,
+        )
+        try:
+            print_command_lag_sweep(nominal, swing, lag_fractions)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.arm_flex_sweep:
         deflections = parse_number_list(
             DEFAULT_FLEX_DEFLECTIONS if args.flex_deflections is None else args.flex_deflections,
