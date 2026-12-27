@@ -673,6 +673,7 @@ after STOP.
 - [Adhesive bracket creep sweep (#346)](OFFSET_MITIGATION.md#adhesive-bracket-creep-issue-346) shows how greater modeled outward drift increases the swing required for full press and reduces first-touch and full-press margins at each sampled month.
 - [Unmitigated Monte Carlo distribution (#351)](BENCH_TOOLS.md#bench-setup-commands) reports a median modeled full-press swing of 15.10° across reachable draws.
 - [Mitigated Monte Carlo variant (#354)](BENCH_TOOLS.md#bench-setup-commands) applies bracket seating cancellation to the same draws, with 39.73% in the tuning window and a median modeled full-press swing of 12.97° across reachable draws.
+- [Servo horn torsional flex sweep (#362)](OFFSET_MITIGATION.md#servo-horn-torsional-flex-issue-362) shows how each degree of modeled horn twist reduces effective swing and full-press margin by one degree and adds one degree of commanded swing to reach full press, while the first-touch threshold and margin stay fixed.
 
 ### Exit evidence
 
