@@ -461,3 +461,29 @@ Use `--flex-deflections DEG,...` to supply other nonnegative analysis inputs
 and `--swing DEG` to change both the reference command and its zero-flex
 target depth. The reference swing must reach past first touch and can go
 up to the nominal spoke angle.
+
+## Servo command lag (Issue #323)
+
+```sh
+python3 tools/arm_sensitivity.py --command-lag-sweep
+```
+
+The 0%, 10%, 25% and 50% lag fractions are illustrative analysis inputs
+for the share of the commanded swing still outstanding when the hold
+begins. Effective swing is the command multiplied by one minus that
+fraction. The nominal geometry gives first touch at 4.60° of achieved
+swing and a full-press depth of 1.75 mm at the 11° zero-lag reference.
+
+| Lag input (%) | Effective swing (deg) | Press depth (mm) | First touch (deg) | First-touch margin (deg) | Full-press margin (deg) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 11.00 | 1.75 | 4.60 | 6.40 | 0.00 |
+| 10 | 9.90 | 1.47 | 4.60 | 5.30 | -1.10 |
+| 25 | 8.25 | 1.03 | 4.60 | 3.65 | -2.75 |
+| 50 | 5.50 | 0.26 | 4.60 | 0.90 | -5.50 |
+
+Margins are effective swing minus the corresponding first-touch or
+zero-lag reference swing. Negative depth indicates a gap to the
+out-tilted face at hold start. Use `--lag-fractions FRACTION,...` to
+supply values from 0 to 1 (for example, `0,0.25,1`). Use `--swing DEG`
+to change the command and its zero-lag full-press target. The reference
+swing must reach past first touch and can go up to the nominal spoke angle.

@@ -20,13 +20,55 @@ def parse_sweep_table(text):
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
-                        "torque scale (x)", "arm flex (deg)") or set(cells[0]) == {"-"}:
+                        "torque scale (x)", "arm flex (deg)", "lag (%)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
 
 
 class ArmSensitivityTest(unittest.TestCase):
+    def test_command_lag_sweep_at_nominal_geometry(self):
+        out = run("--command-lag-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs", out.stdout)
+        self.assertIn("hold begins", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["0", "11.00", "1.75", "4.60", "6.40", "0.00"],
+            ["10", "9.90", "1.47", "4.60", "5.30", "-1.10"],
+            ["25", "8.25", "1.03", "4.60", "3.65", "-2.75"],
+            ["50", "5.50", "0.26", "4.60", "0.90", "-5.50"],
+        ])
+
+    def test_command_lag_sweep_custom_swing_and_missed_touch(self):
+        out = run("--command-lag-sweep", "--swing", "12", "--lag-fractions", "0.125,0.75,1")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["12.5", "10.50", "1.63", "4.60", "5.90", "-1.50"],
+            ["75", "3.00", "-0.48", "4.60", "-1.60", "-9.00"],
+            ["100", "0.00", "-1.42", "4.60", "-4.60", "-12.00"],
+        ])
+
+    def test_command_lag_sweep_rejects_invalid_inputs(self):
+        mode = "--command-lag-sweep"
+        cases = [
+            ("--lag-fractions", "0.25"),
+            (mode, "--sweep"),
+            (mode, "--arm-flex-sweep"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend((mode, "--lag-fractions", value)
+                     for value in ("", "0,", "-0.1,0", "nan", "inf", "1.00000000000000001"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_arm_flex_reduces_loaded_swing_at_nominal_geometry(self):
         out = run("--arm-flex-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)
