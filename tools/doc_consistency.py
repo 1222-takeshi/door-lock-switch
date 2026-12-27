@@ -18,9 +18,9 @@ Coverage (explicit phrases only, no prose inference):
         as "unchecked" and only required to be a real firmware pin.
   consts: LIGHT_SERVO_REST_ANGLE, LIGHT_PRESS_DELTA_DEG, LIGHT_PUSH_HOLD_MS,
         LIGHT_UPPER_PRESS_SIGN, TIMER_WAKEUP_US (hours), bench pressDelta.
-  bench: REST_ANGLE, pressDelta, HOLD_MS, STEP_MS_PER_DEG must match the
-        production constants in firmware/door_lock.ino. An intentional
-        difference declares both the bench and production values.
+  bench: SERVO_PIN, REST_ANGLE, pressDelta, HOLD_MS, STEP_MS_PER_DEG must
+        match their production counterparts in firmware/door_lock.ino.
+        An intentional difference declares both the bench and production values.
   svg:  docs/assets/bench-wiring.svg GPIO labels must be pins that
         BENCH_WIRING.md verifiably uses; label-to-role layout is NOT parsed.
 Excluded (see EXCLUDED, each must still match or it is reported stale):
@@ -62,6 +62,7 @@ PIN_CLAIMS = {
 }
 # (bench constant, firmware constant, declared (bench, production) pair or None)
 BENCH_CONSTS = (
+    ("SERVO_PIN", "PIN_LIGHT_SERVO", None),
     ("REST_ANGLE", "LIGHT_SERVO_REST_ANGLE", None),
     ("pressDelta", "LIGHT_PRESS_DELTA_DEG", (11, 12)),  # lower U6 tuning start
     ("HOLD_MS", "LIGHT_PUSH_HOLD_MS", None),

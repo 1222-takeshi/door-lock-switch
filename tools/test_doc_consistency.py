@@ -86,16 +86,31 @@ class DocConsistencyTest(unittest.TestCase):
         self.run_copy([("docs/BENCH_WIRING.md", "production (6 h)", "production (12 h)")], 1, "TIMER_H=6")
         self.run_copy([("firmware/door_lock.ino", "6ULL * 3600ULL", "12ULL * 3600ULL")], 1, "TIMER_H=12")
 
-    def test_bench_sketch_matches_firmware(self):
+    def test_bench_sketch_drift(self):
         b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "SERVO_PIN = 14", "SERVO_PIN = 25")], 1,
+                      f"{b}:26: SERVO_PIN=25 differs from firmware PIN_LIGHT_SERVO=14")
         self.run_copy([(b, "REST_ANGLE = 90", "REST_ANGLE = 80")], 1,
                       f"{b}:27: REST_ANGLE=80 differs from firmware LIGHT_SERVO_REST_ANGLE=90")
         self.run_copy([(b, "HOLD_MS = 300", "HOLD_MS = 400")], 1,
                       "HOLD_MS=400 differs from firmware LIGHT_PUSH_HOLD_MS=300")
         self.run_copy([(b, "STEP_MS_PER_DEG = 12", "STEP_MS_PER_DEG = 10")], 1,
                       "STEP_MS_PER_DEG=10 differs from firmware LIGHT_SWEEP_STEP_MS=12")
-        self.run_copy([("firmware/door_lock.ino", "LIGHT_SWEEP_STEP_MS    = 12", "LIGHT_SWEEP_STEP_MS    = 10")], 1,
+
+    def test_production_sketch_drift_from_bench(self):
+        fw = "firmware/door_lock.ino"
+        self.run_copy([(fw, "PIN_LIGHT_SERVO    = 14", "PIN_LIGHT_SERVO    = 25")], 1,
+                      "SERVO_PIN=14 differs from firmware PIN_LIGHT_SERVO=25")
+        self.run_copy([(fw, "LIGHT_SERVO_REST_ANGLE = 90", "LIGHT_SERVO_REST_ANGLE = 80")], 1,
+                      "REST_ANGLE=90 differs from firmware LIGHT_SERVO_REST_ANGLE=80")
+        self.run_copy([(fw, "LIGHT_PUSH_HOLD_MS = 300", "LIGHT_PUSH_HOLD_MS = 400")], 1,
+                      "HOLD_MS=300 differs from firmware LIGHT_PUSH_HOLD_MS=400")
+        self.run_copy([(fw, "LIGHT_SWEEP_STEP_MS    = 12", "LIGHT_SWEEP_STEP_MS    = 10")], 1,
                       "STEP_MS_PER_DEG=12 differs from firmware LIGHT_SWEEP_STEP_MS=10")
+
+    def test_missing_bench_constant(self):
+        b = "tools/light_servo_bench/light_servo_bench.ino"
+        self.run_copy([(b, "SERVO_PIN = 14;", "SIGNAL_PIN = 14;")], 2, f"{b}: SERVO_PIN not found")
         self.run_copy([(b, "HOLD_MS = 300;", "HOLD = 300;")], 2, f"{b}: HOLD_MS not found")
 
     def test_bench_declared_difference(self):
