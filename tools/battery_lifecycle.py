@@ -10,6 +10,8 @@
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
+                                     [--year-profile] [--year-rhythm RHYTHM]
+                                     [--winter-month MONTH] ... [--summer-month MONTH] ...
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -549,6 +551,12 @@ def _divider_voltage_scale(error):
     return Decimal(100) / (100 + error)
 
 
+def _derated_profile(profile, derating):
+    if derating:
+        return replace(profile, capacity_mah=profile.capacity_mah * ((100 - derating) / 100))
+    return profile
+
+
 def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0),
                        divider_ratio_error_pct=Decimal(0), load_collapse_threshold_v=None):
     """Replay a daily-use scenario through the mirrored battery estimator.
@@ -580,10 +588,7 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
     derating = _to_decimal(temperature_derating_pct)
     if not derating.is_finite() or not 0 <= derating < 100:
         raise ValueError("INVALID temperature_derating_pct (need a finite percentage >= 0 and < 100)")
-    model_profile = profile
-    if derating:
-        usable_capacity = profile.capacity_mah * ((100 - derating) / 100)
-        model_profile = replace(profile, capacity_mah=usable_capacity)
+    model_profile = _derated_profile(profile, derating)
 
     voltage_scale = _divider_voltage_scale(_divider_ratio_error(divider_ratio_error_pct))
     base_daily = _base_daily_mah(profile, scenario, constants)
@@ -1037,6 +1042,15 @@ def _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma):
     return "\n".join(lines)
 
 
+def _weekly_consumption(day, weekday_mah, weekend_mah):
+    weeks, remaining = divmod(day, 7)
+    return (
+        weeks * (5 * weekday_mah + 2 * weekend_mah)
+        + min(remaining, 5) * weekday_mah
+        + max(0, remaining - 5) * weekend_mah
+    )
+
+
 def _weekly_transition_days(profile, weekday, weekend, constants):
     weekday_mah = _base_daily_mah(profile, weekday, constants)
     weekend_mah = _base_daily_mah(profile, weekend, constants)
@@ -1045,12 +1059,7 @@ def _weekly_transition_days(profile, weekday, weekend, constants):
         return "unbounded / unbounded"
 
     def level_on_day(day):
-        weeks, remaining = divmod(day, 7)
-        consumed = (
-            weeks * weekly_mah
-            + min(remaining, 5) * weekday_mah
-            + max(0, remaining - 5) * weekend_mah
-        )
+        consumed = _weekly_consumption(day, weekday_mah, weekend_mah)
         return _estimate_from_consumption(profile, consumed, constants)[1]
 
     # The average seeds the search. Threshold checks use the actual days elapsed.
@@ -1062,10 +1071,18 @@ def _weekly_transition_days(profile, weekday, weekend, constants):
     return f"{low_day} / {replace_day}"
 
 
-def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
+def _weekly_rhythms(constants, sleep_ma, divider_drain_ma):
     _, light, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
     weekend_busy = replace(light, light_presses_per_day=Decimal(8))
     weekend_same_total = replace(light, light_presses_per_day=Decimal(9))
+    return {
+        "flat": ("Flat moderate", moderate, moderate),
+        "weekend-heavy": ("Weekend-heavy", light, weekend_busy),
+        "same-total": ("Weekend-heavy (same total as flat moderate)", light, weekend_same_total),
+    }
+
+
+def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
     timer_wakes = _fmt_num(constants.default_timer_wakes_per_day)
     lines = [
         "Weekly usage rhythm (estimates only, based on placeholder event costs) — Low / Replace (days)",
@@ -1076,16 +1093,64 @@ def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
         "    Rhythm | Presses/weekday | Presses/weekend day | Presses/week | "
         + " | ".join(profile.label for profile in profiles),
     ]
-    for name, weekday, weekend in (
-        ("Flat moderate", moderate, moderate),
-        ("Weekend-heavy", light, weekend_busy),
-        ("Weekend-heavy (same total as flat moderate)", light, weekend_same_total),
-    ):
+    for name, weekday, weekend in _weekly_rhythms(constants, sleep_ma, divider_drain_ma).values():
         weekday_presses = weekday.light_presses_per_day
         weekend_presses = weekend.light_presses_per_day
         weekly_presses = 5 * weekday_presses + 2 * weekend_presses
         days = [_weekly_transition_days(profile, weekday, weekend, constants) for profile in profiles]
         lines.append(f"    {name} | {weekday_presses} | {weekend_presses} | {weekly_presses} | " + " | ".join(days))
+    return "\n".join(lines)
+
+
+def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profile):
+    name, weekday, weekend = rhythm
+    winter, summer = DERATING_TEMPERATURES_C
+    temperatures = {None: "Nominal (20–25 °C)", winter: f"Winter ({winter} °C)",
+                    summer: f"Summer ({summer} °C)"}
+    daily_drains = [
+        (_base_daily_mah(profile, weekday, constants), _base_daily_mah(profile, weekend, constants))
+        for profile in profiles
+    ]
+    lines = [
+        "Year profile (estimates only, based on assumptions and placeholder event costs)",
+        f"  {name}: {weekday.light_presses_per_day} presses/weekday, "
+        f"{weekend.light_presses_per_day} presses/weekend day, "
+        f"{weekday.timer_wakes_per_day} timer wakes/day from firmware, zero notifications and lock cycles.",
+        f"  Months are {SELF_DISCHARGE_MONTH_DAYS} days each. Month 1 starts on Monday, "
+        "and the weekly rhythm continues across month boundaries.",
+        "  Uses the report's sleep and divider inputs. Seasonal derating applies to usable capacity "
+        "for the stated months. Accumulated drain carries across months.",
+        "  Percentages are month-end estimates. Crossings show the first month at or below each level.",
+    ]
+    for profile in profiles:
+        cold, hot = derating_by_profile[profile.key]
+        lines.append(
+            f"  {profile.label} assumptions: {_fmt_num(profile.self_discharge_pct_per_month)}% "
+            f"of nominal capacity lost to self-discharge per {SELF_DISCHARGE_MONTH_DAYS} days, "
+            f"{_fmt_num(cold)}% winter and {_fmt_num(hot)}% summer derating."
+        )
+    lines.append("    Month | Assumed temperature | " + " | ".join(profile.label for profile in profiles))
+    low_months = ["not reached"] * len(profiles)
+    replace_months = low_months.copy()
+    for month, season in enumerate(seasons, start=1):
+        day = month * int(SELF_DISCHARGE_MONTH_DAYS)
+        row = [str(month), temperatures[season]]
+        for index, (profile, drains) in enumerate(zip(profiles, daily_drains)):
+            cold, hot = derating_by_profile[profile.key]
+            derating = {None: Decimal(0), winter: cold, summer: hot}[season]
+            model_profile = _derated_profile(profile, derating)
+            consumed = _weekly_consumption(day, *drains)
+            percent, level = _estimate_from_consumption(model_profile, consumed, constants)
+            row.append(f"{percent:.2f}%")
+            # Capacity is fixed within each month, so the month-end level captures
+            # any crossing that occurred that month, even if a later month recovers.
+            if level != Level.OK and low_months[index] == "not reached":
+                low_months[index] = str(month)
+            if level == Level.REPLACE and replace_months[index] == "not reached":
+                replace_months[index] = str(month)
+        lines.append("    " + " | ".join(row))
+    lines.append("    First Low month | — | " + " | ".join(low_months))
+    lines.append("    First Replace month | — | " + " | ".join(replace_months))
     return "\n".join(lines)
 
 
@@ -1354,6 +1419,15 @@ def main(argv=None):
                              "sleep and temperature inputs")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles at nominal capacity")
+    parser.add_argument("--year-profile", action="store_true",
+                        help="append month-end estimates and first Low/Replace months for both profiles")
+    parser.add_argument("--year-rhythm", choices=("flat", "weekend-heavy", "same-total"), default="flat",
+                        help="existing weekly rhythm to use in --year-profile (default: flat moderate)")
+    months = range(1, 13)
+    parser.add_argument("--winter-month", type=int, choices=months, action="append", default=[], metavar="MONTH",
+                        help="apply the 0 °C assumption in this year-profile month (1–12, repeatable)")
+    parser.add_argument("--summer-month", type=int, choices=months, action="append", default=[], metavar="MONTH",
+                        help="apply the 40 °C assumption in this year-profile month (1–12, repeatable)")
     parser.add_argument("--held-button-drain", action="store_true",
                         help="append held-button drain what-if estimates for both profiles (limitation #117)")
     parser.add_argument("--notification-cadence", action="store_true",
@@ -1361,6 +1435,8 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
+    if set(args.winter_month).intersection(args.summer_month):
+        parser.error("a year-profile month cannot be both winter and summer")
 
     ratio_errors = []
     for raw in args.divider_ratio_error_pct:
@@ -1437,6 +1513,17 @@ def main(argv=None):
         print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
+    if args.year_profile:
+        seasons_by_month = {
+            month: temperature
+            for temperature, season_months in zip(DERATING_TEMPERATURES_C, (args.winter_month, args.summer_month))
+            for month in season_months
+        }
+        rhythm = _weekly_rhythms(constants, sleep_ma, divider_drain_ma)[args.year_rhythm]
+        print("\n" + _format_year_profile(
+            constants, configured_profiles, rhythm, [seasons_by_month.get(month) for month in months],
+            derating_by_profile,
+        ))
     if args.held_button_drain:
         print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if args.notification_cadence:

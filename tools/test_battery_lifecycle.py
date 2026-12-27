@@ -978,6 +978,57 @@ int main() {
         self.assertIn("Flat moderate | 4 | 4 | 28 | 137 / 194 | 119 / 169", table)
         self.assertIn("Weekend-heavy | 2 | 8 | 26 | 139 / 196 | 121 / 171", table)
 
+    def test_cli_year_profile_matches_neutral_moderate_pattern(self):
+        args = ("--sleep-ma", "0.2", "--usage-patterns")
+        baseline = run_cli(*args)
+        forecast = run_cli(*args, "--year-profile")
+        self.assertEqual(forecast.returncode, 0, forecast.stderr)
+        report, table = forecast.stdout.split("\nYear profile", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates only, based on assumptions", table)
+        self.assertIn("Flat moderate", table)
+        rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        months = range(1, 13)
+        self.assertEqual([row[0] for row in rows[1:13]], list(map(str, months)))
+        moderate = bl.default_scenarios(self.constants, sleep_ma=Decimal("0.2"))[2]
+        days_per_month = bl.SELF_DISCHARGE_MONTH_DAYS
+        for column, profile in enumerate((self.constants.alkaline, self.constants.nimh), start=2):
+            result = bl.simulate_lifecycle(profile, moderate, self.constants)
+            percentages = [
+                bl.percent_from_consumed_mah(profile, month * days_per_month * result.ok_daily_mah)
+                for month in months
+            ]
+            self.assertEqual([row[column] for row in rows[1:13]], [f"{pct:.2f}%" for pct in percentages])
+            for row, day in zip(rows[13:], (result.days_to_low, result.days_to_replace)):
+                self.assertEqual(row[column], str(1 + int((day - 1) // days_per_month)))
+
+    def test_cli_year_profile_composes_rhythm_seasons_and_self_discharge(self):
+        forecast = run_cli(
+            "--profile", "alkaline", "--year-profile", "--year-rhythm", "weekend-heavy",
+            "--winter-month", "1", "--summer-month", "7",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "60",
+            "--derating-nimh-pct-at-0c", "95", "--derating-nimh-pct-at-40c", "3",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+        )
+        self.assertEqual(forecast.returncode, 0, forecast.stderr)
+        _, table = forecast.stdout.split("\nYear profile", 1)
+        self.assertIn("Month | Assumed temperature | Alkaline AA x4 | NiMH AA x5", table)
+        self.assertIn("1 | Winter (0 °C) | 94.74% | 0.00%", table)
+        self.assertIn("2 | Nominal (20–25 °C) | 91.58% | 89.16%", table)
+        self.assertIn("7 | Summer (40 °C) | 25.12% | 60.38%", table)
+        self.assertIn("First Low month | — | 7 | 1", table)
+        self.assertIn("First Replace month | — | not reached | 1", table)
+
+    def test_cli_year_profile_rejects_invalid_season_months(self):
+        for args in (("--winter-month", "0"), ("--summer-month", "13"),
+                     ("--winter-month", "1", "--summer-month", "1")):
+            with self.subTest(args=args):
+                result = run_cli("--year-profile", *args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("error:", result.stderr)
+                self.assertIn("month", result.stderr.split("error:", 1)[1])
+
     def test_cli_held_button_drain_appends_a_what_if_grid(self):
         baseline = run_cli()
         drain = run_cli("--held-button-drain")
