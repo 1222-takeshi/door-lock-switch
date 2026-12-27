@@ -408,6 +408,32 @@ Across these samples, a longer arm reaches the target with less swing and has
 a smaller wall-directed force projection at the reference swing. At 28 mm,
 the out-tilted rest clearance and first-touch swing both round to zero.
 
+## Asymmetric pad radius (Issue #370)
+
+```sh
+python3 tools/arm_sensitivity.py --asymmetric-pad-radius-sweep
+```
+
+The −2, −1, 0, +1 and +2 mm radius differences are illustrative analysis
+inputs, not measurements. Each stated difference is added to the upper pad's
+`pad_radius` around the 26 mm CAD nominal while the lower pad stays at 26 mm
+(applying the difference to the lower pad swaps the upper and lower results).
+Shaft position, rest angle, pad disc radius and felt thickness stay at their
+nominal values. First touch is at each pad's out-tilted half, and required
+swing targets the nominal 1.75 mm press depth from the 11° reference swing.
+
+| Radius diff input (mm) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| −2 | 4.03 | 2.83 | 10.59 | 18.91 | 2.62 | 1.42 | 4.60 | 11.00 |
+| −1 | 3.32 | 2.12 | 7.37 | 14.56 | 2.62 | 1.42 | 4.60 | 11.00 |
+| 0 | 2.62 | 1.42 | 4.60 | 11.00 | 2.62 | 1.42 | 4.60 | 11.00 |
+| +1 | 1.91 | 0.71 | 2.17 | 7.97 | 2.62 | 1.42 | 4.60 | 11.00 |
+| +2 | 1.20 | 0.00 | 0.00 | 5.34 | 2.62 | 1.42 | 4.60 | 11.00 |
+
+Use `--radius-diffs MM,...` to supply other analysis inputs (each resulting
+`pad_radius` must stay positive) and `--swing DEG` to change the nominal
+target press depth up to the nominal spoke angle.
+
 ## Rocker stiffness (Issue #293)
 
 ```sh

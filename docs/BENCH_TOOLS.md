@@ -129,6 +129,13 @@ to compare rest clearances, first touch, required swing and wall-directed
 force projection for arm radii of 24–28 mm around the nominal 26 mm.
 See the [arm radius study](OFFSET_MITIGATION.md#effective-arm-radius-issue-285).
 
+Run `python3 tools/arm_sensitivity.py --asymmetric-pad-radius-sweep [--swing DEG] [--radius-diffs MM,...]`
+to report flat and out-tilted rest clearances, first touch and required swing
+for the upper and lower pads separately at nominal geometry for stated
+pad-radius differences (default −2, −1, 0, +1 and +2 mm on the upper pad as
+analysis inputs). See the
+[asymmetric pad radius study](OFFSET_MITIGATION.md#asymmetric-pad-radius-issue-370).
+
 Run `python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]`
 to report effective swing, first touch, required swing and both angular
 margins at nominal geometry for illustrative printed-arm deflections.

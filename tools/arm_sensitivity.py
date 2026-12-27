@@ -15,6 +15,7 @@
   python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]
   python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --asymmetric-pad-radius-sweep [--swing DEG] [--radius-diffs MM,...]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
   python3 tools/arm_sensitivity.py --horn-flex-sweep [--swing DEG] [--horn-twists DEG,...]
   python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]
@@ -119,6 +120,7 @@ DEFAULT_CREEP_MONTHS = "6,12"     # elapsed-time analysis inputs
 DEFAULT_CREEP_DRIFTS = "0,0.5,1"  # mm of outward assembly drift, analysis inputs
 DEFAULT_DOME_HEIGHTS = "0,0.5,1.0,1.5"  # mm of assumed rise at the rocker centre
 DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nominal center
+DEFAULT_RADIUS_DIFFS = "-2,-1,0,1,2"   # mm delta on the upper pad's pad_radius, analysis inputs
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
@@ -135,7 +137,7 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
                     "--flex-deflections", "--horn-twists", "--lag-fractions", "--pivot-offsets",
-                    "--dome-heights", "--creep-months", "--creep-drifts")
+                    "--dome-heights", "--creep-months", "--creep-drifts", "--radius-diffs")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -889,6 +891,53 @@ def print_arm_radius_sweep(nominal, swing):
                  "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
 
 
+def print_asymmetric_pad_radius_sweep(nominal, swing, radius_diffs):
+    nominal_radius = nominal["pad_radius"]
+    if not isfinite(nominal_radius) or nominal_radius <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --asymmetric-pad-radius-sweep")
+    target_y = front_y(nominal, swing)
+    lower_rest_y = front_y(nominal)
+    lower_cells = tuple(map(_fmt_num, (
+        lower_rest_y - FLAT_FACE,
+        lower_rest_y - TILTED_FACE,
+        swing_for_front_y(nominal, TILTED_FACE),
+        swing_for_front_y(nominal, target_y),
+    )))
+    table_rows = []
+    for diff in radius_diffs:
+        upper_radius = nominal_radius + diff
+        if not isfinite(upper_radius) or upper_radius <= 0:
+            raise ValueError(
+                f"--radius-diffs value {diff:g} gives non-positive or non-finite pad_radius"
+            )
+        varied = dict(nominal, pad_radius=upper_radius)
+        upper_rest_y = front_y(varied)
+        upper_cells = tuple(map(_fmt_num, (
+            upper_rest_y - FLAT_FACE,
+            upper_rest_y - TILTED_FACE,
+            swing_for_front_y(varied, TILTED_FACE),
+            swing_for_front_y(varied, target_y),
+        )))
+        table_rows.append((_fmt_signed(diff), *upper_cells, *lower_cells))
+
+    print("Asymmetric pad radius at nominal geometry (descriptive analysis).")
+    print("Radius differences are analysis inputs, not measurements.")
+    print(f"Nominal pad_radius is {nominal_radius:g} mm for both pads. Each stated difference "
+          "is added to the upper pad's pad_radius while the lower pad stays at nominal "
+          f"{nominal_radius:g} mm (applying the difference to the lower pad swaps the upper and lower results).")
+    print("Shaft position, rest angle, pad disc radius and felt thickness stay at their nominal values.")
+    print(f"First touch is at each pad's out-tilted half. Required swing targets "
+          f"{TILTED_FACE - target_y:.2f} mm of press depth into the out-tilted half "
+          f"(nominal depth at {swing:g} deg swing).")
+    print("Negative swing means the pad is already past that position at rest. "
+          "n/a means the face or target is unreachable in this geometry.\n")
+    headers = ("radius diff (mm)",) + tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
+    )
+    print_table(headers, table_rows)
+
+
 def print_arm_flex_sweep(nominal, swing, deflections):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --arm-flex-sweep")
@@ -1095,6 +1144,11 @@ def main(argv=None):
                              f"mm (default {DEFAULT_PIVOT_OFFSETS})")
     parser.add_argument("--arm-radius-sweep", action="store_true",
                         help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
+    parser.add_argument("--asymmetric-pad-radius-sweep", action="store_true",
+                        help="compare per-pad clearances, first touch and required swing for stated pad-radius differences")
+    parser.add_argument("--radius-diffs",
+                        help="comma-separated pad_radius difference analysis inputs applied to the upper pad, "
+                             f"mm (default {DEFAULT_RADIUS_DIFFS})")
     parser.add_argument("--arm-flex-sweep", action="store_true",
                         help="compare nominal swing margins for assumed printed-arm deflections")
     parser.add_argument("--flex-deflections",
@@ -1147,6 +1201,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --horn-flex-sweep is a standalone study mode\n")
     if args.horn_twists is not None and not args.horn_flex_sweep:
         parser.exit(2, "INVALID: --horn-twists requires --horn-flex-sweep\n")
+    if args.asymmetric_pad_radius_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("asymmetric_pad_radius_sweep", "swing", "radius_diffs")
+    ):
+        parser.exit(2, "INVALID: --asymmetric-pad-radius-sweep is a standalone study mode\n")
+    if args.radius_diffs is not None and not args.asymmetric_pad_radius_sweep:
+        parser.exit(2, "INVALID: --radius-diffs requires --asymmetric-pad-radius-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1278,7 +1339,7 @@ def main(argv=None):
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
-            or args.rocker_stiffness_sweep or args.torque_scale_sweep
+            or args.asymmetric_pad_radius_sweep or args.rocker_stiffness_sweep or args.torque_scale_sweep
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.horn_flex_sweep or args.command_lag_sweep
             or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
@@ -1382,6 +1443,16 @@ def main(argv=None):
         if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 2:
             parser.exit(2, "INVALID: nominal pad_radius must be finite and greater than 2 mm for --arm-radius-sweep\n")
         print_arm_radius_sweep(nominal, swing)
+        return 0
+    if args.asymmetric_pad_radius_sweep:
+        radius_diffs = parse_number_list(
+            DEFAULT_RADIUS_DIFFS if args.radius_diffs is None else args.radius_diffs,
+            "--radius-diffs", parser,
+        )
+        try:
+            print_asymmetric_pad_radius_sweep(nominal, swing, radius_diffs)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
         return 0
     if args.plate_protrusion_sweep:
         plate_offsets = parse_number_list(
