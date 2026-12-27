@@ -6,7 +6,7 @@
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
-                                     [--weekly-rhythm]
+                                     [--weekly-rhythm] [--held-button-drain]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -46,6 +46,11 @@ self-discharge and temperature derating assumptions.
 nominal capacity. It uses the same timer, sleep, divider and self-discharge
 assumptions as --usage-patterns. Weeks start on Monday, and estimates count
 through the first day that crosses each threshold, including partial weeks.
+
+--held-button-drain estimates the effect of documented limitation #117 for both
+profiles. It adds 0, 10 or 60 extra light-press wake cycles per day to the
+moderate-use pattern, using the parsed placeholder light-press cost and the
+same timer, sleep, divider and self-discharge assumptions as --weekly-rhythm.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -792,6 +797,28 @@ def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
     return "\n".join(lines)
 
 
+def _format_held_button_drain(constants, profiles, sleep_ma, divider_drain_ma):
+    _, _, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
+    timer_wakes = _fmt_num(moderate.timer_wakes_per_day)
+    light_cost = constants.mah_per_light_push
+    lines = [
+        "Held-button drain (what-if for documented limitation #117) — Low / Replace (days)",
+        "  A light button held HIGH can repeatedly wake the board and alternate rocker presses (firmware/README.md).",
+        f"  Each assumed extra wake cycle incurs the placeholder light-press cost ({_fmt_num(light_cost)} mAh).",
+        f"  Baseline: {moderate.light_presses_per_day} light presses/day, {timer_wakes} timer wakes/day from firmware, "
+        "zero notifications and zero lock cycles.",
+        "  Uses the report's sleep and divider inputs and both profiles' configured "
+        "self-discharge at nominal capacity (20–25 °C).",
+        "    Extra light-press wake cycles/day | Extra drain (mAh/day) | "
+        + " | ".join(profile.label for profile in profiles),
+    ]
+    for extra_cycles in (0, 10, 60):
+        scenario = replace(moderate, light_presses_per_day=moderate.light_presses_per_day + extra_cycles)
+        days = [_format_transition_days(simulate_lifecycle(profile, scenario, constants)) for profile in profiles]
+        lines.append(f"    {extra_cycles} | {_fmt_num(extra_cycles * light_cost)} | " + " | ".join(days))
+    return "\n".join(lines)
+
+
 def _format_combined_spread(results_by_scenario, constants, profiles):
     high_sleep = max(SLEEP_SENSITIVITY_MA)
     low_sleep = min(SLEEP_SENSITIVITY_MA)
@@ -999,6 +1026,8 @@ def main(argv=None):
                              "sleep and temperature inputs")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles at nominal capacity")
+    parser.add_argument("--held-button-drain", action="store_true",
+                        help="append held-button drain what-if estimates for both profiles (limitation #117)")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
@@ -1060,6 +1089,8 @@ def main(argv=None):
         print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
+    if args.held_button_drain:
+        print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
     return 0
 
 

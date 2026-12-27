@@ -100,6 +100,17 @@ placeholder event costs, shared usage, sleep and divider inputs, and each
 pack's configured self-discharge and derating. `--profile` still controls the
 main report, and the comparison always shows both packs.
 
+### Held-button drain what-if (#117)
+
+A light button held HIGH can repeatedly wake the board and alternate rocker
+presses, as described in the [firmware safety audit](../firmware/README.md#static-safety-audit-103).
+Run `python3 tools/battery_lifecycle.py --held-button-drain` to append Low and
+Replace day estimates for both profiles. The table assumes 0, 10 or 60 extra
+light-press wake cycles per day on top of moderate use (4 light presses per day,
+the firmware timer rate, zero notifications and zero lock cycles). Each extra
+cycle uses the placeholder light-press cost parsed from the firmware. The table
+uses the report's sleep, divider and self-discharge inputs at nominal capacity.
+
 ## Notes
 
 - If a light press browns out the ESP32 on the bench supply, record
