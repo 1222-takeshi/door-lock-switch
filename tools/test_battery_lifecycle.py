@@ -903,6 +903,51 @@ int main() {
         self.assertIn("Flat moderate | 4 | 4 | 28 | 137 / 194 | 119 / 169", table)
         self.assertIn("Weekend-heavy | 2 | 8 | 26 | 139 / 196 | 121 / 171", table)
 
+    def test_cli_held_button_drain_appends_a_what_if_grid(self):
+        baseline = run_cli()
+        drain = run_cli("--held-button-drain")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(drain.returncode, 0, drain.stderr)
+        report, table = drain.stdout.split("\nHeld-button drain", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("what-if for documented limitation #117", table)
+        self.assertIn("placeholder light-press cost", table)
+        self.assertIn("Low / Replace (days)", table)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Extra light-press wake cycles/day | Extra drain (mAh/day) | Alkaline AA x4 | NiMH AA x5",
+            "0 | 0 | 429 / 608 | 408 / 577",
+            "10 | 4 | 177 / 251 | 168 / 238",
+            "60 | 24 | 45 / 64 | 43 / 61",
+        ])
+
+    def test_cli_held_button_drain_uses_parsed_cost_and_both_configured_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>2.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            args = ("--root", tmp, "--profile", "alkaline", "--sleep-ma", "0.2", "--divider-drain-ma", "0.05",
+                    "--nimh-self-discharge-pct-per-month", "1.25", "--derating-nimh-pct-at-0c", "20",
+                    "--light-presses", "42", "--timer-wakes", "0", "--notifications", "4", "--lock-cycles", "2",
+                    "--combined-spread", "--usage-patterns", "--profile-compare", "--weekly-rhythm")
+            baseline = run_cli(*args)
+            drain = run_cli(*args, "--held-button-drain")
+
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(drain.returncode, 0, drain.stderr)
+        report, table = drain.stdout.split("\nHeld-button drain", 1)
+        self.assertEqual(report, baseline.stdout)
+        constants = replace(self.constants, mah_per_light_push=Decimal("2.0"))
+        scenario = bl.Scenario("Moderate plus 10 extra", Decimal(14), constants.default_timer_wakes_per_day,
+                               Decimal(0), sleep_ma=Decimal("0.2"), divider_drain_ma=Decimal("0.05"))
+        nimh = replace(constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        days = [bl.simulate_lifecycle(profile, scenario, constants) for profile in (constants.alkaline, nimh)]
+        self.assertIn("10 | 20 | " + " | ".join(f"{r.days_to_low} / {r.days_to_replace}" for r in days), table)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):
