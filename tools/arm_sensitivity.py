@@ -6,6 +6,7 @@
       [--print-tols MM,...] [--torque-scales SCALE,...]
       [--rest-angle-offsets DEG,...]
   python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --inverse-tuning
@@ -95,6 +96,7 @@ DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm norm
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 SEATING_ERRORS = range(-3, 4)
+ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
@@ -331,6 +333,34 @@ def print_seating_error_sweep(nominal, swing):
     print_table(headers, table_rows)
 
 
+def print_spline_offset_sweep(nominal, swing, shaft_offsets):
+    one_tooth = 360 / ASSUMED_SPLINE_TEETH
+    target_y = front_y(nominal, swing)
+    table_rows = []
+    for shaft_off in shaft_offsets:
+        closer, farther = sweep_rows(nominal, target_y, (shaft_off,), (0,), (0,), (1,),
+                                      (-one_tooth, one_tooth))
+        for teeth, upper, lower in ((-1, closer, farther), (1, farther, closer)):
+            clearances_and_swings = tuple(_fmt_num(row[key]) for row in (upper, lower)
+                                          for key in ("rest_flat", "rest_tilt", "req_swing"))
+            table_rows.append((_fmt_signed(shaft_off), _fmt_signed(teeth), *clearances_and_swings))
+
+    print("Two-spoke arm spline seating and shaft-offset sweep (descriptive analysis).")
+    print(f"Analysis input: spline tooth count = {ASSUMED_SPLINE_TEETH} teeth assumed for the 9 g servo class. "
+          f"One tooth = 360 / {ASSUMED_SPLINE_TEETH} = {one_tooth:g} deg.")
+    print(f"Shaft offsets are deltas from the CAD value of {nominal['shaft_offset_y']:g} mm. "
+          "Positive shaft offset moves the shaft toward the wall in the fixed cradle.")
+    print("Positive seating offset rotates the upper pad farther from the wall at rest and the lower pad closer. "
+          "Foam, print tolerance and torque stay nominal.")
+    print(f"Both pads target {TILTED_FACE - target_y:.2f} mm of press depth into the out-tilted half "
+          f"(nominal depth at {swing:g} deg swing).")
+    print("Negative clearance places the pad past that face at rest. Required swing is measured from the seated "
+          "rest position toward the wall. Negative swing means the pad is already past the target at rest. "
+          "n/a means the target is unreachable.\n")
+    print_table(("shaft_off (mm)", "seating offset (teeth)", "upper flat (mm)", "upper tilted (mm)",
+                 "upper swing (deg)", "lower flat (mm)", "lower tilted (mm)", "lower swing (deg)"), table_rows)
+
+
 def swing_range(rows):
     reachable = [row["req_swing"] for row in rows if row["req_swing"] is not None]
     if not reachable:
@@ -516,6 +546,8 @@ def main(argv=None):
                         help="list integer swing settings with both bench tuning margins non-negative")
     parser.add_argument("--felt-compression-sweep", action="store_true",
                         help="compare nominal and compressed arm pad felt at nominal geometry")
+    parser.add_argument("--spline-offset-sweep", action="store_true",
+                        help="compare one-tooth horn seating offsets across the shaft-offset axis")
     parser.add_argument("--shaft-offsets", default=None,
                         help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
     parser.add_argument("--foam-tapes", default=None,
@@ -532,9 +564,8 @@ def main(argv=None):
     args = parser.parse_args(normalize_argv(raw_argv))
 
     sweep_opts_given = any(getattr(args, name) is not None
-                           for name in ("shaft_offsets", "foam_tapes", "print_tols", "torque_scales",
-                                        "rest_angle_offsets"))
-    if sweep_opts_given and not args.sweep:
+                           for name in ("foam_tapes", "print_tols", "torque_scales", "rest_angle_offsets"))
+    if not args.sweep and (sweep_opts_given or (args.shaft_offsets is not None and not args.spline_offset_sweep)):
         parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales/"
                        "--rest-angle-offsets require --sweep\n")
     if args.sweep and (args.delta is not None or args.delta_deg is not None):
@@ -551,11 +582,15 @@ def main(argv=None):
     if args.felt_compression_sweep and (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep
                                        or args.inverse_tuning or args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --felt-compression-sweep is a standalone study mode\n")
+    if args.spline_offset_sweep and (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep
+                                    or args.inverse_tuning or args.felt_compression_sweep
+                                    or args.delta is not None or args.delta_deg is not None):
+        parser.exit(2, "INVALID: --spline-offset-sweep is a standalone study mode\n")
 
     swing = positive(args.swing, "--swing", parser)
     if args.inverse_tuning and swing != TUNED_SWING_MIN:
         parser.exit(2, f"INVALID: --inverse-tuning uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
-    sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning
+    sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
     try:
         nominal = read_inputs(sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep)
     except (OSError, ValueError) as error:
@@ -578,6 +613,13 @@ def main(argv=None):
             DEFAULT_SHAFT_OFFSETS if args.shaft_offsets is None else args.shaft_offsets,
             "--shaft-offsets", parser, allow_negative=True, allow_zero=True,
         )
+        if args.spline_offset_sweep:
+            try:
+                print_spline_offset_sweep(nominal, swing, shaft_offsets)
+            except ValueError as error:
+                parser.exit(2, f"INVALID: {error}\n")
+            return 0
+
         foam_tapes = parse_number_list(
             DEFAULT_FOAM_TAPES if args.foam_tapes is None else args.foam_tapes,
             "--foam-tapes", parser, allow_negative=False, allow_zero=True,

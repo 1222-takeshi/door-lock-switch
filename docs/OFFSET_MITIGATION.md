@@ -261,6 +261,38 @@ target, every nonzero error in the grid takes one pad below the existing
 11–15° tuning range. Use `--swing DEG` to set the nominal target depth
 for both pads.
 
+## Horn spline seating and shaft offset (Issue #266)
+
+**Analysis input.** The 9 g servo class is modeled with an assumed 25-tooth
+horn spline, which gives a fixed seating error of ±14.4° for one tooth
+(`360° / 25`). As in #247, a positive seating error adds to the upper spoke's
+rest angle and subtracts from the lower spoke's rest angle. A positive shaft
+offset delta moves the shaft toward the wall in the fixed cradle. Foam,
+print tolerance and torque stay nominal.
+
+```sh
+python3 tools/arm_sensitivity.py --spline-offset-sweep
+```
+
+The default shaft-offset axis is −1, 0 and +1 mm relative to the CAD offset
+of 5.2 mm. Both pads use the nominal 1.75 mm press depth into the out-tilted
+half, derived at an 11° swing. Use `--shaft-offsets` to sample other shaft
+offsets and `--swing` to change the nominal depth target.
+
+| Shaft offset delta (mm) | Horn seating (teeth) | Upper flat (mm) | Upper tilted (mm) | Upper swing (deg) | Lower flat (mm) | Lower tilted (mm) | Lower swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| −1 | −1 | −0.38 | −1.58 | 0.77 | 8.76 | 7.56 | 29.57 |
+| −1 | +1 | 8.76 | 7.56 | 29.57 | −0.38 | −1.58 | 0.77 |
+| 0 | −1 | −1.38 | −2.58 | −3.40 | 7.76 | 6.56 | 25.40 |
+| 0 | +1 | 7.76 | 6.56 | 25.40 | −1.38 | −2.58 | −3.40 |
+| +1 | −1 | −2.38 | −3.58 | −7.16 | 6.76 | 5.56 | 21.64 |
+| +1 | +1 | 6.76 | 5.56 | 21.64 | −2.38 | −3.58 | −7.16 |
+
+At every default shaft offset, the pad rotated toward the wall has negative
+rest clearance to both modeled faces. At 0 and +1 mm shaft-offset delta,
+that pad is already past the press target at rest, shown as negative swing.
+The other pad requires 21.64–29.57° across the same three shaft offsets.
+
 ## Adhesive pad tilt and seating offset (Issue #254)
 
 ```sh

@@ -238,6 +238,30 @@ class ArmSensitivityTest(unittest.TestCase):
             self.assertEqual(float(row[3]) + 2, float(deeper[3]))
             self.assertEqual(float(row[6]) + 2, float(deeper[6]))
 
+    def test_spline_offset_sweep_combines_both_pads_and_shaft_offsets(self):
+        out = run("--spline-offset-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("25 teeth assumed for the 9 g servo class", out.stdout)
+        self.assertIn("360 / 25 = 14.4 deg", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["-1", "-1", "-0.38", "-1.58", "0.77", "8.76", "7.56", "29.57"],
+            ["-1", "+1", "8.76", "7.56", "29.57", "-0.38", "-1.58", "0.77"],
+            ["0", "-1", "-1.38", "-2.58", "-3.40", "7.76", "6.56", "25.40"],
+            ["0", "+1", "7.76", "6.56", "25.40", "-1.38", "-2.58", "-3.40"],
+            ["+1", "-1", "-2.38", "-3.58", "-7.16", "6.76", "5.56", "21.64"],
+            ["+1", "+1", "6.76", "5.56", "21.64", "-2.38", "-3.58", "-7.16"],
+        ])
+
+    def test_spline_offset_sweep_custom_grid_and_unreachable_target(self):
+        out = run("--spline-offset-sweep", "--shaft-offsets", "-1,0", "--swing", "45")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["-1", "-1", "-0.38", "-1.58", "n/a", "8.76", "7.56", "n/a"],
+            ["-1", "+1", "8.76", "7.56", "n/a", "-0.38", "-1.58", "n/a"],
+            ["0", "-1", "-1.38", "-2.58", "30.60", "7.76", "6.56", "59.40"],
+            ["0", "+1", "7.76", "6.56", "59.40", "-1.38", "-2.58", "30.60"],
+        ])
+
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",
@@ -345,6 +369,12 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--felt-compression-sweep", "--delta", "1"),
             ("--felt-compression-sweep", "--foam-tapes", "1"),
             ("--felt-compression-sweep", "--swing", "50"),
+            ("--spline-offset-sweep", "--sweep"),
+            ("--spline-offset-sweep", "--seating-error-sweep"),
+            ("--spline-offset-sweep", "--delta", "1"),
+            ("--spline-offset-sweep", "--rest-angle-offsets", "0"),
+            ("--spline-offset-sweep", "--shaft-offsets", "nan"),
+            ("--spline-offset-sweep", "--swing", "50"),
             ("--inverse-tuning", "--sweep"),
             ("--inverse-tuning", "--seating-error-sweep"),
             ("--inverse-tuning", "--pad-tilt-sweep"),
