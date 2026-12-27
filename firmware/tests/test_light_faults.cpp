@@ -80,6 +80,8 @@ struct StubNetwork {
   int headerCalls = 0;
   int postCalls = 0;
   int endCalls = 0;
+  float chargeAtPost = 0.0f;
+  float cachedPctAtPost = 0.0f;
   bool staMode = false;
   bool clientInsecure = false;
   bool httpStarted = false;
@@ -207,12 +209,7 @@ struct HTTPClient {
     assert(std::strcmp(value, "application/json") == 0);
     ++network.headerCalls;
   }
-  int POST(String payload) {
-    assert(network.expectCalls && network.httpStarted);
-    assert(std::string(payload.c_str()) == network.expectedPayload);
-    ++network.postCalls;
-    return network.postCode;
-  }
+  int POST(String payload);
   void end() {
     assert(network.expectCalls && network.httpStarted);
     network.httpStarted = false;
@@ -248,6 +245,15 @@ struct Servo {
 #endif
 
 #include "../door_lock.ino"
+
+int HTTPClient::POST(String payload) {
+  assert(network.expectCalls && network.httpStarted);
+  assert(std::string(payload.c_str()) == network.expectedPayload);
+  ++network.postCalls;
+  network.chargeAtPost = g_consumedMah;
+  network.cachedPctAtPost = g_lastBatteryPct;
+  return network.postCode;
+}
 
 namespace {
 
@@ -953,6 +959,23 @@ void reachLowWithLightPresses() {
 }
 
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
+void expectNotification(battery::Level level, float pct, bool connects,
+                        bool httpBeginOk, int postCode) {
+  assert(level == battery::Level::Low || level == battery::Level::Replace);
+  network = StubNetwork();
+  network.expectCalls = true;
+  network.connects = connects;
+  network.httpBeginOk = httpBeginOk;
+  network.postCode = postCode;
+  network.expectedSsid = WIFI_SSID;
+  network.expectedPassword = WIFI_PASSWORD;
+  network.expectedUrl = NOTIFY_URL;
+  network.expectedPayload =
+      std::string("{\"device\":\"door-lock-switch\",\"battery_percent\":") +
+      std::to_string(static_cast<int>(pct + 0.5f)) + ",\"level\":\"" +
+      (level == battery::Level::Low ? "low" : "replace") + "\"}";
+}
+
 // Run a timer wake with the send-only notification stub configured.
 // The firmware charges MAH_PER_NOTIFY whenever the Wi-Fi connection is
 // established, even if HTTP begin or POST fails; a connection timeout returns
@@ -963,23 +986,8 @@ void runTimerWakeWithNotification(battery::Level expectedLevel, bool connects,
   const float expectedCharge = g_consumedMah + MAH_PER_TIMER_WAKE;
   const float expectedPct = battery::estimatePercent(
       activeProfile(), restVolts, -1.0f, expectedCharge, LOAD_CELL_MIN_V);
-  assert(expectedLevel == battery::Level::Low || expectedLevel == battery::Level::Replace);
   assert(batteryLevel(expectedPct) == expectedLevel);
-  const int roundedPct = static_cast<int>(expectedPct + 0.5f);
-  const char* level = expectedLevel == battery::Level::Low ? "low" : "replace";
-  const std::string payload =
-      std::string("{\"device\":\"door-lock-switch\",\"battery_percent\":") +
-      std::to_string(roundedPct) + ",\"level\":\"" + level + "\"}";
-
-  network = StubNetwork();
-  network.expectCalls = true;
-  network.connects = connects;
-  network.httpBeginOk = httpBeginOk;
-  network.postCode = postCode;
-  network.expectedSsid = WIFI_SSID;
-  network.expectedPassword = WIFI_PASSWORD;
-  network.expectedUrl = NOTIFY_URL;
-  network.expectedPayload = payload;
+  expectNotification(expectedLevel, expectedPct, connects, httpBeginOk, postCode);
 
   const int adcBefore = adcReads;
   const int blinksBefore = ledBlinks;
@@ -1032,6 +1040,41 @@ void assertSuccessfulNotification() {
   assert(network.httpBeginCalls == 1 && network.headerCalls == 1);
   assert(network.postCalls == 1 && network.endCalls == 1);
   assert(!network.staMode && !network.httpStarted && network.clientInsecure);
+}
+
+void testNotificationAfterCompletedBatteryResetWake() {
+  resetFixture();
+  doorSensorLevel = HIGH;
+  batteryAdcMilliVolts = 2240;  // Rest voltage alone gives Low.
+  g_lockCycleCount = 7;
+  g_consumedMah = activeProfile().capacityMah * 0.9f;
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+
+  // A completed gesture sleeps before lock dispatch, even with the door
+  // closed and notifications configured. The reset helper checks zero
+  // charge, a 100% cache, and no ADC reads or network calls in that wake.
+  const int doorReadsBeforeReset = doorSensorReads;
+  runBatteryResetWake(8000, 8000);
+  assert(doorSensorReads == doorReadsBeforeReset);
+
+  // Inject a separate timer wake. The open door isolates the timer and
+  // notification charges from the lock sequence.
+  doorSensorLevel = LOW;
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, MAH_PER_TIMER_WAKE,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(expectedPct) == battery::Level::Low);
+  expectNotification(battery::Level::Low, expectedPct, true, true, 200);
+  wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+  runWake();
+
+  assertSuccessfulNotification();
+  assert(network.chargeAtPost == MAH_PER_TIMER_WAKE);
+  assert(network.cachedPctAtPost == expectedPct);
+  assert(g_consumedMah == MAH_PER_TIMER_WAKE + MAH_PER_NOTIFY);
+  assert(g_lastBatteryPct == expectedPct);
+  assert(g_lockCycleCount == 7);
 }
 
 void testTimerWakeCrossesBatteryThreshold(float chargeBefore, battery::Level levelBefore,
@@ -1149,6 +1192,7 @@ int main() {
   testLightPressesWithStoredBatteryLevel(2100, battery::Level::Replace, 3);
   testLightPressesAcrossBatteryThresholds();
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testNotificationAfterCompletedBatteryResetWake();
   testNotificationAttemptAtLowStubSuccess();
   testNotificationAttemptAtLowPostFailure();
   testNotificationAttemptAtLowHttpBeginFailure();
