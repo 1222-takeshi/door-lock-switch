@@ -187,6 +187,22 @@ These are estimates from stated assumptions and placeholder event costs.
 With flat moderate use, no season assignments and zero self-discharge, the
 percentages and crossing months follow the existing moderate-use estimate.
 
+Pass `--away-month` (1–12, repeatable) with `--year-profile` to apply the
+holiday away pattern (timer wakes only, no light presses, no notifications and
+no lock cycles; sleep, divider drain, self-discharge and any seasonal derating
+continue) to the stated month(s), while the other months follow the configured
+rhythm and season composition for both packs. Omitting `--away-month`
+reproduces the existing year-profile output exactly.
+
+```sh
+python3 tools/battery_lifecycle.py --year-profile --year-rhythm weekend-heavy \
+  --winter-month 1 --winter-month 2 --winter-month 12 --summer-month 8 \
+  --away-month 8 --sleep-ma 0.2 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25
+```
+
 Repeat `--away-days` (0–360 days per 360-day model year) to compare holiday
 away periods against 0 away-days next to the year profile for both packs.
 Away days consume timer wakes only (no light presses, no notifications and
