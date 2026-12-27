@@ -5,7 +5,7 @@
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
-                                     [--combined-spread]
+                                     [--combined-spread] [--usage-patterns]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -30,6 +30,11 @@ divider share versus board share. By default (or with a zero component),
 
 --combined-spread compares the main report's nominal result with the U4 grid
 endpoints and the self-discharge and seasonal examples in docs/POWER_BUDGET.md.
+
+--usage-patterns compares the built-in idle, light, moderate and heavy use
+patterns (0, 2, 4 and 10 light presses per day). It uses the firmware timer
+rate, zero notifications and lock cycles, and the report's selected profiles,
+sleep, divider and self-discharge inputs at nominal capacity.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -359,7 +364,7 @@ def level_from_percent(pct, ok_min_percent=Decimal("40"), low_min_percent=Decima
 # Daily-use lifecycle replay simulation
 # ---------------------------------------------------------------------
 
-def default_scenarios(constants, sleep_ma=Decimal(0), divider_drain_ma=Decimal(0)):
+def _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma):
     t = constants.default_timer_wakes_per_day
     return (
         Scenario("Idle (timer only, notify off)", Decimal(0), t, Decimal(0),
@@ -368,12 +373,23 @@ def default_scenarios(constants, sleep_ma=Decimal(0), divider_drain_ma=Decimal(0
                  sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
         Scenario("Moderate use (4 presses/day, notify off)", Decimal(4), t, Decimal(0),
                  sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
+        Scenario("Heavy use (10 presses/day, notify off)", Decimal(10), t, Decimal(0),
+                 sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
+    )
+
+
+def default_scenarios(constants, sleep_ma=Decimal(0), divider_drain_ma=Decimal(0)):
+    t = constants.default_timer_wakes_per_day
+    idle, light, moderate, heavy = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
+    return (
+        idle,
+        light,
+        moderate,
         Scenario("Moderate use + 1 notify/day on Low", Decimal(4), t, Decimal(1),
                  sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
         Scenario("Moderate use + notify every timer wake", Decimal(4), t, t,
                  sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
-        Scenario("Heavy use (10 presses/day, notify off)", Decimal(10), t, Decimal(0),
-                 sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
+        heavy,
         Scenario("Heavy use + notify every timer wake", Decimal(10), t, t,
                  sleep_ma=sleep_ma, divider_drain_ma=divider_drain_ma),
         Scenario("Infrequent timer (1 wake/day, notify off)", Decimal(4), Decimal(1), Decimal(0),
@@ -669,6 +685,20 @@ def _format_transition_days(result):
     return f"{result.days_to_low} / {result.days_to_replace}"
 
 
+def _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma):
+    timer_wakes = _fmt_num(constants.default_timer_wakes_per_day)
+    lines = [
+        "Usage pattern sensitivity (estimates only, based on placeholder event costs) — Low / Replace (days)",
+        f"  All patterns use {timer_wakes} timer wakes/day from firmware, zero notifications and zero lock cycles.",
+        "  Uses the report's sleep, divider and self-discharge inputs at nominal capacity (20–25 °C).",
+        "    Usage pattern | " + " | ".join(profile.label for profile in profiles),
+    ]
+    for scenario in _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma):
+        days = [_format_transition_days(simulate_lifecycle(profile, scenario, constants)) for profile in profiles]
+        lines.append("    " + " | ".join([scenario.name, *days]))
+    return "\n".join(lines)
+
+
 def _format_combined_spread(results_by_scenario, constants, profiles):
     high_sleep = max(SLEEP_SENSITIVITY_MA)
     low_sleep = min(SLEEP_SENSITIVITY_MA)
@@ -869,6 +899,8 @@ def main(argv=None):
                         help="custom scenario: lock cycles per day (>= 0; default 0, lock on hold)")
     parser.add_argument("--combined-spread", action="store_true",
                         help="append adverse, nominal and favourable estimates using documented assumptions")
+    parser.add_argument("--usage-patterns", action="store_true",
+                        help="append estimates for built-in usage patterns at nominal capacity")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
@@ -924,6 +956,8 @@ def main(argv=None):
                         divider_drain_ma=divider_drain_ma, derating_by_profile=derating_by_profile))
     if args.combined_spread:
         print("\n" + _format_combined_spread(results_by_scenario, constants, profiles))
+    if args.usage_patterns:
+        print("\n" + _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma))
     return 0
 
 
