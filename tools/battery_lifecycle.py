@@ -2,6 +2,7 @@
 
   python3 tools/battery_lifecycle.py [--profile {all,alkaline,nimh}] [--sleep-ma MA]
                                      [--divider-drain] [--divider-drain-ma MA]
+                                     [--divider-ratio-error-pct PCT] ...
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
@@ -28,6 +29,10 @@ divider share versus board share. By default (or with a zero component),
 --sleep-ma is the total sleep input. With a separate divider component,
 --sleep-ma is the board-only input and the model adds the divider current.
 --divider-drain uses the nominal estimate; --divider-drain-ma overrides it.
+
+Repeat --divider-ratio-error-pct to compare assumed actual divider ratios
+against the 2.20 design ratio. The optional report uses U5 pack-voltage points
+and a resting-voltage model derived from each profile's discharge curve.
 
 --combined-spread compares the main report's nominal result with the U4 grid
 endpoints and the self-discharge and seasonal examples in docs/POWER_BUDGET.md.
@@ -78,7 +83,10 @@ SLEEP_SENSITIVITY_MA = (Decimal("0.1"), Decimal("0.2"), Decimal("0.5"), Decimal(
 # (220 kOhm total, ratio 2.20), 6 V nominal pack -> about 27 uA.
 DIVIDER_TOP_OHM = Decimal(120000)
 DIVIDER_BOTTOM_OHM = Decimal(100000)
+DIVIDER_DESIGN_RATIO = (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / DIVIDER_BOTTOM_OHM
 DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
+# Supply points from the U5 procedure in docs/BENCH_QUICKSTART.md.
+U5_PACK_VOLTS = tuple(map(Decimal, ("4.0", "4.5", "5.0", "5.5", "6.0", "6.6")))
 SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
 MAX_SELF_DISCHARGE_PCT = Decimal(100)
 DERATING_TEMPERATURES_C = (0, 40)
@@ -460,13 +468,38 @@ def _base_daily_mah(profile, scenario, constants):
     )
 
 
-def _estimate_from_consumption(profile, consumed, constants):
+def _pack_volts_at_percent(profile, percent):
+    """Invert the profile curve for the assumed no-load voltage at a given charge."""
+    for upper, lower in zip(profile.curve, profile.curve[1:]):
+        if percent >= lower.percent:
+            fraction = (percent - lower.percent) / (upper.percent - lower.percent)
+            return profile.cells * (lower.cell_volts + fraction * (upper.cell_volts - lower.cell_volts))
+    return profile.cells * profile.curve[-1].cell_volts
+
+
+def _estimate_from_consumption(profile, consumed, constants, voltage_scale=Decimal(1)):
     rest_pack_volts = Decimal(profile.cells) * profile.curve[0].cell_volts
+    # An unbiased or high-reading voltage path cannot limit the modeled count.
+    if voltage_scale < 1:
+        by_count = percent_from_consumed_mah(profile, consumed)
+        rest_pack_volts = _pack_volts_at_percent(profile, by_count) * voltage_scale
     pct = estimate_percent(profile, rest_pack_volts, Decimal(-1), consumed, constants.load_cell_min_v)
     return pct, level_from_percent(pct, constants.level_ok_min, constants.level_low_min)
 
 
-def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0)):
+def _divider_ratio_error(value):
+    error = _to_decimal(value)
+    if not error.is_finite() or not -100 < error <= MAX_CLI_VALUE:
+        raise ValueError(f"need a finite percentage > -100 and <= {MAX_CLI_VALUE}")
+    return error
+
+
+def _divider_voltage_scale(error):
+    return Decimal(100) / (100 + error)
+
+
+def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0),
+                       divider_ratio_error_pct=Decimal(0)):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
     Uses the estimator's coulomb-count path (rest pack voltage at the top of
@@ -476,6 +509,8 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
     Low or Replace, matching notifyBatteryIfNeeded(). Self-discharge adds the
     same daily charge loss in each phase, based on nominal capacity. An assumed
     temperature derating reduces the usable capacity for the coulomb count.
+    With an assumed divider ratio error, the profile curve maps counted
+    charge to resting voltage before applying the ratio error.
     """
     for name, raw in (
         ("light_presses_per_day", scenario.light_presses_per_day),
@@ -497,11 +532,15 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
         usable_capacity = profile.capacity_mah * ((100 - derating) / 100)
         model_profile = replace(profile, capacity_mah=usable_capacity)
 
+    voltage_scale = _divider_voltage_scale(_divider_ratio_error(divider_ratio_error_pct))
     base_daily = _base_daily_mah(profile, scenario, constants)
     notify_daily = _to_decimal(scenario.notifications_per_day) * constants.mah_per_notify
     low_daily = base_daily + notify_daily
 
-    if base_daily <= 0:
+    def eval_level(consumed):
+        return _estimate_from_consumption(model_profile, consumed, constants, voltage_scale)
+
+    if base_daily <= 0 and (voltage_scale >= 1 or eval_level(Decimal(0))[1] == Level.OK):
         return SimulationResult(
             scenario=scenario,
             profile=profile,
@@ -514,9 +553,6 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
             consumed_at_low=None,
             consumed_at_replace=None,
         )
-
-    def eval_level(consumed):
-        return _estimate_from_consumption(model_profile, consumed, constants)
 
     # Phase 1: replay days in OK state (no Low/Replace notifications yet).
     ok_budget = model_profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100)
@@ -557,6 +593,20 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
             percent_at_replace=pct_after_low_day,
             consumed_at_low=consumed_at_low,
             consumed_at_replace=consumed_after_low_day,
+        )
+
+    if low_daily <= 0:
+        return SimulationResult(
+            scenario=scenario,
+            profile=profile,
+            ok_daily_mah=base_daily,
+            low_daily_mah=low_daily,
+            days_to_low=day_low,
+            days_to_replace=None,
+            percent_at_low=pct_at_low,
+            percent_at_replace=None,
+            consumed_at_low=consumed_at_low,
+            consumed_at_replace=None,
         )
 
     # Phase 2: replay days in Low state (base events + Low/Replace notifications).
@@ -625,10 +675,9 @@ def _format_divider_lines(scenario):
         bottom_kohm = _fmt_num(DIVIDER_BOTTOM_OHM / Decimal(1000))
         total_kohm = _fmt_num((DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / Decimal(1000))
         nominal_v = _fmt_num(DIVIDER_NOMINAL_PACK_V)
-        design_ratio = (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / DIVIDER_BOTTOM_OHM
         lines.append(
             f"    Divider standing drain (analysis estimate, {top_kohm}k+{bottom_kohm}k = {total_kohm}k, "
-            f"ratio {design_ratio:.2f}, {nominal_v} V nominal): "
+            f"ratio {DIVIDER_DESIGN_RATIO:.2f}, {nominal_v} V nominal): "
             f"{_fmt_estimated_drain(estimated_ma)} mA | "
             f"{_fmt_estimated_drain(_standing_daily_mah(estimated_ma))} mAh/day {status}."
         )
@@ -705,9 +754,50 @@ def _temperature_transition_days(scenario, nominal, constants, derating_by_profi
 
 
 def _format_transition_days(result):
-    if result.days_to_low is None:
-        return "unbounded / unbounded"
-    return f"{result.days_to_low} / {result.days_to_replace}"
+    return " / ".join("unbounded" if day is None else str(day)
+                      for day in (result.days_to_low, result.days_to_replace))
+
+
+def _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, errors):
+    errors = sorted({Decimal(0), *errors})
+    scales = [_divider_voltage_scale(error) for error in errors]
+    headers = " | ".join(f"{error.normalize():+}%" if error else "0%" for error in errors)
+    ratios = " | ".join(f"{DIVIDER_DESIGN_RATIO * (100 + error) / 100:.6g}" for error in errors)
+    lines = [
+        "Divider-ratio error sensitivity (analysis assumptions)",
+        f"  Actual ratio = {DIVIDER_DESIGN_RATIO:.2f} × (1 + assumed error / 100). "
+        "The estimator uses the design ratio, so positive error makes the pack read low.",
+        "  Voltage-based estimate at U5 pack input points (% with change from 0% error in percentage points)",
+        f"    Profile | True pack voltage (V) | {headers}",
+        f"    Assumed actual ratio | | {ratios}",
+    ]
+    for profile in profiles:
+        for voltage in U5_PACK_VOLTS:
+            baseline = percent_from_pack_volts(profile, voltage)
+            percents = [percent_from_pack_volts(profile, voltage * scale) for scale in scales]
+            cells = [f"{pct:.1f}% ({pct - baseline:+.1f} pp)" for pct in percents]
+            lines.append("    " + " | ".join([profile.label, str(voltage), *cells]))
+
+    lines.extend([
+        "  Low / Replace days at nominal capacity (estimates with change from 0% error in days)",
+        "  Assumed resting voltage follows the profile curve at the counted charge. "
+        "The estimator takes the lower of voltage-based and counted percentages.",
+        "  Uses the report's placeholder event costs, sleep, divider drain and self-discharge. "
+        "The under-load check is skipped.",
+        f"    Scenario | Profile | {headers}",
+    ])
+    for scenario, results in results_by_scenario:
+        for nominal in results:
+            cells = []
+            for error in errors:
+                result = (simulate_lifecycle(nominal.profile, scenario, constants, divider_ratio_error_pct=error)
+                          if error else nominal)
+                shifts = ["n/a" if None in (current, base) else f"{current - base:+d}"
+                          for current, base in ((result.days_to_low, nominal.days_to_low),
+                                                (result.days_to_replace, nominal.days_to_replace))]
+                cells.append(f"{_format_transition_days(result)} ({' / '.join(shifts)})")
+            lines.append("    " + " | ".join([scenario.name, nominal.profile.label, *cells]))
+    return "\n".join(lines)
 
 
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile):
@@ -1002,6 +1092,9 @@ def main(argv=None):
     parser.add_argument("--divider-drain-ma", default=None,
                         help="optional divider standing drain analysis input in mA (>= 0; 0 disables; "
                              "--divider-drain uses the documented nominal estimate)")
+    parser.add_argument("--divider-ratio-error-pct", action="append", default=[], metavar="PCT",
+                        help="assumed percent error in the actual divider ratio relative to 2.20 "
+                             "(default: 0); repeat to compare multiple errors against zero")
     for key in ("alkaline", "nimh"):
         parser.add_argument(f"--{key}-self-discharge-pct-per-month", default="0",
                             help=f"{key} self-discharge assumption in %% of nominal capacity per 30 days (default: 0)")
@@ -1031,6 +1124,13 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
+
+    ratio_errors = []
+    for raw in args.divider_ratio_error_pct:
+        try:
+            ratio_errors.append(_divider_ratio_error(raw))
+        except (DecimalException, ValueError) as error:
+            parser.exit(2, f"INVALID: --divider-ratio-error-pct {raw!r} ({error})\n")
 
     sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
     custom_flags = (args.light_presses, args.timer_wakes, args.notifications, args.lock_cycles)
@@ -1091,6 +1191,8 @@ def main(argv=None):
         print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if args.held_button_drain:
         print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
+    if any(ratio_errors):
+        print("\n" + _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, ratio_errors))
     return 0
 
 

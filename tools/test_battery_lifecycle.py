@@ -948,6 +948,40 @@ int main() {
         days = [bl.simulate_lifecycle(profile, scenario, constants) for profile in (constants.alkaline, nimh)]
         self.assertIn("10 | 20 | " + " | ".join(f"{r.days_to_low} / {r.days_to_replace}" for r in days), table)
 
+    def test_divider_ratio_error_reports_voltage_and_day_shifts(self):
+        args = ("--light-presses", "4", "--sleep-ma", "0.2")
+        option = "--divider-ratio-error-pct"
+        baseline = run_cli(*args)
+        zero = run_cli(*args, option, "0")
+        sweep = run_cli(*args, option, "-5", option, "-2", option, "+2", option, "+5")
+        for result in (baseline, zero, sweep):
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(zero.stdout, baseline.stdout)
+        report, table = sweep.stdout.split("\nDivider-ratio error sensitivity", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("analysis assumptions", table)
+        self.assertIn("| -5% | -2% | 0% | +2% | +5%", table)
+        self.assertIn("NiMH AA x5 | 6.0 | 56.6% (+30.6 pp) | 37.2% (+11.2 pp) | 26.0% (+0.0 pp) "
+                      "| 17.1% (-8.9 pp) | 9.1% (-16.9 pp)", table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | 158 / 224 (+0 / +0) | 158 / 224 (+0 / +0) "
+                      "| 158 / 224 (+0 / +0) | 140 / 214 (-18 / -10) | 113 / 195 (-45 / -29)", table)
+        self.assertIn("Custom scenario | NiMH AA x5 | 151 / 213 (+0 / +0) | 151 / 213 (+0 / +0) "
+                      "| 151 / 213 (+0 / +0) | 120 / 193 (-31 / -20) | 74 / 154 (-77 / -59)", table)
+
+    def test_divider_ratio_error_with_no_daily_drain(self):
+        result = run_cli("--profile", "alkaline", "--timer-wakes", "0",
+                         "--divider-ratio-error-pct", "20", "--divider-ratio-error-pct", "40")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Custom scenario | Alkaline AA x4 | unbounded / unbounded (n/a / n/a) "
+                      "| 1 / unbounded (n/a / n/a) | 1 / 1 (n/a / n/a)", result.stdout)
+
+    def test_divider_ratio_error_rejects_invalid_percentages(self):
+        for bad in ("-101", "-100", "NaN", "Infinity", "abc", "1e12"):
+            with self.subTest(bad=bad):
+                out = run_cli(f"--divider-ratio-error-pct={bad}")
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("INVALID: --divider-ratio-error-pct", out.stderr)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):
