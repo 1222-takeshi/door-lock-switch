@@ -41,3 +41,8 @@ outrank every other design decision.
 5. Light-switch side
 6. Battery estimation implementation and validation
 7. WiFi (notify-only) last
+
+This stage order is the original plan. Owner decision (2026-11-07): the
+light-switch pusher (stage 5) is built first, and the thumb-turn stages
+are on hold until the owner asks to resume (README.md "Status",
+ROADMAP.md). The safety requirements above are unchanged.
