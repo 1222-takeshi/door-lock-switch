@@ -19,7 +19,7 @@ def parse_sweep_table(text):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
-                        "plate offset (mm)") or set(cells[0]) == {"-"}:
+                        "plate offset (mm)", "R (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -288,6 +288,25 @@ class ArmSensitivityTest(unittest.TestCase):
             ["+2", "0.62", "-0.58", "-1.79", "4.62"],
         ])
 
+    def test_arm_radius_sweep_keeps_press_target_and_force_reference_fixed(self):
+        out = run("--arm-radius-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("fixed 11 deg reference swing and nominal torque", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["24.00", "4.03", "2.83", "10.59", "18.91", "4.11"],
+            ["25.00", "3.32", "2.12", "7.37", "14.56", "3.95"],
+            ["26.00", "2.62", "1.42", "4.60", "11.00", "3.80"],
+            ["27.00", "1.91", "0.71", "2.17", "7.97", "3.66"],
+            ["28.00", "1.20", "0.00", "0.00", "5.34", "3.53"],
+        ])
+
+    def test_arm_radius_sweep_reports_reference_force_when_press_target_is_unreachable(self):
+        out = run("--arm-radius-sweep", "--swing", "30")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows[0][4:], ["n/a", "1.90"])
+        self.assertEqual(rows[2][4:], ["30.00", "1.76"])
+
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",
@@ -410,6 +429,11 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--plate-protrusion-sweep", "--plate-offsets", "nan"),
             ("--plate-protrusion-sweep", "--plate-offsets", "0,"),
             ("--plate-protrusion-sweep", "--swing", "50"),
+            ("--arm-radius-sweep", "--sweep"),
+            ("--arm-radius-sweep", "--plate-protrusion-sweep"),
+            ("--arm-radius-sweep", "--shaft-offsets", "0"),
+            ("--arm-radius-sweep", "--delta", "1"),
+            ("--arm-radius-sweep", "--swing", "50"),
             ("--inverse-tuning", "--sweep"),
             ("--inverse-tuning", "--seating-error-sweep"),
             ("--inverse-tuning", "--pad-tilt-sweep"),

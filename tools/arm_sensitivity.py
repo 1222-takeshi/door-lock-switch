@@ -10,6 +10,7 @@
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
+  python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --inverse-tuning
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
@@ -561,6 +562,34 @@ def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
                  "first touch (deg)", "required swing (deg)"), table_rows)
 
 
+def print_arm_radius_sweep(nominal, swing):
+    nominal_radius = nominal["pad_radius"]
+    target_y = front_y(nominal, swing)
+    table_rows = []
+    for offset in range(-2, 3):
+        radius = nominal_radius + offset
+        varied = dict(nominal, pad_radius=radius)
+        rest_y = front_y(varied)
+        table_rows.append(tuple(map(_fmt_num, (
+            radius, rest_y - FLAT_FACE, rest_y - TILTED_FACE,
+            swing_for_front_y(varied, TILTED_FACE), swing_for_front_y(varied, target_y),
+            wall_force_projection(varied, swing),
+        ))))
+
+    print("Two-spoke arm radius sensitivity (descriptive analysis).")
+    print(f"R is the CAD pad_radius from the shaft axis to the pad centre. "
+          f"Samples span {nominal_radius - 2:g} to {nominal_radius + 2:g} mm in 1 mm steps "
+          f"around nominal R = {nominal_radius:g} mm. Pad disc radius and felt thickness stay fixed.")
+    print(f"First touch is at the out-tilted half. Required swing targets {TILTED_FACE - target_y:.2f} mm "
+          f"of press depth (nominal radius at {swing:g} deg swing).")
+    print(f"Wall force is the wall-directed tangential-force projection at the fixed {swing:g} deg "
+          f"reference swing and nominal torque ({TORQUE_KG_CM:g} kg cm).")
+    print("Negative swing means the pad is already past that position at rest. "
+          "n/a means the face or target is unreachable in this geometry.\n")
+    print_table(("R (mm)", "rest flat (mm)", "rest tilted (mm)",
+                 "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
@@ -594,6 +623,8 @@ def main(argv=None):
                         help="compare wall plate protrusion offsets at nominal geometry")
     parser.add_argument("--plate-offsets", default=None,
                         help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
+    parser.add_argument("--arm-radius-sweep", action="store_true",
+                        help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
 
@@ -601,6 +632,12 @@ def main(argv=None):
                            for name in ("foam_tapes", "print_tols", "torque_scales", "rest_angle_offsets"))
     if args.plate_offsets is not None and not args.plate_protrusion_sweep:
         parser.exit(2, "INVALID: --plate-offsets requires --plate-protrusion-sweep\n")
+    if args.arm_radius_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or sweep_opts_given or args.shaft_offsets is not None or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --arm-radius-sweep is a standalone study mode\n")
     if args.plate_protrusion_sweep and (
         args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
         or args.felt_compression_sweep or args.spline_offset_sweep or sweep_opts_given
@@ -639,8 +676,13 @@ def main(argv=None):
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
-            or args.plate_protrusion_sweep) and swing > nominal["spoke_angle"]:
+            or args.plate_protrusion_sweep or args.arm_radius_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.arm_radius_sweep:
+        if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 2:
+            parser.exit(2, "INVALID: nominal pad_radius must be finite and greater than 2 mm for --arm-radius-sweep\n")
+        print_arm_radius_sweep(nominal, swing)
+        return 0
     if args.plate_protrusion_sweep:
         plate_offsets = parse_number_list(
             DEFAULT_PLATE_OFFSETS if args.plate_offsets is None else args.plate_offsets,

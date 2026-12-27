@@ -102,6 +102,11 @@ Positive protrusion shifts the whole servo assembly toward the rocker in
 the model, with the same effect on these outputs as a positive shaft-offset
 delta. See the [wall plate protrusion study](OFFSET_MITIGATION.md#wall-plate-protrusion-issue-280).
 
+Run `python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]`
+to compare rest clearances, first touch, required swing and wall-directed
+force projection for arm radii of 24–28 mm around the nominal 26 mm.
+See the [arm radius study](OFFSET_MITIGATION.md#effective-arm-radius-issue-285).
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print

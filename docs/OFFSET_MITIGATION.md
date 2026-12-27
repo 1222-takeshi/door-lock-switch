@@ -350,3 +350,32 @@ swing. Use `--plate-offsets=-1,-0.5,0,0.5,1` to sample other offsets and
 
 Across the sampled range, greater protrusion reduces both rest clearances
 and both swings. The offsets are illustrative analysis inputs.
+
+## Effective arm radius (Issue #285)
+
+```sh
+python3 tools/arm_sensitivity.py --arm-radius-sweep
+```
+
+The sweep varies `pad_radius`, the distance R from the shaft axis to the pad
+centre, by ±2 mm around the CAD nominal of 26 mm. Shaft position, rest angle,
+pad disc radius and felt thickness stay at their nominal values. First touch
+is with the out-tilted half. The common target is the 1.75 mm press depth
+that the nominal radius reaches at the 11° reference swing.
+
+The wall-directed projection is the Y component of the tangential force
+at the pad centre, `(T/R) × sin(phi)`. All rows use the same 11° reference
+swing and nominal torque of 1.8 kg cm. Use `--swing DEG` to change the common
+force reference and the nominal press-depth target together.
+
+| R (mm) | Flat rest clearance (mm) | Out-tilted rest clearance (mm) | First touch (deg) | Required swing (deg) | Wall-directed projection (N) |
+|---:|---:|---:|---:|---:|---:|
+| 24 | 4.03 | 2.83 | 10.59 | 18.91 | 4.11 |
+| 25 | 3.32 | 2.12 | 7.37 | 14.56 | 3.95 |
+| 26 | 2.62 | 1.42 | 4.60 | 11.00 | 3.80 |
+| 27 | 1.91 | 0.71 | 2.17 | 7.97 | 3.66 |
+| 28 | 1.20 | 0.00 | 0.00 | 5.34 | 3.53 |
+
+Across these samples, a longer arm reaches the target with less swing and has
+a smaller wall-directed force projection at the reference swing. At 28 mm,
+the out-tilted rest clearance and first-touch swing both round to zero.
