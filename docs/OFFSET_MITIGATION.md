@@ -405,8 +405,8 @@ is at each pad's out-tilted face, and required swing targets the nominal
 | +3 | 2.62 | 1.22 | 3.94 | 10.24 | 2.62 | 1.61 | 5.27 | 11.78 |
 
 Use `--vertical-offsets MM,...` to supply other analysis inputs and
-`--swing DEG` to change the nominal target press depth up to the nominal
-spoke angle.
+`--swing DEG` to change the nominal target press depth. The reference swing
+must reach past nominal first touch and can go up to the nominal spoke angle.
 
 ## Effective arm radius (Issue #285)
 

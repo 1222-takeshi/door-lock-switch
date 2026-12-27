@@ -732,6 +732,9 @@ def print_vertical_offset_sweep(nominal, swing, vertical_offsets):
         raise ValueError("nominal pad_radius must be finite and positive for --vertical-offset-sweep")
     rest_y = front_y(nominal)
     target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --vertical-offset-sweep")
     pad_height = nominal["pad_radius"] * sin(radians(nominal["spoke_angle"]))
     if not isfinite(pad_height) or pad_height <= 0:
         raise ValueError("nominal rest pad height must be finite and positive for --vertical-offset-sweep")
@@ -765,7 +768,7 @@ def print_vertical_offset_sweep(nominal, swing, vertical_offsets):
           "away from the wall for the upper pad and toward the wall for the lower pad "
           "(equivalent to an equal and opposite rocker pivot offset).")
     print(f"First touch is at each pad's out-tilted face. Required swing targets "
-          f"{TILTED_FACE - target_y:.2f} mm into that face (zero-offset depth at {swing:g} deg swing).")
+          f"{nominal_depth:.2f} mm into that face (zero-offset depth at {swing:g} deg swing).")
     print("Negative swing means the pad is already past that position at rest. "
           "n/a means the face or target is unreachable in this model.\n")
     headers = ("vertical offset (mm)",) + tuple(

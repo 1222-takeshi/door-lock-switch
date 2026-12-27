@@ -216,6 +216,12 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertIn("INVALID", out.stderr)
                 self.assertEqual(out.stdout, "")
 
+    def test_vertical_offset_sweep_rejects_reference_swing_before_first_touch(self):
+        out = run("--vertical-offset-sweep", "--swing", "1")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("--swing must give positive nominal press depth", out.stderr)
+        self.assertEqual(out.stdout, "")
+
     def test_command_lag_sweep_at_nominal_geometry(self):
         out = run("--command-lag-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)
