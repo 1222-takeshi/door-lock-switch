@@ -462,6 +462,13 @@ class ArmSensitivityTest(unittest.TestCase):
         _, *combined_rows = parse_sweep_table(combined.stdout[len(independent.stdout):])
         self.assertEqual(combined_rows, [rows[2], rows[3], rows[4]])
 
+    def test_monte_carlo_correlated_draws_labels_preserve_input_precision(self):
+        out = run("--monte-carlo", "--shaft-tilt-correlations", "0.9999999,1")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        section = out.stdout.split("\nCorrelated Monte Carlo reach", 1)[1]
+        _, *rows = parse_sweep_table(section)
+        self.assertEqual([row[0] for row in rows], ["0.9999999", "1"])
+
     def test_monte_carlo_correlated_draws_statistics_and_mitigated_invariance(self):
         mod = load_module()
         nominal = mod.read_inputs(sweep=False, pad_tilt=True)
@@ -917,6 +924,20 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout, run("--help").stdout)
         self.assertEqual(out.stderr, "")
+
+    def test_correlated_options_preserve_legacy_abbreviations(self):
+        cases = [(("--co",), ("--command-lag-sweep",))]
+        cases.extend(
+            (("--sweep", f"{option}=0"), ("--sweep", "--shaft-offsets=0"))
+            for option in ("--sh", "--sha", "--shaf", "--shaft", "--shaft-")
+        )
+        for args, full_args in cases:
+            with self.subTest(args=args):
+                expected = run(*full_args)
+                out = run(*args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")

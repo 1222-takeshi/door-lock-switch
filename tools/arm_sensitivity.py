@@ -269,8 +269,10 @@ def normalize_argv(argv):
             arg = f"--torque-scales{separator}{value}"
         if option in ("--ar", "--arm", "--arm-"):
             arg = f"--arm-radius-sweep{separator}{value}"
-        if option == "--c":
+        if option in ("--c", "--co"):
             arg = f"--command-lag-sweep{separator}{value}"
+        if option in ("--sh", "--sha", "--shaf", "--shaft", "--shaft-"):
+            arg = f"--shaft-offsets{separator}{value}"
         if option == "--h":
             arg = f"--help{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
@@ -975,7 +977,7 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *, corr
         draws = len(swings)
         in_window, unreachable, summary = monte_carlo_summary_stats(swings)
         table_rows.append((
-            f"{corr:g}",
+            str(corr).removesuffix(".0"),
             f"{in_window}/{draws} ({in_window / draws:.2%})",
             f"{unreachable}/{draws}",
             *map(_fmt_num, summary),
