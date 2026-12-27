@@ -217,11 +217,15 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
 
 
 def normalize_argv(argv):
-    """Attach negative-leading values (e.g. '-1,0,1') to sweep list options."""
+    """Preserve torque list abbreviations and attach negative-leading list values."""
     out = []
     i = 0
     while i < len(argv):
         arg = argv[i]
+        option, separator, value = arg.partition("=")
+        # These prefixes resolved to --torque-scales before the standalone sweep.
+        if option.startswith("--t") and "--torque-scale".startswith(option):
+            arg = f"--torque-scales{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
                 and argv[i + 1].startswith("-")
                 and not argv[i + 1].startswith("--")

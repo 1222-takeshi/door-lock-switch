@@ -349,6 +349,16 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertIn("INVALID", out.stderr)
                 self.assertEqual(out.stdout, "")
 
+    def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
+        expected = run("--sweep", "--torque-scales", "1")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for args in (("--t", "1"), ("--torque-s=1",), ("--torque-scale", "1")):
+            with self.subTest(args=args):
+                out = run("--sweep", *args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
+
     def test_torque_scale_sweep_default_range_and_discrepancy_preserved(self):
         out = run("--torque-scale-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)
