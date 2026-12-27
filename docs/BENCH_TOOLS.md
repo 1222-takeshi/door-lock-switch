@@ -107,6 +107,11 @@ to compare rest clearances, first touch, required swing and wall-directed
 force projection for arm radii of 24–28 mm around the nominal 26 mm.
 See the [arm radius study](OFFSET_MITIGATION.md#effective-arm-radius-issue-285).
 
+Run `python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]`
+to report effective swing, first touch, required swing and both angular
+margins at nominal geometry for illustrative printed-arm deflections.
+See the [printed arm flex study](OFFSET_MITIGATION.md#printed-arm-flex-issue-318).
+
 Run `python3 tools/arm_sensitivity.py --rocker-stiffness-sweep` to compare
 first touch, required swing and wall-directed force projection at nominal
 geometry and torque for illustrative press-depth multipliers.

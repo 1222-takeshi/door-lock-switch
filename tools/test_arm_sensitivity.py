@@ -20,13 +20,34 @@ def parse_sweep_table(text):
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
-                        "torque scale (x)") or set(cells[0]) == {"-"}:
+                        "torque scale (x)", "arm flex (deg)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
 
 
 class ArmSensitivityTest(unittest.TestCase):
+    def test_arm_flex_reduces_loaded_swing_at_nominal_geometry(self):
+        out = run("--arm-flex-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs", out.stdout)
+        self.assertIn("reference press load", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["0", "11.00", "4.60", "11.00", "6.40", "0.00"],
+            ["1", "10.00", "4.60", "12.00", "6.40", "-1.00"],
+            ["2", "9.00", "4.60", "13.00", "6.40", "-2.00"],
+            ["3", "8.00", "4.60", "14.00", "6.40", "-3.00"],
+        ])
+
+    def test_arm_flex_custom_inputs(self):
+        out = run("--arm-flex-sweep", "--swing", "12", "--flex-deflections", "0.5,1.25")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["0.5", "11.50", "4.60", "12.50", "7.40", "-0.50"],
+            ["1.25", "10.75", "4.60", "13.25", "7.40", "-1.25"],
+        ])
+
     def test_worst_corner_combines_studied_endpoints(self):
         out = run("--worst-corner")
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -554,6 +575,16 @@ class ArmSensitivityTest(unittest.TestCase):
 
     def test_sweep_invalid_options(self):
         cases = (
+            ("--flex-deflections", "0"),
+            ("--arm-flex-sweep", "--sweep"),
+            ("--arm-flex-sweep", "--worst-corner"),
+            ("--arm-flex-sweep", "--rocker-stiffness-scales", "1"),
+            ("--arm-flex-sweep", "--delta", "1"),
+            ("--arm-flex-sweep", "--flex-deflections", "-1,0"),
+            ("--arm-flex-sweep", "--flex-deflections", "nan"),
+            ("--arm-flex-sweep", "--flex-deflections", "0,"),
+            ("--arm-flex-sweep", "--swing", "4"),
+            ("--arm-flex-sweep", "--swing", "46"),
             ("--axis-ranking",),
             ("--axis-ranking", "--sweep"),
             ("--worst-corner", "--sweep"),

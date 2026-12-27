@@ -435,3 +435,29 @@ projection is 2.66 N (1.14 N below the 3.80 N nominal projection). These
 torque scales are illustrative. The legacy 5.5 N figure in
 [`LIGHT_SWITCH.md`](LIGHT_SWITCH.md) remains unreconciled and the 2–4 N
 rocker force estimate remains unverified.
+
+## Printed arm flex (Issue #318)
+
+```sh
+python3 tools/arm_sensitivity.py --arm-flex-sweep
+```
+
+The 0°, 1°, 2° and 3° deflections are illustrative analysis inputs at the
+reference press load. At full press, effective swing is commanded swing
+minus the stated deflection. The full-press target is the same 1.75 mm
+depth reached at the nominal 11° swing with zero flex. Reaching that depth
+requires an additional degree of commanded swing per degree of deflection.
+First touch uses the unloaded geometry, so its threshold stays fixed.
+
+| Assumed flex (deg) | Effective swing at 11° command (deg) | First touch (deg) | Required swing (deg) | First-touch margin (deg) | Full-press margin (deg) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 11.00 | 4.60 | 11.00 | 6.40 | 0.00 |
+| 1 | 10.00 | 4.60 | 12.00 | 6.40 | -1.00 |
+| 2 | 9.00 | 4.60 | 13.00 | 6.40 | -2.00 |
+| 3 | 8.00 | 4.60 | 14.00 | 6.40 | -3.00 |
+
+Each margin is the reference command minus the corresponding threshold.
+Use `--flex-deflections DEG,...` to supply other nonnegative analysis inputs
+and `--swing DEG` to change both the reference command and its zero-flex
+target depth. The reference swing must reach past first touch and can go
+up to the nominal spoke angle.
