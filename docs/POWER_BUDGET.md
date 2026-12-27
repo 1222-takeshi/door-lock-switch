@@ -83,6 +83,22 @@ python3 tools/battery_lifecycle.py \
   --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25
 ```
 
+### Starting charge at installation
+
+Repeat `--start-charge-pct` (0–100%) to compare moderate-use Low and Replace
+day estimates for both packs starting from stated installation percentages
+instead of 100%. The comparison uses the existing coulomb-count model
+(offsetting initial counted consumption at installation) with moderate use
+(4 light presses per day, the firmware timer rate, zero notifications and
+zero lock cycles) and the report's sleep, divider and self-discharge inputs
+at nominal capacity. A 100%-only request reproduces existing outputs exactly.
+These are estimates from existing assumptions and placeholder event costs.
+
+```sh
+python3 tools/battery_lifecycle.py --sleep-ma 0.2 \
+  --start-charge-pct 100 --start-charge-pct 95 --start-charge-pct 90
+```
+
 ### Temperature derating in the lifecycle estimate
 
 Each profile accepts an assumed percentage reduction in usable capacity at
