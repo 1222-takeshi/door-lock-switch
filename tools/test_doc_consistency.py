@@ -112,6 +112,7 @@ class DocConsistencyTest(unittest.TestCase):
         b = "tools/light_servo_bench/light_servo_bench.ino"
         self.run_copy([(b, "SERVO_PIN = 14;", "SIGNAL_PIN = 14;")], 2, f"{b}: SERVO_PIN not found")
         self.run_copy([(b, "HOLD_MS = 300;", "HOLD = 300;")], 2, f"{b}: HOLD_MS not found")
+        self.run_copy([(b, "CYCLE_MS = 4000;", "INTERVAL_MS = 4000;")], 2, f"{b}: CYCLE_MS not found")
 
     def test_bench_declared_difference(self):
         b = "tools/light_servo_bench/light_servo_bench.ino"
@@ -133,6 +134,36 @@ class DocConsistencyTest(unittest.TestCase):
                                (q, "firmware default 12)", f"firmware default {delta})")], 1,
                               f"LIGHT_PRESS_DELTA_DEG={delta} differs from declared production value 12 for pressDelta",
                               "FAIL: 1 mismatch(es)")
+
+    def test_bench_cycle_declared_difference(self):
+        bench = "tools/light_servo_bench/light_servo_bench.ino"
+        quickstart = "docs/BENCH_QUICKSTART.md"
+        self.run_copy([(bench, "CYCLE_MS = 4000", "CYCLE_MS = 21600000"),
+                       (quickstart, "alternating A and B, every 4 s", "alternating A and B, every 21600 s")],
+                      0, "OK: 0 mismatch")
+        self.run_copy([(bench, "CYCLE_MS = 4000", "CYCLE_MS = 5000"),
+                       (quickstart, "alternating A and B, every 4 s", "alternating A and B, every 5 s")],
+                      1, "CYCLE_MS=5000 differs from firmware TIMER_WAKEUP_MS=21600000 "
+                      "and declared intentional bench value 4000", "FAIL: 1 mismatch(es)")
+
+    def test_bench_cycle_doc_drift(self):
+        self.run_copy([("docs/BENCH_QUICKSTART.md", "alternating A and B, every 4 s", "alternating A and B, every 5 s")],
+                      1, "bench cycle seconds 5 claimed, firmware BENCH_CYCLE_S=4")
+
+    def test_bench_cycle_declared_difference_checks_production(self):
+        self.run_copy([("firmware/door_lock.ino", "6ULL * 3600ULL", "12ULL * 3600ULL"),
+                       ("docs/BENCH_QUICKSTART.md", "6 h timer", "12 h timer"),
+                       ("docs/BENCH_WIRING.md", "production (6 h)", "production (12 h)"),
+                       ("firmware/README.md", "6 h timer", "12 h timer")],
+                      1, "TIMER_WAKEUP_MS=43200000 differs from declared production value 21600000 for CYCLE_MS",
+                      "FAIL: 1 mismatch(es)")
+
+    def test_declared_timing_applied_by_sketches(self):
+        self.run_copy([("tools/light_servo_bench/light_servo_bench.ino", "millis() - last >= CYCLE_MS",
+                        "millis() - last >= 5000")], 2, "expected automatic press guarded by CYCLE_MS")
+        self.run_copy([("firmware/door_lock.ino", "esp_sleep_enable_timer_wakeup(TIMER_WAKEUP_US);",
+                        "// esp_sleep_enable_timer_wakeup(TIMER_WAKEUP_US);")],
+                      2, "expected deep-sleep timer registration with TIMER_WAKEUP_US")
 
     def test_svg_label(self):
         self.run_copy([("docs/assets/bench-wiring.svg", ">GPIO36<", ">GPIO32<")], 1, "bench-wiring.svg:", "GPIO32 label")
