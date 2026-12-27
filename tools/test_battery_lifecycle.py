@@ -1091,9 +1091,10 @@ int main() {
 
     def test_timer_wake_duration_handles_zero_drain_and_zero_duration(self):
         result = run_cli("--profile", "alkaline", "--light-presses", "0", "--timer-wakes", "4",
-                         "--timer-wake-duration-s", "0")
+                         "--sleep-ma", "0", "--timer-wake-duration-s", "0")
         self.assertEqual(result.returncode, 0, result.stderr)
         _, table = result.stdout.split("\nTimer wake duration sensitivity", 1)
+        self.assertIn("    0 | 0 | n/a | 100.0% / 0.0%", table)
         self.assertIn("0.2 | 4.8 | 0.0% / 100.0% | 20.0% / 80.0%", table)
         self.assertIn("Custom scenario | Alkaline AA x4 | 0 (n/a) | 1.2 (100.0%)", table)
         self.assertIn("Custom scenario | Alkaline AA x4 | unbounded / unbounded (n/a / n/a) "
@@ -1104,6 +1105,7 @@ int main() {
         self.assertEqual(zero_wakes.returncode, 0, zero_wakes.stderr)
         _, zero_table = zero_wakes.stdout.split("\nTimer wake duration sensitivity", 1)
         self.assertIn("at 0 timer wakes/day", zero_table)
+        self.assertNotIn("    0 | 0 |", zero_table)
         self.assertIn("0.2 | 4.8 | 0.0% / 100.0% | 0.0% / 100.0%", zero_table)
         self.assertIn("Custom scenario | Alkaline AA x4 | 0 (n/a) | 0 (n/a)", zero_table)
 

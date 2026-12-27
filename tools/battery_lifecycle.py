@@ -897,7 +897,7 @@ def _format_load_collapse_sensitivity(scenarios, constants, profiles, thresholds
     return "\n".join(lines)
 
 
-def _format_timer_wake_duration_sensitivity(results_by_scenario, constants, sleep_ma,
+def _format_timer_wake_duration_sensitivity(results_by_scenario, constants, custom_sleep_ma,
                                             divider_drain_ma, durations):
     baseline_s = ASSUMED_TIMER_WAKE_DURATION_S
     durations = sorted({baseline_s, *durations})
@@ -910,7 +910,9 @@ def _format_timer_wake_duration_sensitivity(results_by_scenario, constants, slee
     scenario_rates = {scenario.timer_wakes_per_day for scenario, _ in results_by_scenario}
     table_timer_wakes = (next(iter(scenario_rates)) if len(scenario_rates) == 1
                          else constants.default_timer_wakes_per_day)
-    sleep_inputs = sorted({*SLEEP_SENSITIVITY_MA, *((sleep_ma,) if sleep_ma > 0 else ())})
+    sleep_inputs = set(SLEEP_SENSITIVITY_MA)
+    if custom_sleep_ma is not None:
+        sleep_inputs.add(custom_sleep_ma)
     if divider_drain_ma > 0:
         sleep_label = "standing drain incl. divider"
         share_label = "timer % / standing %"
@@ -942,7 +944,7 @@ def _format_timer_wake_duration_sensitivity(results_by_scenario, constants, slee
         + " | ".join(_fmt_estimated_drain(table_timer_wakes * q) for q in wake_charges),
     ]
     displayed_divider_daily = Decimal(_fmt_estimated_drain(_standing_daily_mah(divider_drain_ma)))
-    for current in sleep_inputs:
+    for current in sorted(sleep_inputs):
         standing_daily = _standing_daily_mah(current) + _standing_daily_mah(divider_drain_ma)
         standing_text = _fmt_num(_standing_daily_mah(current) + displayed_divider_daily)
         current_text = str(current) if current in SLEEP_SENSITIVITY_MA else _fmt_num(current)
@@ -1280,7 +1282,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--profile", choices=("all", "alkaline", "nimh"), default="all",
                         help="battery profile to simulate (default: all)")
-    parser.add_argument("--sleep-ma", default="0",
+    parser.add_argument("--sleep-ma",
                         help="constant deep-sleep current in mA (default: 0); use the total sleep current, "
                              "or the board-only current when adding a separate divider component")
     parser.add_argument("--divider-drain", action="store_true",
@@ -1342,7 +1344,10 @@ def main(argv=None):
         for raw in args.timer_wake_duration_s
     ]
 
-    sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
+    custom_sleep_ma = None
+    if args.sleep_ma is not None:
+        custom_sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
+    sleep_ma = Decimal(0) if custom_sleep_ma is None else custom_sleep_ma
     custom_flags = (args.light_presses, args.timer_wakes, args.notifications, args.lock_cycles)
     custom_mode = any(flag is not None for flag in custom_flags)
 
@@ -1407,7 +1412,7 @@ def main(argv=None):
         print("\n" + _format_load_collapse_sensitivity(scenarios, constants, configured_profiles, collapse_thresholds))
     if timer_wake_durations:
         print("\n" + _format_timer_wake_duration_sensitivity(
-            results_by_scenario, constants, sleep_ma, divider_drain_ma, timer_wake_durations,
+            results_by_scenario, constants, custom_sleep_ma, divider_drain_ma, timer_wake_durations,
         ))
     return 0
 
