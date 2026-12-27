@@ -17,10 +17,12 @@ Coverage (explicit phrases only, no prose inference):
         phrases in PIN_CLAIMS plus the pin table rows. Other GPIO<n> mentions are listed
         as "unchecked" and only required to be a real firmware pin.
   consts: LIGHT_SERVO_REST_ANGLE, LIGHT_PRESS_DELTA_DEG, LIGHT_PUSH_HOLD_MS,
-        LIGHT_UPPER_PRESS_SIGN, TIMER_WAKEUP_US (hours), bench pressDelta.
+        LIGHT_UPPER_PRESS_SIGN, TIMER_WAKEUP_US (hours), bench pressDelta and CYCLE_MS (seconds).
   bench: SERVO_PIN, REST_ANGLE, pressDelta, HOLD_MS, STEP_MS_PER_DEG must
         match their production counterparts in firmware/door_lock.ino.
         An intentional difference declares both the bench and production values.
+        CYCLE_MS and TIMER_WAKEUP_US are compared in milliseconds. The checker
+        also recognises the bench press guard and the production timer registration.
   svg:  docs/assets/bench-wiring.svg GPIO labels must be pins that
         BENCH_WIRING.md verifiably uses; label-to-role layout is NOT parsed.
 Excluded (see EXCLUDED, each must still match or it is reported stale):
@@ -67,6 +69,7 @@ BENCH_CONSTS = (
     ("pressDelta", "LIGHT_PRESS_DELTA_DEG", (11, 12)),  # lower U6 tuning start
     ("HOLD_MS", "LIGHT_PUSH_HOLD_MS", None),
     ("STEP_MS_PER_DEG", "LIGHT_SWEEP_STEP_MS", None),
+    ("CYCLE_MS", "TIMER_WAKEUP_MS", (4_000, 21_600_000)),  # auto-press vs deep-sleep timer
 )
 # (label, regex with group 1 = number, firmware value key)
 CONST_CLAIMS = (
@@ -78,6 +81,7 @@ CONST_CLAIMS = (
     ("timer hours", r"\b(\d+) h timer", "TIMER_H"),
     ("timer hours", r"production \((\d+) h\)", "TIMER_H"),
     ("bench swing", r"bench default is (\d+) deg", "BENCH_DELTA"),
+    ("bench cycle seconds", r"presses, alternating A and B, every ([\d.]+) s\b", "BENCH_CYCLE_S"),
 )
 
 
@@ -103,8 +107,13 @@ def read(root, rel):
         raise Setup(f"{rel}: cannot read ({e.strerror})")
 
 
+def sketch_code(root, rel):
+    return re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: " " + "\n" * m[0].count("\n"),
+                  read(root, rel), flags=re.S)
+
+
 def firmware(root):
-    src = re.sub(r"//[^\n]*", "", read(root, FW))
+    src = sketch_code(root, FW)
     consts = dict(re.findall(r"static const \w+ (\w+)\s*=\s*([^;]+);", src))
     firmware_pins = {n for n in consts if n.startswith("PIN_")}
     unregistered, stale = sorted(firmware_pins - set(PIN_CLAIMS)), sorted(set(PIN_CLAIMS) - firmware_pins)
@@ -119,29 +128,35 @@ def firmware(root):
         vals[name] = num(consts[name])
     vals["HOLD_S"] = vals["LIGHT_PUSH_HOLD_MS"] / 1000
     vals["TIMER_H"] = vals["TIMER_WAKEUP_US"] / 3_600_000_000
-    bench = bench_constants(root)
-    for name, _, _ in BENCH_CONSTS:
-        if name not in bench:
-            raise Setup(f"{BENCH}: {name} not found")
-        num(bench[name][0])
-    vals["BENCH_DELTA"] = num(bench["pressDelta"][0])
+    vals["TIMER_WAKEUP_MS"] = vals["TIMER_WAKEUP_US"] / 1000
+    if not re.search(r"\besp_sleep_enable_timer_wakeup\s*\(\s*TIMER_WAKEUP_US\s*\)\s*;", src):
+        raise Setup(f"{FW}: expected deep-sleep timer registration with TIMER_WAKEUP_US")
     return vals
 
 
 def bench_constants(root):
     """Bench sketch constant -> (expression, line number), ignoring comments."""
-    found = {}
-    for no, line in enumerate(read(root, BENCH).splitlines(), 1):
-        code = re.sub(r"//[^\n]*", "", line)
-        m = re.search(r"\bstatic\s+(?:const\s+)?(?:unsigned\s+)?\w+\s+(\w+)\s*=\s*([^;]+);", code)
+    src = sketch_code(root, BENCH)
+    bench = {}
+    for no, line in enumerate(src.splitlines(), 1):
+        m = re.search(r"\bstatic\s+(?:const\s+)?(?:unsigned\s+)?\w+\s+(\w+)\s*=\s*([^;]+);", line)
         if m:
-            found[m.group(1)] = (m.group(2).strip(), no)
-    return found
+            bench[m.group(1)] = (m.group(2).strip(), no)
+    for name, _, _ in BENCH_CONSTS:
+        if name not in bench:
+            raise Setup(f"{BENCH}: {name} not found")
+        num(bench[name][0])
+    if not re.search(r"\bif\s*\(\s*millis\s*\(\s*\)\s*-\s*last\s*>=\s*CYCLE_MS\s*\)\s*\{"
+                     r"\s*last\s*=\s*millis\s*\(\s*\)\s*;\s*press\s*\(\s*nextIsA\s*\)\s*;", src):
+        raise Setup(f"{BENCH}: expected automatic press guarded by CYCLE_MS")
+    return bench
 
 
 def check(root):
     vals = firmware(root)
     bench = bench_constants(root)
+    vals["BENCH_DELTA"] = num(bench["pressDelta"][0])
+    vals["BENCH_CYCLE_S"] = num(bench["CYCLE_MS"][0]) / 1000
     pins = {int(vals[n]): n for n in PIN_CLAIMS}
     errors, notes, found = [], [], set()
     wiring_pins, claimed_pins = set(), set()

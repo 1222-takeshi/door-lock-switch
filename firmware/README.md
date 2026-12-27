@@ -174,7 +174,15 @@ claims in `README.md`, `docs/BENCH_WIRING.md`, `docs/BENCH_QUICKSTART.md` and th
   must be a real pin. The SVG's `GPIO<n>` labels must be pins BENCH_WIRING.md
   uses; its layout (which label sits on which wire) is not parsed.
 - **Constants**: light rest angle, swing, hold time, upper-press sign, the 6 h
-  timer and the bench sketch's default swing, from their stated phrases.
+  timer, and the bench sketch's default swing and auto-cycle interval, from
+  their stated phrases.
+- **Declared bench differences**: the bench starts at 11 degrees of swing
+  while production uses 12 degrees. The bench schedules a servo press every
+  4 s (`CYCLE_MS`), while production deep-sleeps and wakes on external inputs
+  or its 6 h timer (`TIMER_WAKEUP_US`) for periodic checks. The checker verifies
+  the bench press guard and production timer registration and compares the
+  intervals in milliseconds. For each declared difference, production must
+  retain its declared value and the bench may use either declared value.
 - **Not covered**: prose without a registered phrase, the temporary 60 s build
   (a `tools/bench.sh` override), and `LIGHT_SWITCH.md`, `THUMB_TURN_STUDY.md`,
   `PLAN.md`, `ASSEMBLY.md`, `POWER_BUDGET.md`, `README.ja.md` (design studies,
