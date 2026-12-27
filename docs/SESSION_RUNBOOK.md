@@ -674,6 +674,7 @@ after STOP.
 - [Unmitigated Monte Carlo distribution (#351)](BENCH_TOOLS.md#bench-setup-commands) reports a median modeled full-press swing of 15.10° across reachable draws.
 - [Mitigated Monte Carlo variant (#354)](BENCH_TOOLS.md#bench-setup-commands) applies bracket seating cancellation to the same draws, with 39.73% in the tuning window and a median modeled full-press swing of 12.97° across reachable draws.
 - [Servo horn torsional flex sweep (#362)](OFFSET_MITIGATION.md#servo-horn-torsional-flex-issue-362) shows how each degree of modeled horn twist reduces effective swing and full-press margin by one degree and adds one degree of commanded swing to reach full press, while the first-touch threshold and margin stay fixed.
+- [Asymmetric pad radius sweep (#370)](OFFSET_MITIGATION.md#asymmetric-pad-radius-issue-370) shows how lengthening one modeled pad radius reduces its flat and out-tilted rest clearances, first-touch swing, and required swing (and shortening it increases all four) while leaving the nominal pad unchanged.
 
 ### Exit evidence
 
