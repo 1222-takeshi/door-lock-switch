@@ -323,6 +323,38 @@ tool counts it as unreachable and reports the range among the reachable samples.
 | 0.75 | 3.69–25.97 | 8.99–13.12 |
 | 1 | 3.12–27.18 | 8.34–13.86 |
 
+## Seating-cancellation fraction sweep (Issue #400)
+
+```sh
+python3 tools/arm_sensitivity.py --seating-fraction-sweep
+```
+
+The 0%, 25%, 50%, 75% and 100% cancellation fractions are stated analysis
+inputs, not measurements. Each fraction evaluates the same 81-row `#207` grid
+(shaft-offset delta `{-1, 0, +1} mm`, foam tape `{0, 0.5, 1} mm`, print
+Y-tolerance `{-0.5, 0, +0.5} mm`, torque scale `{0.8, 1, 1.2}`) with zero
+rest-angle offset and the nominal 1.75 mm press depth target from the 11°
+reference swing. In each row, per-unit seating adjustment removes fraction `f`
+of the starting shaft displacement `dx = -shaft_off + foam + print`, leaving
+residual displacement `(1 - f) * dx`.
+
+| Cancellation input (%) | Required swing range (deg) | In 11–15 deg window |
+|---:|---:|---:|
+| 0 | 5.47–22.70 | 27/81 (33.33%) |
+| 25 | 6.79–19.31 | 39/81 (48.15%) |
+| 50 | 8.15–16.30 | 51/81 (62.96%) |
+| 75 | 9.55–13.55 | 60/81 (74.07%) |
+| 100 | 11.00–11.00 | 81/81 (100.00%) |
+
+0% matches the unmitigated `#207` baseline grid and 100% matches `#216` full
+seating cancellation. At 75% cancellation, all 60 rows with non-negative
+starting displacement lie inside the existing 11–15° tuning window while the
+21 negative-displacement rows sit between 9.55° and 10.51°. In-window counts
+use unrounded required swings. Use `--seating-fractions FRACTION,...` to
+supply other analysis inputs from 0 to 1 (for example, `0,0.5,1`) and
+`--swing DEG` to change the nominal press-depth target up to the nominal
+spoke angle.
+
 ## Wall plate protrusion (Issue #280)
 
 ```sh

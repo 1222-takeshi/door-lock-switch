@@ -30,8 +30,8 @@ def parse_sweep_table(text):
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
                         "travel scale (x)", "torque scale (x)", "arm flex (deg)",
-                        "horn twist (deg)", "lag (%)", "pivot offset (mm)",
-                        "vertical offset (mm)", "dome height (mm)",
+                        "horn twist (deg)", "lag (%)", "cancellation (%)",
+                        "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
                         "elapsed (months)", "radius diff (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
@@ -1015,6 +1015,122 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout, expected.stdout)
                 self.assertEqual(out.stderr, expected.stderr)
+
+    def test_seating_fraction_sweep_default_grid(self):
+        out = run("--seating-fraction-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("descriptive analysis", text)
+        self.assertIn("analysis inputs, not measurements", text)
+        self.assertIn("default 81-row #207 grid", text)
+        self.assertIn("1.75 mm", text)
+        self.assertIn("#216 full seating cancellation", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["0", "5.47 to 22.70", "27/81 (33.33%)"],
+            ["25", "6.79 to 19.31", "39/81 (48.15%)"],
+            ["50", "8.15 to 16.30", "51/81 (62.96%)"],
+            ["75", "9.55 to 13.55", "60/81 (74.07%)"],
+            ["100", "11.00 to 11.00", "81/81 (100.00%)"],
+        ])
+        # 0% matches the unmitigated #207 baseline grid.
+        baseline = parse_sweep_table(run("--sweep").stdout)
+        baseline_swings = [float(row[7]) for row in baseline]
+        baseline_in = sum(1 for row in baseline if row[8] == "yes")
+        self.assertEqual(rows[0][1], f"{min(baseline_swings):.2f} to {max(baseline_swings):.2f}")
+        self.assertEqual(rows[0][2], f"{baseline_in}/81 ({baseline_in / 81:.2%})")
+        # 100% matches zero-tilt #216 full seating cancellation.
+        pad_tilt_zero = parse_sweep_table(run("--pad-tilt-sweep").stdout)[0]
+        self.assertEqual(rows[-1][1], pad_tilt_zero[-1])
+
+    def test_seating_fraction_sweep_custom_fractions_swing_and_unreachable(self):
+        out = run("--seating-fraction-sweep", "--seating-fractions", "-0,0.125,0.5,0.9999999,1",
+                  "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual([row[0] for row in rows], ["0", "12.5", "50", "99.99999", "100"])
+        self.assertEqual(rows[0], ["0", "6.35 to 24.20", "27/81 (33.33%)"])
+        self.assertEqual(rows[2], ["50", "9.08 to 17.47", "51/81 (62.96%)"])
+        self.assertEqual(rows[4], ["100", "12.00 to 12.00", "81/81 (100.00%)"])
+
+        # Deeper target swing makes positive-displacement rows unreachable below 100%.
+        deep = run("--seating-fraction-sweep", "--seating-fractions", "0,0.5,1", "--swing", "45")
+        self.assertEqual(deep.returncode, 0, deep.stderr)
+        self.assertEqual(parse_sweep_table(deep.stdout), [
+            ["0", "25.44 to 45.00 (48/81 unreachable)", "0/81 (0.00%)"],
+            ["50", "31.20 to 45.00 (48/81 unreachable)", "0/81 (0.00%)"],
+            ["100", "45.00 to 45.00", "0/81 (0.00%)"],
+        ])
+
+    def test_seating_fraction_sweep_rejects_invalid_inputs(self):
+        mode = "--seating-fraction-sweep"
+        fractions = "--seating-fractions"
+        cases = [
+            (fractions, "0.5"),
+            (fractions, "0.5", "--sweep"),
+            (fractions, "0.5", "--pad-tilt-sweep"),
+            (mode, "--sweep"),
+            (mode, "--seating-error-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--travel-scale-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--foam-tapes", "0"),
+            (mode, "--print-tols", "0"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend(
+            (mode, fractions, value)
+            for value in (
+                "", "0,", "-0.1", "-0.1,0", "1.1", "1.00000000000000001",
+                "nan", "inf", "-inf", "1e999", "1e-999", "abc",
+            )
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_seating_fraction_options_preserve_seating_error_abbreviations(self):
+        expected = run("--seating-error-sweep")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for option in ("--se", "--sea", "--seat", "--seati", "--seatin", "--seating", "--seating-"):
+            with self.subTest(option=option):
+                out = run(option)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
+
+    def test_sweep_rows_cancel_fraction_matches_cancel_seating(self):
+        mod = load_module()
+        nominal = mod.read_inputs(sweep=True)
+        target_y = mod.front_y(nominal, mod.TUNED_SWING_MIN)
+        args = (nominal, target_y, (-1.0, 0.0, 1.0), (0.0, 0.5, 1.0),
+                (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2))
+        self.assertEqual(
+            mod.sweep_rows(*args, cancel_fraction=0.0),
+            mod.sweep_rows(*args, cancel_seating=False),
+        )
+        self.assertEqual(
+            mod.sweep_rows(*args, cancel_fraction=1.0),
+            mod.sweep_rows(*args, cancel_seating=True),
+        )
+        with self.assertRaises(ValueError):
+            mod.sweep_rows(*args, cancel_seating=True, cancel_fraction=0.5)
+        for bad in (-0.1, 1.1, float("nan"), float("inf")):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    mod.sweep_rows(*args, cancel_fraction=bad)
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")
