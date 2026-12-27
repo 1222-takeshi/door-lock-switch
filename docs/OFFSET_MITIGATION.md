@@ -212,6 +212,34 @@ python3 tools/arm_sensitivity.py --sweep --swing 11 --shaft-offsets 0 \
   --rest-angle-offsets 0
 ```
 
+## Arm pad felt compression (Issue #261)
+
+```sh
+python3 tools/arm_sensitivity.py --felt-compression-sweep
+```
+
+The sweep applies the same felt thickness to both arm pads. The 2.0 mm
+nominal felt and the 1.5 mm and 1.0 mm compressed cases are analysis inputs.
+The model adds felt thickness to the 5 mm CAD pad disc radius. It holds the
+shaft, spokes, bracket stackup and torque at nominal values. As the felt
+thins, the pad surface moves away from the wall, so both rest clearances
+increase. Thinning bracket foam has the opposite effect on clearance
+because it moves the shaft toward the wall.
+
+| Felt (mm) | Effective pad radius (mm) | Flat rest clearance (mm) | Out-tilted rest clearance (mm) | First touch (deg) | Required swing (deg) | Wall-directed projection (N) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2.0 | 7.00 | 2.62 | 1.42 | 4.60 | 11.00 | 3.80 |
+| 1.5 | 6.50 | 3.12 | 1.92 | 6.33 | 13.02 | 3.60 |
+| 1.0 | 6.00 | 3.62 | 2.42 | 8.13 | 15.17 | 3.38 |
+
+First touch is measured from rest to the out-tilted half. Required swing
+reaches the same 1.75 mm target press depth in each row. Use `--swing DEG`
+to set the target depth from a different swing with nominal felt. The
+wall-directed projection is `T/R * sin(phi)` at the required swing, where
+`R` is the spoke length and `phi` is the spoke angle from the wall-pointing
+direction. Thinner felt requires more swing, which reduces `phi` and the
+projection.
+
 ## Rest-angle seating error (Issue #247)
 
 The arm is rotated on the horn at servo rest while shaft offset, foam, print

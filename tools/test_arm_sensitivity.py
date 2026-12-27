@@ -18,7 +18,7 @@ def parse_sweep_table(text):
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case") or set(cells[0]) == {"-"}:
+        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -273,6 +273,26 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertEqual(rows[0][-1], "45.00 to 45.00")
         self.assertEqual(rows[-1][-1], "31.69 to 31.69 (81/162 unreachable)")
 
+    def test_felt_compression_at_nominal_geometry(self):
+        out = run("--felt-compression-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        self.assertIn("at the required swing", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["2.00", "7.00", "2.62", "1.42", "4.60", "11.00", "3.80"],
+            ["1.50", "6.50", "3.12", "1.92", "6.33", "13.02", "3.60"],
+            ["1.00", "6.00", "3.62", "2.42", "8.13", "15.17", "3.38"],
+        ])
+
+    def test_felt_compression_with_unreachable_target(self):
+        out = run("--felt-compression-sweep", "--swing", "45")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual([row[4:] for row in rows], [
+            ["4.60", "45.00", "0.00"], ["6.33", "n/a", "n/a"], ["8.13", "n/a", "n/a"],
+        ])
+
     def test_inverse_tuning_reports_each_study_case(self):
         out = run("--inverse-tuning")
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -318,6 +338,13 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--pad-tilt-sweep", "--delta-deg", "1"),
             ("--pad-tilt-sweep", "--shaft-offsets", "0"),
             ("--pad-tilt-sweep", "--swing", "50"),
+            ("--felt-compression-sweep", "--sweep"),
+            ("--felt-compression-sweep", "--seating-error-sweep"),
+            ("--felt-compression-sweep", "--pad-tilt-sweep"),
+            ("--felt-compression-sweep", "--inverse-tuning"),
+            ("--felt-compression-sweep", "--delta", "1"),
+            ("--felt-compression-sweep", "--foam-tapes", "1"),
+            ("--felt-compression-sweep", "--swing", "50"),
             ("--inverse-tuning", "--sweep"),
             ("--inverse-tuning", "--seating-error-sweep"),
             ("--inverse-tuning", "--pad-tilt-sweep"),
