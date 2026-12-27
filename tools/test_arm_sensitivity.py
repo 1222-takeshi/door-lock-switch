@@ -18,7 +18,7 @@ def parse_sweep_table(text):
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)") or set(cells[0]) == {"-"}:
+        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -273,6 +273,35 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertEqual(rows[0][-1], "45.00 to 45.00")
         self.assertEqual(rows[-1][-1], "31.69 to 31.69 (81/162 unreachable)")
 
+    def test_inverse_tuning_reports_each_study_case(self):
+        out = run("--inverse-tuning")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("LIGHT_PRESS_DELTA_DEG", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        by_case = {}
+        for case, *row in parse_sweep_table(out.stdout):
+            by_case.setdefault(case, []).append(row)
+
+        baseline = parse_sweep_table(run("--sweep").stdout)
+        expected = []
+        for row in baseline:
+            touch, full_press = map(float, row[6:8])
+            deltas = [str(delta) for delta in range(11, 16) if delta >= max(touch, full_press)]
+            expected.append([*row[:4], ", ".join(deltas) or "none"])
+        self.assertEqual(len(expected), 81)
+        self.assertEqual(by_case.pop("Variation grid"), expected)
+        self.assertEqual(by_case.pop("Nominal"), [["0", "0", "0", "1", "11, 12, 13, 14, 15"]])
+        self.assertEqual(by_case.pop("Full seating cancellation"), [
+            [shaft, foam, print_tol, "1", "11, 12, 13, 14, 15"]
+            for shaft in ("-1", "+1") for foam in ("0", "1") for print_tol in ("-0.5", "+0.5")
+        ])
+        self.assertEqual(by_case.pop("Foam ageing"), [
+            ["0", "1", "0", "1", "none"],
+            ["0", "0.5", "0", "1", "14, 15"],
+            ["0", "0.25", "0", "1", "12, 13, 14, 15"],
+        ])
+        self.assertEqual(by_case, {})
+
     def test_sweep_invalid_options(self):
         cases = (
             ("--shaft-offsets", "0"),                  # missing --sweep
@@ -289,6 +318,12 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--pad-tilt-sweep", "--delta-deg", "1"),
             ("--pad-tilt-sweep", "--shaft-offsets", "0"),
             ("--pad-tilt-sweep", "--swing", "50"),
+            ("--inverse-tuning", "--sweep"),
+            ("--inverse-tuning", "--seating-error-sweep"),
+            ("--inverse-tuning", "--pad-tilt-sweep"),
+            ("--inverse-tuning", "--delta", "1"),
+            ("--inverse-tuning", "--shaft-offsets", "0"),
+            ("--inverse-tuning", "--swing", "12"),
             ("--sweep", "--delta", "1"),               # single-input option in sweep mode
             ("--sweep", "--delta-deg", "1"),           # single-input option in sweep mode
             ("--sweep", "--swing", "50"),              # exceeds nominal spoke_angle 45

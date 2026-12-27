@@ -7,6 +7,7 @@
       [--rest-angle-offsets DEG,...]
   python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --inverse-tuning
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -441,6 +442,40 @@ def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_sc
     print("\nMeasure the real servo, arm, felt, tape and mounting; this is not a measurement.")
 
 
+def print_inverse_tuning(nominal, shaft_offsets, foam_tapes, print_tols, torque_scales):
+    target_y = front_y(nominal, TUNED_SWING_MIN)
+    grid = sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales)
+    nominal_rows = sweep_rows(nominal, target_y, (0,), (0,), (0,), (1,))
+    cancelled_corners = sweep_rows(nominal, target_y,
+                                   (shaft_offsets[0], shaft_offsets[-1]),
+                                   (foam_tapes[0], foam_tapes[-1]),
+                                   (print_tols[0], print_tols[-1]), (1,),
+                                   cancel_seating=True)
+    aged_foam = sweep_rows(nominal, target_y, (0,), (1, 0.5, 0.25), (0,), (1,))
+    cases = (("Variation grid", grid), ("Nominal", nominal_rows),
+             ("Full seating cancellation", cancelled_corners), ("Foam ageing", aged_foam))
+    candidates = range(int(TUNED_SWING_MIN), int(TUNED_SWING_MAX) + 1)
+    table_rows = []
+    for case, rows in cases:
+        for row in rows:
+            touch, full_press = row["touch_swing"], row["req_swing"]
+            deltas = [str(delta) for delta in candidates
+                      if touch is not None and full_press is not None
+                      and delta - touch >= 0 and delta - full_press >= 0]
+            table_rows.append((case, _fmt_signed(row["shaft_offset"]), f"{row['foam_tape']:g}",
+                               _fmt_signed(row["print_tol"]), f"{row['torque_scale']:g}",
+                               ", ".join(deltas) or "none"))
+
+    print("Inverse bench tuning margins (descriptive analysis).")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"at the nominal {TUNED_SWING_MIN:g} deg swing. All cases use zero rest-angle offset.")
+    print(f"Each row lists integer deltas from {TUNED_SWING_MIN:g} to {TUNED_SWING_MAX:g} deg "
+          "with non-negative first-touch and full-press margins before rounding.")
+    print("Full seating cancellation shows the original corner inputs before adjustment.\n")
+    print_table(("Case", "shaft_off (mm)", "foam (mm)", "print (mm)", "torque (x)",
+                 "LIGHT_PRESS_DELTA_DEG"), table_rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
@@ -452,6 +487,8 @@ def main(argv=None):
                         help="sweep nominal arm seating error from -3 to +3 deg in 1 deg steps")
     parser.add_argument("--pad-tilt-sweep", action="store_true",
                         help="compare adhesive pad tilt across the default sweep grid with and without seating cancellation")
+    parser.add_argument("--inverse-tuning", action="store_true",
+                        help="list integer swing settings with both bench tuning margins non-negative")
     parser.add_argument("--shaft-offsets", default=None,
                         help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
     parser.add_argument("--foam-tapes", default=None,
@@ -481,14 +518,20 @@ def main(argv=None):
                                or args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --pad-tilt-sweep cannot be combined with --sweep, --seating-error-sweep, "
                        "or --delta/--delta-deg\n")
+    if args.inverse_tuning and (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep
+                                or args.delta is not None or args.delta_deg is not None):
+        parser.exit(2, "INVALID: --inverse-tuning is a standalone study mode\n")
 
     swing = positive(args.swing, "--swing", parser)
+    if args.inverse_tuning and swing != TUNED_SWING_MIN:
+        parser.exit(2, f"INVALID: --inverse-tuning uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
+    sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning
     try:
-        nominal = read_inputs(sweep=args.sweep or args.pad_tilt_sweep, pad_tilt=args.pad_tilt_sweep)
+        nominal = read_inputs(sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep)
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
-    if (args.sweep or args.seating_error_sweep or args.pad_tilt_sweep) and swing > nominal["spoke_angle"]:
+    if (sweep_mode or args.seating_error_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.seating_error_sweep:
         try:
@@ -497,7 +540,7 @@ def main(argv=None):
             parser.exit(2, f"INVALID: {error}\n")
         return 0
 
-    if args.sweep or args.pad_tilt_sweep:
+    if sweep_mode:
         shaft_offsets = parse_number_list(
             DEFAULT_SHAFT_OFFSETS if args.shaft_offsets is None else args.shaft_offsets,
             "--shaft-offsets", parser, allow_negative=True, allow_zero=True,
@@ -521,6 +564,8 @@ def main(argv=None):
         try:
             if args.pad_tilt_sweep:
                 print_pad_tilt_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales)
+            elif args.inverse_tuning:
+                print_inverse_tuning(nominal, shaft_offsets, foam_tapes, print_tols, torque_scales)
             else:
                 print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
                             rest_angle_offsets, show_rest=args.rest_angle_offsets is not None)

@@ -65,6 +65,16 @@ and the sweep commands below for the corner and foam cases. The table uses
 the unrounded thresholds from `sweep_rows` with the target held at the nominal
 11 deg swing for every candidate.
 
+### Inverse tuning view (Issue #258)
+
+Run `python3 tools/arm_sensitivity.py --inverse-tuning` to list the integer
+`LIGHT_PRESS_DELTA_DEG` values from 11 to 15 with non-negative first-touch
+and full-press margins for each of the 81 grid rows. The report also lists
+the nominal case, the eight corners after full seating cancellation, and
+the three foam-ageing cases. It uses the same unrounded thresholds and
+fixed target depth as the table above. `none` means no candidate has both
+margins non-negative.
+
 ## Option 1 - tape/shim thickness selection (existing `--foam-tapes`)
 
 Each fixed thickness gives 27 rows across shaft offset, print tolerance and
