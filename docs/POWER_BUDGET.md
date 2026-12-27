@@ -216,6 +216,21 @@ the firmware timer rate, zero notifications and zero lock cycles). Each extra
 cycle uses the placeholder light-press cost parsed from the firmware. The table
 uses the report's sleep, divider and self-discharge inputs at nominal capacity.
 
+### Notification cadence estimate (#303)
+
+Run `python3 tools/battery_lifecycle.py --usage-patterns --notification-cadence`
+to show the cadence estimate alongside the usage patterns. The cadence table
+uses moderate use (4 light presses per day, the firmware timer rate and zero
+lock cycles) and the report's sleep, divider and self-discharge inputs at
+nominal capacity. It shows both profiles at 0, 1, 4 and 24 assumed notification
+attempts per day.
+
+Added drain is the assumed attempts per day multiplied by the placeholder
+`MAH_PER_NOTIFY` cost parsed from the firmware. The lifecycle replay applies
+this drain starting on the day the pack reaches Low. The zero-attempt row
+matches the moderate-use baseline. Days to Low stay the same across cadences,
+and the table shows how many days earlier Replace is estimated to occur.
+
 ## Notes
 
 - If a light press browns out the ESP32 on the bench supply, record

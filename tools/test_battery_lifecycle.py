@@ -948,6 +948,46 @@ int main() {
         days = [bl.simulate_lifecycle(profile, scenario, constants) for profile in (constants.alkaline, nimh)]
         self.assertIn("10 | 20 | " + " | ".join(f"{r.days_to_low} / {r.days_to_replace}" for r in days), table)
 
+    def test_cli_notification_cadence_preserves_the_report_and_shows_day_shifts(self):
+        args = ("--usage-patterns", "--weekly-rhythm", "--held-button-drain")
+        baseline = run_cli(*args)
+        cadence = run_cli(*args, "--notification-cadence")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(cadence.returncode, 0, cadence.stderr)
+        report, table = cadence.stdout.split("\nNotification cadence", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("based on placeholder event costs", table)
+        self.assertIn("starting on the day the estimator reaches Low", table)
+        self.assertIn("Moderate use (4 presses/day, notify off) | 429 / 608 | 408 / 577", report)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Assumed attempts/day | Added drain once Low/Replace (mAh/day) | Alkaline AA x4 | NiMH AA x5",
+            "0 | 0 | 429 / 608 (+0 / +0) | 408 / 577 (+0 / +0)",
+            "1 | 1.5 | 429 / 545 (+0 / -63) | 408 / 518 (+0 / -59)",
+            "4 | 6 | 429 / 486 (+0 / -122) | 408 / 462 (+0 / -115)",
+            "24 | 36 | 429 / 441 (+0 / -167) | 408 / 420 (+0 / -157)",
+        ])
+
+    def test_cli_notification_cadence_uses_parsed_cost_and_both_configured_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_NOTIFY\s*=\s*)[\d.]+f", r"\g<1>2.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            result = run_cli("--root", tmp, "--profile", "alkaline", "--sleep-ma", "0.2",
+                             "--divider-drain-ma", "0.05", "--nimh-self-discharge-pct-per-month", "1.25",
+                             "--light-presses", "0", "--timer-wakes", "0", "--notifications", "5",
+                             "--notification-cadence")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, table = result.stdout.split("\nNotification cadence", 1)
+        self.assertIn("Each assumed attempt adds 2 mAh", table)
+        self.assertIn("0 | 0 | 137 / 194 (+0 / +0) | 119 / 169 (+0 / +0)", table)
+        self.assertIn("24 | 48 | 137 / 145 (+0 / -49) | 119 / 127 (+0 / -42)", table)
+
     def test_divider_ratio_error_reports_voltage_and_day_shifts(self):
         args = ("--light-presses", "4", "--sleep-ma", "0.2")
         option = "--divider-ratio-error-pct"
