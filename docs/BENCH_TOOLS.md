@@ -117,6 +117,13 @@ to report scaled torque, tangential pad force and wall-directed force
 projection at nominal geometry for illustrative servo torque scales.
 See the [servo torque scale study](OFFSET_MITIGATION.md#servo-torque-scale-issue-300).
 
+Run `python3 tools/arm_sensitivity.py --worst-corner` to compare nominal,
+adverse and favourable reach across the studied shaft offset, foam thickness,
+felt compression, pad tilt, plate protrusion and rest-angle error. The table
+reports required swing and both [bench tuning margins](OFFSET_MITIGATION.md#bench-tuning-margins-issue-235)
+at the nominal 11° swing. The corners use the two edges of the 1° pad tilt
+without seating cancellation. `n/a` indicates an unreachable threshold.
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print

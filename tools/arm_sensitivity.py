@@ -14,6 +14,7 @@
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
+  python3 tools/arm_sensitivity.py --worst-corner
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -109,6 +110,7 @@ DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
+COMPRESSED_FELT_THICKNESSES = (1.5, 1.0)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
@@ -392,14 +394,18 @@ def swing_range(rows):
     return span
 
 
-def print_pad_tilt_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales):
-    pad_height = nominal["pad_h"]
+def pad_tilt_edge_shift(pad_height, tilt):
     if not isfinite(pad_height) or pad_height <= 0:
         raise ValueError("pad_h must be finite and positive")
+    return pad_height / 2 * tan(radians(tilt))
+
+
+def print_pad_tilt_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales):
+    pad_height = nominal["pad_h"]
     target_y = front_y(nominal, swing)
     table_rows = []
     for tilt in PAD_TILTS:
-        edge_shift = pad_height / 2 * tan(radians(tilt))
+        edge_shift = pad_tilt_edge_shift(pad_height, tilt)
         offsets = (-edge_shift, edge_shift) if tilt else (0.0,)
         ranges = []
         for cancel_seating in (False, True):
@@ -530,7 +536,7 @@ def print_inverse_tuning(nominal, shaft_offsets, foam_tapes, print_tols, torque_
 def print_felt_compression_sweep(nominal, swing):
     target_y = front_y(nominal, swing)
     table_rows = []
-    for felt in (nominal["felt"], 1.5, 1.0):
+    for felt in (nominal["felt"], *COMPRESSED_FELT_THICKNESSES):
         varied = dict(nominal, felt=felt)
         row, = sweep_rows(varied, target_y, (0,), (0,), (0,), (1,))
         table_rows.append(tuple(map(_fmt_num, (
@@ -573,6 +579,48 @@ def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
           "n/a means the face or target is unreachable in this geometry.\n")
     print_table(("plate offset (mm)", "rest flat (mm)", "rest tilted (mm)",
                  "first touch (deg)", "required swing (deg)"), table_rows)
+
+
+def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets):
+    swing = TUNED_SWING_MIN
+    target_y = front_y(nominal, swing)
+    tilt = max(PAD_TILTS)
+    cases = (
+        ("Nominal", 0, 0, nominal["felt"], 0, 0, 0),
+        ("Adverse", min(shaft_offsets), max(foam_tapes), min(COMPRESSED_FELT_THICKNESSES),
+         tilt, min(plate_offsets), max(SEATING_ERRORS)),
+        ("Favourable", max(shaft_offsets), min(foam_tapes), nominal["felt"],
+         -tilt, max(plate_offsets), min(SEATING_ERRORS)),
+    )
+    columns = []
+    for case, shaft, foam, felt, tilt_edge, plate, rest in cases:
+        edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
+        varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
+        # Plate protrusion has the same effect on spacing as shaft offset.
+        row, = sweep_rows(varied, target_y, (shaft + plate,), (foam,), (0,), (1,), (rest,))
+        touch, required = row["touch_swing"], row["req_swing"]
+        columns.append((case, _fmt_signed(shaft), f"{foam:g}", f"{felt:g}",
+                        _fmt_signed(tilt_edge), _fmt_signed(plate), _fmt_signed(rest),
+                        _fmt_num(touch), _fmt_num(required),
+                        _fmt_num(swing - touch if touch is not None else None),
+                        _fmt_num(swing - required if required is not None else None)))
+
+    print("Two-spoke arm worst-case corner summary (descriptive analysis).")
+    print("Corners use studied endpoints for reach. Positive rest-angle error moves the upper pad away "
+          "from the wall; the lower pad has the opposite sign for the same seating error.")
+    print("The pad tilt sign selects the edge: positive adds to shaft distance, negative subtracts. "
+          "There is no seating cancellation; print offset and torque are nominal.")
+    print(f"First touch is at the out-tilted half. Full press targets {TILTED_FACE - target_y:.2f} mm "
+          f"of depth, the nominal depth at {swing:g} deg.")
+    print(f"Margins subtract the threshold swing from {swing:g} deg; negative margins are shortfalls. "
+          "Negative threshold swing means the pad is already past that threshold at rest. "
+          "n/a means the threshold is unreachable.\n")
+    labels = ("Case", "Shaft offset (mm)", "Foam thickness (mm)", "Remaining felt (mm)",
+              "Pad tilt edge (deg)", "Plate protrusion offset (mm)", "Upper rest-angle error (deg)",
+              "First-touch swing (deg)", "Required swing (deg)",
+              "First-touch margin (deg)", "Full-press margin (deg)")
+    headers, *table_rows = zip(labels, *columns)
+    print_table(headers, table_rows)
 
 
 def print_arm_radius_sweep(nominal, swing):
@@ -702,12 +750,22 @@ def main(argv=None):
                              f"(default {DEFAULT_ROCKER_STIFFNESS_SCALES})")
     parser.add_argument("--torque-scale-sweep", action="store_true",
                         help="scale nominal servo torque at nominal geometry and report tangential and wall-directed forces")
+    parser.add_argument("--worst-corner", action="store_true",
+                        help="compare nominal, adverse and favourable reach across studied endpoints")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
     sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
+    if args.worst_corner and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.arm_radius_sweep or args.rocker_stiffness_sweep or args.torque_scale_sweep
+        or sweep_opts_given or args.shaft_offsets is not None or args.plate_offsets is not None
+        or args.rocker_stiffness_scales is not None or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --worst-corner is a standalone study using the existing endpoints\n")
     if args.torque_scale_sweep and (
         args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
         or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
@@ -771,14 +829,26 @@ def main(argv=None):
         parser.exit(2, f"INVALID: --inverse-tuning uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
     sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
     try:
-        nominal = read_inputs(sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep)
+        nominal = read_inputs(sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep or args.worst_corner)
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.arm_radius_sweep
-            or args.rocker_stiffness_sweep or args.torque_scale_sweep) and swing > nominal["spoke_angle"]:
+            or args.rocker_stiffness_sweep or args.torque_scale_sweep
+            or args.worst_corner) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.worst_corner:
+        if swing != TUNED_SWING_MIN:
+            parser.exit(2, f"INVALID: --worst-corner uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
+        shaft_offsets = parse_number_list(DEFAULT_SHAFT_OFFSETS, "--shaft-offsets", parser)
+        foam_tapes = parse_number_list(DEFAULT_FOAM_TAPES, "--foam-tapes", parser)
+        plate_offsets = parse_number_list(DEFAULT_PLATE_OFFSETS, "--plate-offsets", parser)
+        try:
+            print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.torque_scale_sweep:
         scales = parse_number_list(
             DEFAULT_TORQUE_SCALE_SWEEP if args.torque_scales is None else args.torque_scales,

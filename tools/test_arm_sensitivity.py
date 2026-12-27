@@ -27,6 +27,23 @@ def parse_sweep_table(text):
 
 
 class ArmSensitivityTest(unittest.TestCase):
+    def test_worst_corner_combines_studied_endpoints(self):
+        out = run("--worst-corner")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("n/a means the threshold is unreachable", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["Shaft offset (mm)", "0", "-1", "+1"],
+            ["Foam thickness (mm)", "0", "1", "0"],
+            ["Remaining felt (mm)", "2", "1", "2"],
+            ["Pad tilt edge (deg)", "0", "+1", "-1"],
+            ["Plate protrusion offset (mm)", "0", "-1", "+1"],
+            ["Upper rest-angle error (deg)", "0", "+3", "-3"],
+            ["First-touch swing (deg)", "4.60", "28.43", "-6.87"],
+            ["Required swing (deg)", "11.00", "n/a", "-1.51"],
+            ["First-touch margin (deg)", "6.40", "-17.43", "17.87"],
+            ["Full-press margin (deg)", "0.00", "n/a", "12.51"],
+        ])
+
     def test_documented_nominals(self):
         out = run()
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -520,6 +537,13 @@ class ArmSensitivityTest(unittest.TestCase):
 
     def test_sweep_invalid_options(self):
         cases = (
+            ("--worst-corner", "--sweep"),
+            ("--worst-corner", "--felt-compression-sweep"),
+            ("--worst-corner", "--shaft-offsets", "0"),
+            ("--worst-corner", "--foam-tapes", "0"),
+            ("--worst-corner", "--plate-offsets", "0"),
+            ("--worst-corner", "--rest-angle-offsets", "0"),
+            ("--worst-corner", "--swing", "12"),
             ("--shaft-offsets", "0"),                  # missing --sweep
             ("--foam-tapes", "0"),                     # missing --sweep
             ("--print-tols", "0"),                     # missing --sweep
