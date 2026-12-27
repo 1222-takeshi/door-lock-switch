@@ -224,6 +224,23 @@ injects the wake cause directly and stubs the network API, so timer scheduling
 on the ESP32, real Wi-Fi/TLS and HTTP delivery, and any behavior beyond the
 outgoing calls remain outside this coverage.
 
+The battery-reset host scenarios exercise the lock-button wake through
+`setup()` with the door open. A hold over five seconds clears accumulated
+charge, caches 100%, and flashes the LED five times before sleeping. The
+reset wake leaves the lock-cycle count intact and skips servo power, ADC
+sampling and notification. It waits for release for up to ten seconds after
+the flashes. If the button stays high at the deadline, the sketch still
+sleeps with the lock button armed as a wake source, so it can wake again
+immediately. A subsequent timer wake with the door open refreshes the cached
+percentage from rest voltage and the new timer charge.
+
+The gesture preserves the pending light-press side in RTC memory. After
+simulated RTC loss, the next press defaults to upper. If the upper half is
+already in, that press can miss and the following lower press toggles the
+rocker. The harness uses simulated button timing, wake latches, RTC loss and
+an ideal rocker. Actual ESP32 wake timing and physical switch behavior still
+require bench verification.
+
 Calibration values (curve tables, capacity, per-event mAh costs, thresholds)
 are provisional and must be fitted to measurements. Curves and capacities live
 in `battery_estimator.h`. Per-event costs and thresholds are in the parameter
