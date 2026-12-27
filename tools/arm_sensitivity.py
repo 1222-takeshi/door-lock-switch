@@ -12,6 +12,7 @@
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
+  python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
@@ -104,6 +105,7 @@ DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/un
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
+DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
@@ -144,6 +146,11 @@ def swing_for_front_y(v, target_y):
     if cos_phi < -1.0 or cos_phi > 1.0:
         return None
     return v["spoke_angle"] - degrees(acos(cos_phi))
+
+
+def tangential_force(v, torque_scale=1.0):
+    torque = TORQUE_KG_CM * G * 10  # N mm
+    return torque / v["pad_radius"] * torque_scale
 
 
 def wall_force_projection(v, swing, torque_scale=1.0):
@@ -620,6 +627,33 @@ def print_rocker_stiffness_sweep(nominal, swing, scales):
                  "required swing (deg)", "wall force (N)"), table_rows)
 
 
+def print_torque_scale_sweep(nominal, swing, scales):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --torque-scale-sweep")
+    phi_deg = nominal["spoke_angle"] - swing
+    nominal_torque_n_mm = TORQUE_KG_CM * G * 10
+    table_rows = []
+    for scale in scales:
+        torque_kg_cm = TORQUE_KG_CM * scale
+        f_t = tangential_force(nominal, scale)
+        wall_f = wall_force_projection(nominal, swing, scale)
+        if not (isfinite(torque_kg_cm) and isfinite(f_t) and isfinite(wall_f)):
+            raise ValueError(f"force overflows at torque scale {scale:g}")
+        table_rows.append((f"{scale:g}", *map(_fmt_num, (torque_kg_cm, f_t, wall_f))))
+
+    print("Servo torque scale at nominal geometry (descriptive analysis).")
+    print(f"Nominal configuration: spoke_angle {nominal['spoke_angle']:g} deg, "
+          f"pad_radius {nominal['pad_radius']:g} mm, swing {swing:g} deg (spoke angle phi = {phi_deg:g} deg).")
+    print(f"Each illustrative torque scale multiplies nominal servo torque "
+          f"({TORQUE_KG_CM:g} kg cm = {nominal_torque_n_mm:.0f} N mm); geometry and swing stay fixed.")
+    print("Tangential force is T/R along the arc at the pad centre. "
+          "Wall force is its wall-directed projection (T/R * sin phi), not the contact normal force.")
+    print(f"At nominal torque (scale 1), {discrepancy_note(nominal)}")
+    print("The 2-4 N rocker force estimate remains unverified.\n")
+    print_table(("torque scale (x)", "torque (kg cm)", "tangential force (N)", "wall force (N)"),
+                table_rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
@@ -644,7 +678,9 @@ def main(argv=None):
     parser.add_argument("--print-tols", default=None,
                         help=f"comma-separated print Y-stackup tolerances, mm (default {DEFAULT_PRINT_TOLS})")
     parser.add_argument("--torque-scales", default=None,
-                        help=f"comma-separated servo supply/torque multipliers > 0 (default {DEFAULT_TORQUE_SCALES})")
+                        help="comma-separated servo supply/torque multipliers > 0 "
+                             f"(default {DEFAULT_TORQUE_SCALES} for --sweep, "
+                             f"{DEFAULT_TORQUE_SCALE_SWEEP} for --torque-scale-sweep)")
     parser.add_argument("--rest-angle-offsets", default=None,
                         help="comma-separated offsets from CAD spoke_angle in deg, "
                              "with resulting angles in 0-180 deg "
@@ -660,11 +696,23 @@ def main(argv=None):
     parser.add_argument("--rocker-stiffness-scales",
                         help="comma-separated press-depth multipliers > 0 "
                              f"(default {DEFAULT_ROCKER_STIFFNESS_SCALES})")
+    parser.add_argument("--torque-scale-sweep", action="store_true",
+                        help="scale nominal servo torque at nominal geometry and report tangential and wall-directed forces")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
 
-    sweep_opts_given = any(getattr(args, name) is not None
-                           for name in ("foam_tapes", "print_tols", "torque_scales", "rest_angle_offsets"))
+    sweep_only_opts_given = any(getattr(args, name) is not None
+                                for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
+    sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
+    if args.torque_scale_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.arm_radius_sweep or args.rocker_stiffness_sweep or sweep_only_opts_given
+        or args.shaft_offsets is not None or args.plate_offsets is not None
+        or args.rocker_stiffness_scales is not None
+        or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --torque-scale-sweep is a standalone study mode\n")
     if args.rocker_stiffness_scales is not None and not args.rocker_stiffness_sweep:
         parser.exit(2, "INVALID: --rocker-stiffness-scales requires --rocker-stiffness-sweep\n")
     if args.rocker_stiffness_sweep and (
@@ -688,7 +736,11 @@ def main(argv=None):
         or args.shaft_offsets is not None or args.delta is not None or args.delta_deg is not None
     ):
         parser.exit(2, "INVALID: --plate-protrusion-sweep is a standalone study mode\n")
-    if not args.sweep and (sweep_opts_given or (args.shaft_offsets is not None and not args.spline_offset_sweep)):
+    if not args.sweep and (
+        sweep_only_opts_given
+        or (args.torque_scales is not None and not args.torque_scale_sweep)
+        or (args.shaft_offsets is not None and not args.spline_offset_sweep)
+    ):
         parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales/"
                        "--rest-angle-offsets require --sweep\n")
     if args.sweep and (args.delta is not None or args.delta_deg is not None):
@@ -721,8 +773,18 @@ def main(argv=None):
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.arm_radius_sweep
-            or args.rocker_stiffness_sweep) and swing > nominal["spoke_angle"]:
+            or args.rocker_stiffness_sweep or args.torque_scale_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.torque_scale_sweep:
+        scales = parse_number_list(
+            DEFAULT_TORQUE_SCALE_SWEEP if args.torque_scales is None else args.torque_scales,
+            "--torque-scales", parser, allow_negative=False, allow_zero=False,
+        )
+        try:
+            print_torque_scale_sweep(nominal, swing, scales)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.rocker_stiffness_sweep:
         scales = parse_number_list(
             DEFAULT_ROCKER_STIFFNESS_SCALES if args.rocker_stiffness_scales is None else args.rocker_stiffness_scales,
