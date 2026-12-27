@@ -102,6 +102,12 @@ Positive protrusion shifts the whole servo assembly toward the rocker in
 the model, with the same effect on these outputs as a positive shaft-offset
 delta. See the [wall plate protrusion study](OFFSET_MITIGATION.md#wall-plate-protrusion-issue-280).
 
+Run `python3 tools/arm_sensitivity.py --bracket-creep-sweep [--swing DEG] [--creep-months MONTHS,...] [--creep-drifts MM,...]`
+to compare required swing growth and margin changes for hypothetical bracket
+drift away from the wall at nominal geometry. The default analysis inputs
+evaluate 0, 0.5 and 1.0 mm at both 6 and 12 months. See the
+[adhesive bracket creep study](OFFSET_MITIGATION.md#adhesive-bracket-creep-issue-346).
+
 Run `python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]`
 to compare flat and out-tilted rest clearances and first-touch swing for both
 pads at nominal arm geometry. The default analysis inputs are 0, 0.5, 1.0 and
