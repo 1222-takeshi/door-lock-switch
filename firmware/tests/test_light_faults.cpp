@@ -49,17 +49,25 @@ struct WakeTrace {
   float cachedPctAtLockAttach = 0.0f;
   int adcReadsAtLockAttach = 0;
   int ledBlinksAtLockAttach = 0;
+  float chargeAtFirstAdc = -1.0f;
   float chargeAtLoadedAdc = -1.0f;
   float chargeAtRestAdc = -1.0f;
   float chargeAtFirstLedBlink = -1.0f;
   float cachedPctAtFirstLedBlink = -1.0f;
+  int doorSensorReads = 0;
+  float chargeAtDoorSensorRead = -1.0f;
+  float cachedPctAtDoorSensorRead = -1.0f;
+  int adcReadsAtDoorSensorRead = 0;
+  int wifiOffCallsAtDoorSensorRead = 0;
 };
 WakeTrace wakeTrace;
+bool inSetup = false;
 
 int wakeCause = 0;
 uint64_t wakeExt1Status = 0;
 uint64_t ext1Mask = 0;
 int ext1Mode = -1;
+uint64_t timerWakeUs = 0;
 bool lightButtonHeld = false;
 uint32_t lockButtonReleaseMs = 0;
 int batteryAdcMilliVolts = 2700;
@@ -147,7 +155,9 @@ void esp_sleep_enable_ext1_wakeup(uint64_t mask, int mode) {
   ext1Mask = mask;
   ext1Mode = mode;
 }
-void esp_sleep_enable_timer_wakeup(uint64_t) {}
+void esp_sleep_enable_timer_wakeup(uint64_t timeUs) {
+  timerWakeUs = timeUs;
+}
 int esp_sleep_get_wakeup_cause() { return wakeCause; }
 uint64_t esp_sleep_get_ext1_wakeup_status() { return wakeExt1Status; }
 void esp_deep_sleep_start();
@@ -282,6 +292,9 @@ int HTTPClient::POST(String payload) {
 
 int analogReadMilliVolts(int) {
   ++adcReads;
+  if (inSetup && wakeTrace.chargeAtFirstAdc < 0.0f) {
+    wakeTrace.chargeAtFirstAdc = g_consumedMah;
+  }
   if (attached && attachedServoPin == PIN_LOCK_SERVO) {
     if (wakeTrace.chargeAtLoadedAdc < 0.0f) wakeTrace.chargeAtLoadedAdc = g_consumedMah;
     assert(wakeTrace.chargeAtLoadedAdc == g_consumedMah);
@@ -361,6 +374,15 @@ int digitalRead(int pin) {
   if (pin == PIN_LOCK_BUTTON) return nowMs < lockButtonReleaseMs ? HIGH : LOW;
   if (pin == PIN_DOOR_SENSOR) {
     ++doorSensorReads;
+    if (inSetup) {
+      if (wakeTrace.doorSensorReads == 0) {
+        wakeTrace.chargeAtDoorSensorRead = g_consumedMah;
+        wakeTrace.cachedPctAtDoorSensorRead = g_lastBatteryPct;
+        wakeTrace.adcReadsAtDoorSensorRead = adcReads;
+        wakeTrace.wifiOffCallsAtDoorSensorRead = network.modeOffCalls;
+      }
+      ++wakeTrace.doorSensorReads;
+    }
     return doorSensorLevel;
   }
   assert(pin == PIN_LOCK_STATE);
@@ -437,6 +459,11 @@ void startLightWake() {
   wakeExt1Status = lightWakeBit;
 }
 
+struct SetupScope {
+  SetupScope() { inSetup = true; }
+  ~SetupScope() { inSetup = false; }
+};
+
 void runWake() {
   commands.clear();
   wakeTrace = WakeTrace();
@@ -444,7 +471,9 @@ void runWake() {
   railEnabledThisWake = false;
   ext1Mask = 0;
   ext1Mode = -1;
+  timerWakeUs = 0;
   try {
+    SetupScope scope;
     setup();
   } catch (const DeepSleep&) {
     return;
@@ -713,18 +742,31 @@ void runBatteryTimerWake(float restVolts, battery::Level expectedLevel) {
   const int blinksBefore = ledBlinks;
   const bool nextUpper = g_lightNextUpper;
   const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t bootBefore = g_bootCount;
 
   // Inject the wake cause. The host does not model elapsed deep-sleep time.
   wakeCause = ESP_SLEEP_WAKEUP_TIMER;
   wakeExt1Status = 0;
   runWake();
 
-  assert(adcReads > adcBefore && ledBlinks == blinksBefore);
+  assert(g_bootCount == bootBefore + 1);
+  assert(adcReads == adcBefore + 16 && ledBlinks == blinksBefore);
+  assert(wakeTrace.chargeAtFirstAdc == expectedCharge);
+  assert(wakeTrace.doorSensorReads == 1);
+  assert(wakeTrace.chargeAtDoorSensorRead == expectedCharge);
+  assert(wakeTrace.cachedPctAtDoorSensorRead == expectedPct);
+  assert(wakeTrace.adcReadsAtDoorSensorRead == adcBefore + 16);
+  assert(wakeTrace.wifiOffCallsAtDoorSensorRead == 0);
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty());
   assert(g_consumedMah == expectedCharge);
   assert(g_lastBatteryPct == expectedPct);
   assert(batteryLevel(g_lastBatteryPct) == expectedLevel);
   assert(g_lightNextUpper == nextUpper && g_lockCycleCount == lockCyclesBefore);
   assert(!railEnabledThisWake && commands.empty());
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
 }
 
 void testLightPressesAcrossBatteryThresholds() {
@@ -881,6 +923,12 @@ void runLockShortPressWake(uint32_t releaseAfterMs) {
   assert(g_bootCount == bootBefore + 1);
   // Door-open guard skips lock actuation; no battery reset or estimator update.
   assert(!railEnabledThisWake && commands.empty());
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty());
+  assert(wakeTrace.doorSensorReads == 1);
+  assert(wakeTrace.chargeAtFirstAdc < 0.0f);
+  assert(wakeTrace.chargeAtDoorSensorRead == consumedBefore);
+  assert(wakeTrace.cachedPctAtDoorSensorRead == batteryBefore);
+  assert(wakeTrace.adcReadsAtDoorSensorRead == adcBefore);
   assert(g_lockCycleCount == lockCyclesBefore);
   assert(g_consumedMah == consumedBefore);
   assert(g_lastBatteryPct == batteryBefore);
@@ -891,7 +939,48 @@ void runLockShortPressWake(uint32_t releaseAfterMs) {
   assert(wakeCause == 0 && wakeExt1Status == 0);
   assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
   assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
   assertNoNetworkCalls();
+}
+
+void testLockShortPressWithDoorOpenThenTimerWake() {
+  // Pair: lock-button short press while GPIO35 reads open (LOW), followed
+  // directly by a timer wake with the door still open. Both wakes skip lock
+  // actuation and return to deep sleep; Wake 1 adds no charge and Wake 2 adds
+  // MAH_PER_TIMER_WAKE before reading ADC / estimating.
+  for (const uint32_t releaseAfterMs : {0u, 200u, 5000u, 5001u}) {
+    resetFixture();
+    assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+    // Seed prior use so the estimate is charge-limited at the fixture voltage.
+    g_lockCycleCount = 7;
+    const float chargeBefore = activeProfile().capacityMah / 4.0f;
+    g_consumedMah = chargeBefore;
+    runWake();
+    const float bootPct = g_lastBatteryPct;
+    assert(batteryLevel(bootPct) == battery::Level::Ok);
+    assert(g_consumedMah == chargeBefore);
+    const uint32_t bootAfterCold = g_bootCount;
+
+    // Wake 1: lock-button short press with GPIO35 low.
+    // Open-door guard skips lock actuation; no reset, charge, ADC, LED, or Wi-Fi.
+    runLockShortPressWake(releaseAfterMs);
+    assert(g_bootCount == bootAfterCold + 1);
+    assert(g_consumedMah == chargeBefore);
+    assert(g_lastBatteryPct == bootPct);
+
+    // Wake 2: later timer wake with GPIO35 still low.
+    // Timer wake cost lands before ADC/estimate; open-door guard skips lock again.
+    assert(digitalRead(PIN_DOOR_SENSOR) == LOW);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_bootCount == bootAfterCold + 2);
+    assert(g_consumedMah == chargeBefore + MAH_PER_TIMER_WAKE);
+    assert(g_lastBatteryPct < bootPct);
+    assert(g_lockCycleCount == 7);
+    assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+    assertNoNetworkCalls();
+  }
 }
 
 void testLockShortPressWithDoorOpenThenLightPress() {
@@ -1104,6 +1193,7 @@ void runTimerWakeWithNotification(battery::Level expectedLevel, bool connects,
   const int blinksBefore = ledBlinks;
   const bool nextUpper = g_lightNextUpper;
   const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t bootBefore = g_bootCount;
   const uint32_t timeBefore = nowMs;
 
   wakeCause = ESP_SLEEP_WAKEUP_TIMER;
@@ -1112,12 +1202,30 @@ void runTimerWakeWithNotification(battery::Level expectedLevel, bool connects,
 
   const float expectedChargeAfter =
       expectedCharge + (connects ? MAH_PER_NOTIFY : 0.0f);
-  assert(adcReads > adcBefore && ledBlinks == blinksBefore);
+  assert(g_bootCount == bootBefore + 1);
+  assert(adcReads == adcBefore + 16 && ledBlinks == blinksBefore);
+  assert(wakeTrace.chargeAtFirstAdc == expectedCharge);
+  assert(network.chargeAtWifiStart == expectedCharge);
+  assert(network.cachedPctAtWifiStart == expectedPct);
+  if (connects && httpBeginOk) {
+    assert(network.chargeAtPost == expectedCharge);
+    assert(network.cachedPctAtPost == expectedPct);
+  }
+  assert(wakeTrace.doorSensorReads == 1);
+  assert(wakeTrace.chargeAtDoorSensorRead == expectedChargeAfter);
+  assert(wakeTrace.cachedPctAtDoorSensorRead == expectedPct);
+  assert(wakeTrace.adcReadsAtDoorSensorRead == adcBefore + 16);
+  assert(wakeTrace.wifiOffCallsAtDoorSensorRead == 1);
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty());
   assert(g_consumedMah == expectedChargeAfter);
   assert(g_lastBatteryPct == expectedPct);
   assert(batteryLevel(g_lastBatteryPct) == expectedLevel);
   assert(g_lightNextUpper == nextUpper && g_lockCycleCount == lockCyclesBefore);
   assert(!railEnabledThisWake && commands.empty());
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
   const uint32_t elapsed = nowMs - timeBefore;
   if (connects) {
     assert(elapsed < WIFI_TIMEOUT_MS);
@@ -1337,6 +1445,47 @@ void testTimerWakeCrossesBatteryThreshold(float chargeBefore, battery::Level lev
   assert(g_consumedMah == chargeBefore + 0.3f + 1.5f);
 }
 
+void testLockShortPressWithDoorOpenThenTimerWakeCrossing(
+    float chargeBefore, battery::Level levelBefore,
+    battery::Level expectedLevel, bool connects) {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  g_lockCycleCount = 12;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore);
+  assert(g_lastBatteryPct == pctBefore && batteryLevel(pctBefore) == levelBefore);
+  assertNoNetworkCalls();
+
+  // Wake 1: open-door lock short press does not charge, estimate, or notify
+  // even when already at Low with notifications configured.
+  const uint32_t bootAfterCold = g_bootCount;
+  runLockShortPressWake(200);
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+
+  // Wake 2: later timer wake with door still open adds MAH_PER_TIMER_WAKE
+  // before estimating/notifying, charges MAH_PER_NOTIFY only when Wi-Fi
+  // connects, then skips lock actuation on GPIO35 low and returns to sleep.
+  runTimerWakeWithNotification(expectedLevel, connects, connects,
+                               connects ? 200 : 0);
+  if (connects) {
+    assertSuccessfulNotification();
+    assert(g_consumedMah == chargeBefore + MAH_PER_TIMER_WAKE + MAH_PER_NOTIFY);
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+    assert(g_consumedMah == chargeBefore + MAH_PER_TIMER_WAKE);
+  }
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(g_lastBatteryPct < pctBefore);
+  assert(g_lockCycleCount == 12);
+}
+
 void testNotificationAttemptAtLowStubSuccess() {
   reachLowWithLightPresses();
   runTimerWakeWithNotification(battery::Level::Low, true, true, 200);
@@ -1428,6 +1577,38 @@ void testLightCrossesIntoReplaceSameWakeConnectTimeout() {
   assertNextLightPressStillWorks();
 }
 #else
+void testLockShortPressWithDoorOpenThenTimerWakeCrossingDisabled(
+    float chargeBefore, battery::Level levelBefore,
+    battery::Level expectedLevel) {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  g_lockCycleCount = 12;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore);
+  assert(g_lastBatteryPct == pctBefore && batteryLevel(pctBefore) == levelBefore);
+  assertNoNetworkCalls();
+
+  // Wake 1: open-door lock short press skips actuation and leaves charge unchanged.
+  const uint32_t bootAfterCold = g_bootCount;
+  runLockShortPressWake(200);
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+
+  // Wake 2: later timer wake with door still open adds MAH_PER_TIMER_WAKE,
+  // crosses the threshold with notifications disabled, skips lock actuation,
+  // and returns to deep sleep.
+  runBatteryTimerWake(fixtureRestVolts(), expectedLevel);
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(g_consumedMah == chargeBefore + MAH_PER_TIMER_WAKE);
+  assert(g_lastBatteryPct < pctBefore);
+  assert(g_lockCycleCount == 12);
+  assertNoNetworkCalls();
+}
+
 void testNotificationAttemptAtLowDisabled() {
   reachLowWithLightPresses();
   // Shipped default config: the timer wake at Low updates the estimate and
@@ -1476,6 +1657,7 @@ int main() {
   testFirstBootLightWake(HIGH);  // GPIO35 tied high: door closed.
   testTimerWakeWithDoorOpenThenLightPress();
   testTimerWakeThenManualToggleThenLightPress();
+  testLockShortPressWithDoorOpenThenTimerWake();
   testLockShortPressWithDoorOpenThenLightPress();
   testLockShortPressAtLowBatteryThenLightPress();
   testHeldLightButtonAcrossWakes();
@@ -1496,11 +1678,16 @@ int main() {
   // The 2000 mAh pack reaches 40% at 1200 mAh and 15% at 1700 mAh.
   testTimerWakeCrossesBatteryThreshold(1199.875f, battery::Level::Ok, battery::Level::Low);
   testTimerWakeCrossesBatteryThreshold(1699.875f, battery::Level::Low, battery::Level::Replace);
+  testLockShortPressWithDoorOpenThenTimerWakeCrossing(1199.875f, battery::Level::Ok, battery::Level::Low, true);
+  testLockShortPressWithDoorOpenThenTimerWakeCrossing(1699.875f, battery::Level::Low, battery::Level::Replace, true);
+  testLockShortPressWithDoorOpenThenTimerWakeCrossing(1699.875f, battery::Level::Low, battery::Level::Replace, false);
   testLightCrossesIntoReplaceSameWakeNotifySuccess();
   testLightCrossesIntoReplaceSameWakePostFailure();
   testLightCrossesIntoReplaceSameWakeHttpBeginFailure();
   testLightCrossesIntoReplaceSameWakeConnectTimeout();
 #else
+  testLockShortPressWithDoorOpenThenTimerWakeCrossingDisabled(1199.875f, battery::Level::Ok, battery::Level::Low);
+  testLockShortPressWithDoorOpenThenTimerWakeCrossingDisabled(1699.875f, battery::Level::Low, battery::Level::Replace);
   testNotificationAttemptAtLowDisabled();
   testLightCrossesIntoReplaceSameWakeNotifyDisabled();
 #endif
