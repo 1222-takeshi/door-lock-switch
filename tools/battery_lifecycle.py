@@ -3,6 +3,7 @@
   python3 tools/battery_lifecycle.py [--profile {all,alkaline,nimh}] [--sleep-ma MA]
                                      [--divider-drain] [--divider-drain-ma MA]
                                      [--divider-ratio-error-pct PCT] ...
+                                     [--load-collapse-threshold-v V] ...
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
@@ -33,6 +34,10 @@ divider share versus board share. By default (or with a zero component),
 Repeat --divider-ratio-error-pct to compare assumed actual divider ratios
 against the 2.20 design ratio. The optional report uses U5 pack-voltage points
 and a resting-voltage model derived from each profile's discharge curve.
+
+Repeat --load-collapse-threshold-v to compare assumed thresholds in V per cell
+against the firmware default. The optional report uses an illustrative load
+voltage drop and shows both profiles.
 
 --combined-spread compares the main report's nominal result with the U4 grid
 endpoints and the self-discharge and seasonal examples in docs/POWER_BUDGET.md.
@@ -87,6 +92,8 @@ DIVIDER_DESIGN_RATIO = (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM) / DIVIDER_BOTTOM_O
 DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
 # Supply points from the U5 procedure in docs/BENCH_QUICKSTART.md.
 U5_PACK_VOLTS = tuple(map(Decimal, ("4.0", "4.5", "5.0", "5.5", "6.0", "6.6")))
+# Illustrative voltage drop used only by the load-collapse sensitivity analysis.
+ASSUMED_LOAD_DROP_CELL_V = Decimal("0.15")
 SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
 MAX_SELF_DISCHARGE_PCT = Decimal(100)
 DERATING_TEMPERATURES_C = (0, 40)
@@ -477,13 +484,25 @@ def _pack_volts_at_percent(profile, percent):
     return profile.cells * profile.curve[-1].cell_volts
 
 
-def _estimate_from_consumption(profile, consumed, constants, voltage_scale=Decimal(1)):
+def _assumed_loaded_cell_volts(profile, rest_pack_volts):
+    return max(Decimal(0), rest_pack_volts / profile.cells - ASSUMED_LOAD_DROP_CELL_V)
+
+
+def _estimate_from_consumption(profile, consumed, constants, voltage_scale=Decimal(1),
+                               load_collapse_threshold_v=None):
     rest_pack_volts = Decimal(profile.cells) * profile.curve[0].cell_volts
-    # An unbiased or high-reading voltage path cannot limit the modeled count.
-    if voltage_scale < 1:
+    loaded_cell_volts = Decimal(-1)
+    load_min = constants.load_cell_min_v
+    if voltage_scale < 1 or load_collapse_threshold_v is not None:
         by_count = percent_from_consumed_mah(profile, consumed)
-        rest_pack_volts = _pack_volts_at_percent(profile, by_count) * voltage_scale
-    pct = estimate_percent(profile, rest_pack_volts, Decimal(-1), consumed, constants.load_cell_min_v)
+        modeled_rest_volts = _pack_volts_at_percent(profile, by_count)
+        # An unbiased or high-reading voltage path cannot limit the modeled count.
+        if voltage_scale < 1:
+            rest_pack_volts = modeled_rest_volts * voltage_scale
+        if load_collapse_threshold_v is not None:
+            loaded_cell_volts = _assumed_loaded_cell_volts(profile, modeled_rest_volts)
+            load_min = load_collapse_threshold_v
+    pct = estimate_percent(profile, rest_pack_volts, loaded_cell_volts, consumed, load_min)
     return pct, level_from_percent(pct, constants.level_ok_min, constants.level_low_min)
 
 
@@ -499,7 +518,7 @@ def _divider_voltage_scale(error):
 
 
 def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0),
-                       divider_ratio_error_pct=Decimal(0)):
+                       divider_ratio_error_pct=Decimal(0), load_collapse_threshold_v=None):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
     Uses the estimator's coulomb-count path (rest pack voltage at the top of
@@ -511,6 +530,8 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
     temperature derating reduces the usable capacity for the coulomb count.
     With an assumed divider ratio error, the profile curve maps counted
     charge to resting voltage before applying the ratio error.
+    With an assumed load-collapse threshold, the profile curve maps counted
+    charge to the modeled loaded voltage after subtracting a fixed drop.
     """
     for name, raw in (
         ("light_presses_per_day", scenario.light_presses_per_day),
@@ -538,9 +559,12 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
     low_daily = base_daily + notify_daily
 
     def eval_level(consumed):
-        return _estimate_from_consumption(model_profile, consumed, constants, voltage_scale)
+        return _estimate_from_consumption(
+            model_profile, consumed, constants, voltage_scale, load_collapse_threshold_v,
+        )
 
-    if base_daily <= 0 and (voltage_scale >= 1 or eval_level(Decimal(0))[1] == Level.OK):
+    count_only = voltage_scale >= 1 and load_collapse_threshold_v is None
+    if base_daily <= 0 and (count_only or eval_level(Decimal(0))[1] == Level.OK):
         return SimulationResult(
             scenario=scenario,
             profile=profile,
@@ -758,6 +782,13 @@ def _format_transition_days(result):
                       for day in (result.days_to_low, result.days_to_replace))
 
 
+def _format_transition_shift(result, nominal):
+    shifts = ["n/a" if None in (current, base) else f"{current - base:+d}"
+              for current, base in ((result.days_to_low, nominal.days_to_low),
+                                    (result.days_to_replace, nominal.days_to_replace))]
+    return f"{_format_transition_days(result)} ({' / '.join(shifts)})"
+
+
 def _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, errors):
     errors = sorted({Decimal(0), *errors})
     scales = [_divider_voltage_scale(error) for error in errors]
@@ -792,11 +823,49 @@ def _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, 
             for error in errors:
                 result = (simulate_lifecycle(nominal.profile, scenario, constants, divider_ratio_error_pct=error)
                           if error else nominal)
-                shifts = ["n/a" if None in (current, base) else f"{current - base:+d}"
-                          for current, base in ((result.days_to_low, nominal.days_to_low),
-                                                (result.days_to_replace, nominal.days_to_replace))]
-                cells.append(f"{_format_transition_days(result)} ({' / '.join(shifts)})")
+                cells.append(_format_transition_shift(result, nominal))
             lines.append("    " + " | ".join([scenario.name, nominal.profile.label, *cells]))
+    return "\n".join(lines)
+
+
+def _format_load_collapse_sensitivity(scenarios, constants, profiles, thresholds):
+    default = constants.load_cell_min_v
+    thresholds = sorted({default, *thresholds})
+    headers = " | ".join(f"{value} V/cell (assumed)" for value in thresholds)
+    lines = [
+        "Load-collapse threshold sensitivity (analysis assumptions)",
+        f"  Comparison uses the firmware value of {default} V/cell as the baseline assumption.",
+        f"  Assumed drop under load: {ASSUMED_LOAD_DROP_CELL_V} V/cell from resting voltage.",
+        "  Estimated percentage at U5 resting pack voltages with zero counted consumption "
+        "(change from baseline in percentage points)",
+        f"    Profile | Resting pack voltage (V) | Assumed loaded voltage (V/cell) | {headers}",
+    ]
+    for profile in profiles:
+        for voltage in U5_PACK_VOLTS:
+            loaded = _assumed_loaded_cell_volts(profile, voltage)
+            baseline = estimate_percent(profile, voltage, loaded, 0, default)
+            percents = [estimate_percent(profile, voltage, loaded, 0, threshold)
+                        for threshold in thresholds]
+            cells = [f"{pct:.1f}% ({pct - baseline:+.1f} pp)" for pct in percents]
+            lines.append("    " + " | ".join([profile.label, str(voltage), str(loaded), *cells]))
+
+    lines.extend([
+        "  Estimated Low / Replace days at nominal capacity (change from baseline in days)",
+        "  Assumes a load check each day, using the profile curve at the counted charge to model "
+        "loaded voltage. Collapse sets the estimate to 0% and can cross both levels on the same day.",
+        "  Uses the report's placeholder event costs, sleep, divider drain and self-discharge. "
+        "The assumed check adds zero daily drain.",
+        f"    Scenario | Profile | {headers}",
+    ])
+    for scenario in scenarios:
+        for profile in profiles:
+            nominal = simulate_lifecycle(profile, scenario, constants, load_collapse_threshold_v=default)
+            cells = []
+            for threshold in thresholds:
+                result = (simulate_lifecycle(profile, scenario, constants, load_collapse_threshold_v=threshold)
+                          if threshold != default else nominal)
+                cells.append(_format_transition_shift(result, nominal))
+            lines.append("    " + " | ".join([scenario.name, profile.label, *cells]))
     return "\n".join(lines)
 
 
@@ -1095,6 +1164,9 @@ def main(argv=None):
     parser.add_argument("--divider-ratio-error-pct", action="append", default=[], metavar="PCT",
                         help="assumed percent error in the actual divider ratio relative to 2.20 "
                              "(default: 0); repeat to compare multiple errors against zero")
+    parser.add_argument("--load-collapse-threshold-v", action="append", default=[], metavar="V",
+                        help="load-collapse threshold assumption in volts per cell; repeat to compare "
+                             "values against the firmware default for both profiles")
     for key in ("alkaline", "nimh"):
         parser.add_argument(f"--{key}-self-discharge-pct-per-month", default="0",
                             help=f"{key} self-discharge assumption in %% of nominal capacity per 30 days (default: 0)")
@@ -1131,6 +1203,10 @@ def main(argv=None):
             ratio_errors.append(_divider_ratio_error(raw))
         except (DecimalException, ValueError) as error:
             parser.exit(2, f"INVALID: --divider-ratio-error-pct {raw!r} ({error})\n")
+    collapse_thresholds = [
+        _nonnegative_decimal(raw, "--load-collapse-threshold-v", parser)
+        for raw in args.load_collapse_threshold_v
+    ]
 
     sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
     custom_flags = (args.light_presses, args.timer_wakes, args.notifications, args.lock_cycles)
@@ -1193,6 +1269,8 @@ def main(argv=None):
         print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if any(ratio_errors):
         print("\n" + _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, ratio_errors))
+    if any(value != constants.load_cell_min_v for value in collapse_thresholds):
+        print("\n" + _format_load_collapse_sensitivity(scenarios, constants, configured_profiles, collapse_thresholds))
     return 0
 
 
