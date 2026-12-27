@@ -504,6 +504,34 @@ void tapLightButton(bool expectToggle) {
   assert(wakeExt1Status == 0);
 }
 
+void testManualToggleDuringPowerLossBetweenTaps() {
+  // Cut power between completed taps in each phase of the alternation.
+  // The open-loop firmware cannot read the rocker at boot. In this ideal
+  // model a stroke against the half already in leaves the rocker unchanged.
+  // Contact force and physical clearance during the outage are bench checks.
+  for (const bool lastPressUpper : {true, false}) {
+    resetFixture();
+    runWake();
+    tapLightButton(true);  // Upper.
+    if (!lastPressUpper) tapLightButton(true);  // Lower.
+    assert(rockerUpperIn == lastPressUpper);
+    assert(g_lightNextUpper == !lastPressUpper);
+
+    simulateColdBoot();  // Lose RTC state now, then defer setup until power returns.
+    toggleRockerByHand();
+    const unsigned changesAfterManualToggle = rockerChanges;
+    runWake();
+    assert(g_lightNextUpper);
+    assert(rockerUpperIn == !lastPressUpper && rockerChanges == changesAfterManualToggle);
+    assert(!railEnabledThisWake && commands.empty());
+
+    // Press upper first. If the hand put upper in, the single stroke misses
+    // but advances the pending side to lower. The next tap always toggles.
+    tapLightButton(lastPressUpper);
+    tapLightButton(true);
+  }
+}
+
 void testMixedManualAndButtonSequence() {
   resetFixture();
   runWake();
@@ -962,6 +990,7 @@ int main() {
   testLightWakeWithDoorOpen();
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
+  testManualToggleDuringPowerLossBetweenTaps();
   testBatteryResetWithDoorOpen();
   testBatteryResetDuringLightSequence();
   testBatteryEstimateAfterReset();
