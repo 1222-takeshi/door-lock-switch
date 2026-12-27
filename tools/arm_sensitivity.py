@@ -9,6 +9,7 @@
   python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
@@ -50,6 +51,10 @@ the same nominal target press depth.
 The adhesive pad tilt sweep uses the wall bracket's pad height to model a
 linear wall-normal offset, and compares the default grid with and without
 per-unit seating cancellation at the center of the adhesive pad.
+
+The wall plate protrusion sweep assumes the rocker follows the plate. In the
+nominal rocker frame, +1 mm of protrusion moves the whole servo assembly 1 mm
+toward the rocker, matching the geometry of a +1 mm shaft-offset delta.
 
 Force (three different quantities; do not read one as another). Frame: shaft axis X,
 pad centre at (Y, Z) = (-R cos phi, R sin phi) from the shaft, pad = disc of radius
@@ -95,13 +100,14 @@ DEFAULT_FOAM_TAPES = "0,0.5,1"      # mm under bracket (docs/LIGHT_SWITCH.md 0 t
 DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm normal)
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
+DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
-                    "--rest-angle-offsets")
+                    "--rest-angle-offsets", "--plate-offsets")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -531,6 +537,30 @@ def print_felt_compression_sweep(nominal, swing):
                  "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
 
 
+def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
+    target_y = front_y(nominal, swing)
+    # Both positive deltas reduce shaft-to-rocker spacing by the same amount.
+    rows = sweep_rows(nominal, target_y, plate_offsets, (0,), (0,), (1,))
+    table_rows = [
+        (_fmt_signed(plate_offset), *(_fmt_num(row[key]) for key in
+                                     ("rest_flat", "rest_tilt", "touch_swing", "req_swing")))
+        for plate_offset, row in zip(plate_offsets, rows)
+    ]
+
+    print("Wall plate protrusion at nominal geometry (descriptive analysis).")
+    print("Offsets are relative to the U0-measured plate face (about 6 mm proud of the wall).")
+    print("The model assumes the rocker faces follow the plate. Positive protrusion moves the whole "
+          "servo assembly toward the rocker in the nominal rocker frame.")
+    print("A +1 mm plate offset has the same pad-to-rocker geometry as a +1 mm shaft-offset delta "
+          "in the fixed cradle. All other inputs are nominal.")
+    print(f"First touch is at the out-tilted half. Required swing targets {TILTED_FACE - target_y:.2f} mm "
+          f"of press depth (nominal depth at {swing:g} deg swing).")
+    print("Negative swing means the pad is already past that position at rest. "
+          "n/a means the face or target is unreachable in this geometry.\n")
+    print_table(("plate offset (mm)", "rest flat (mm)", "rest tilted (mm)",
+                 "first touch (deg)", "required swing (deg)"), table_rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
@@ -560,11 +590,23 @@ def main(argv=None):
                         help="comma-separated offsets from CAD spoke_angle in deg, "
                              "with resulting angles in 0-180 deg "
                              f"(default {DEFAULT_REST_ANGLE_OFFSETS})")
+    parser.add_argument("--plate-protrusion-sweep", action="store_true",
+                        help="compare wall plate protrusion offsets at nominal geometry")
+    parser.add_argument("--plate-offsets", default=None,
+                        help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
 
     sweep_opts_given = any(getattr(args, name) is not None
                            for name in ("foam_tapes", "print_tols", "torque_scales", "rest_angle_offsets"))
+    if args.plate_offsets is not None and not args.plate_protrusion_sweep:
+        parser.exit(2, "INVALID: --plate-offsets requires --plate-protrusion-sweep\n")
+    if args.plate_protrusion_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or sweep_opts_given
+        or args.shaft_offsets is not None or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --plate-protrusion-sweep is a standalone study mode\n")
     if not args.sweep and (sweep_opts_given or (args.shaft_offsets is not None and not args.spline_offset_sweep)):
         parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales/"
                        "--rest-angle-offsets require --sweep\n")
@@ -596,8 +638,19 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
-    if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep) and swing > nominal["spoke_angle"]:
+    if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
+            or args.plate_protrusion_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.plate_protrusion_sweep:
+        plate_offsets = parse_number_list(
+            DEFAULT_PLATE_OFFSETS if args.plate_offsets is None else args.plate_offsets,
+            "--plate-offsets", parser,
+        )
+        try:
+            print_plate_protrusion_sweep(nominal, swing, plate_offsets)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.felt_compression_sweep:
         print_felt_compression_sweep(nominal, swing)
         return 0

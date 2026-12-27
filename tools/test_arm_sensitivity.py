@@ -18,7 +18,8 @@ def parse_sweep_table(text):
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)") or set(cells[0]) == {"-"}:
+        if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
+                        "plate offset (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -262,6 +263,31 @@ class ArmSensitivityTest(unittest.TestCase):
             ["0", "+1", "7.76", "6.56", "59.40", "-1.38", "-2.58", "30.60"],
         ])
 
+    def test_plate_protrusion_sweep_matches_same_signed_shaft_offsets(self):
+        plate = run("--plate-protrusion-sweep")
+        shaft = run("--sweep", "--foam-tapes", "0", "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(plate.returncode, 0, plate.stderr)
+        self.assertEqual(shaft.returncode, 0, shaft.stderr)
+        self.assertIn("U0-measured plate face", plate.stdout)
+        self.assertIn("whole servo assembly toward the rocker", plate.stdout)
+        rows = parse_sweep_table(plate.stdout)
+        self.assertEqual(rows, [row[:1] + row[4:8] for row in parse_sweep_table(shaft.stdout)])
+        self.assertEqual(rows, [
+            ["-1", "3.62", "2.42", "8.13", "15.17"],
+            ["0", "2.62", "1.42", "4.60", "11.00"],
+            ["+1", "1.62", "0.42", "1.31", "7.24"],
+        ])
+
+    def test_plate_protrusion_sweep_custom_offsets_and_swing(self):
+        out = run("--plate-protrusion-sweep", "--plate-offsets", "-10,-0.5,0,2", "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["-10", "12.62", "11.42", "n/a", "n/a"],
+            ["-0.5", "3.12", "1.92", "6.33", "14.08"],
+            ["0", "2.62", "1.42", "4.60", "12.00"],
+            ["+2", "0.62", "-0.58", "-1.79", "4.62"],
+        ])
+
     def test_sweep_unreachable_geometry(self):
         out = run(
             "--sweep",
@@ -375,6 +401,15 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--spline-offset-sweep", "--rest-angle-offsets", "0"),
             ("--spline-offset-sweep", "--shaft-offsets", "nan"),
             ("--spline-offset-sweep", "--swing", "50"),
+            ("--plate-offsets", "0"),
+            ("--plate-protrusion-sweep", "--sweep"),
+            ("--plate-protrusion-sweep", "--spline-offset-sweep"),
+            ("--plate-protrusion-sweep", "--shaft-offsets", "0"),
+            ("--plate-protrusion-sweep", "--foam-tapes", "1"),
+            ("--plate-protrusion-sweep", "--delta", "1"),
+            ("--plate-protrusion-sweep", "--plate-offsets", "nan"),
+            ("--plate-protrusion-sweep", "--plate-offsets", "0,"),
+            ("--plate-protrusion-sweep", "--swing", "50"),
             ("--inverse-tuning", "--sweep"),
             ("--inverse-tuning", "--seating-error-sweep"),
             ("--inverse-tuning", "--pad-tilt-sweep"),
