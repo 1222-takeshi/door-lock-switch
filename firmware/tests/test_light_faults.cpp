@@ -691,6 +691,30 @@ void assertNoNetworkCalls() {
          network.postCalls == 0 && network.endCalls == 0);
 }
 
+void testTimerWakeWithDoorOpenThenLightPress() {
+  resetFixture();
+  assert(digitalRead(35) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  // Seed prior use so the estimate is charge-limited at the fixture voltage.
+  g_lockCycleCount = 7;
+  g_consumedMah = activeProfile().capacityMah / 4.0f;
+  runWake();
+  tapLightButton(true);  // Leave a lower press pending across the timer wake.
+  const float pctBeforeTimer = g_lastBatteryPct;
+
+  runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+  assert(g_lastBatteryPct < pctBeforeTimer);
+  assert(rockerUpperIn && rockerChanges == 1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+
+  tapLightButton(true);
+  assert(!rockerUpperIn && rockerChanges == 2 && g_lightNextUpper);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+}
+
 void runBatteryResetWake(uint32_t releaseAfterMs, uint32_t sleepAfterMs) {
   // Measure from the start of button polling, after the debug startup delay.
   const uint32_t gestureStartMs = nowMs + (DEBUG_SERIAL ? 50u : 0u);
@@ -988,6 +1012,7 @@ int main() {
   testManualBurstsBetweenTaps();
   testManualToggleDuringOutboundStroke();
   testLightWakeWithDoorOpen();
+  testTimerWakeWithDoorOpenThenLightPress();
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
   testManualToggleDuringPowerLossBetweenTaps();
