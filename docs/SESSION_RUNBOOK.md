@@ -664,6 +664,8 @@ after STOP.
 - [Horn spline seating sweep (#266)](OFFSET_MITIGATION.md#horn-spline-seating-and-shaft-offset-issue-266) shows how seating the horn one tooth off gives one pad negative rest clearance and pushes the other pad's required swing above the tuning window at every tested shaft offset.
 - [Rocker stiffness scale sweep (#293)](OFFSET_MITIGATION.md#rocker-stiffness-issue-293) shows how greater modeled travel after first touch increases required swing, with the highest tested scale exceeding the tuning window.
 - [Servo torque scale sweep (#300)](OFFSET_MITIGATION.md#servo-torque-scale-issue-300) shows how tangential pad force and its wall-directed projection scale linearly with servo torque at fixed geometry and swing.
+- [Worst-case corner summary (#306)](BENCH_TOOLS.md#bench-setup-commands) compares modeled required swing and tuning margins for nominal, adverse, and favourable cases, with full press unreachable at the combined adverse corner.
+- [Per-axis contribution ranking (#310)](BENCH_TOOLS.md#bench-setup-commands) ranks modeled full-press margin loss one adverse input at a time, with shaft offset, foam thickness, felt compression, and plate protrusion tied for the largest loss.
 
 ### Exit evidence
 
