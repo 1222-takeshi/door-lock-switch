@@ -8,6 +8,7 @@
                                      [--timer-wake-duration-s S] ...
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
+                                     [--storage-months MONTHS] ...
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
@@ -24,6 +25,12 @@ estimator logic from firmware/battery_estimator.h. Optional self-discharge
 assumptions add a constant daily loss of nominal capacity over a 30-day month.
 Optional temperature derating assumptions compare reduced usable capacity at
 0 °C and 40 °C against the 20–25 °C nominal profile.
+
+Repeat --storage-months to compare estimated starting percentages for both
+profiles after storage. Each 30-day month uses the configured self-discharge
+rates and the resistor-based divider standing drain (or --divider-drain-ma).
+The storage estimate starts from full nominal capacity and uses only these
+two drains. A zero-only request produces the usual report.
 
 Each scenario also shows sensitivity to four constant sleep-current analysis
 inputs spanning U4's documented bands, with the same event rates. Next to that
@@ -1183,6 +1190,29 @@ def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profi
     return "\n".join(lines)
 
 
+def _format_storage_period(profiles, storage_months, divider_ma):
+    divider_daily_mah = _standing_daily_mah(divider_ma)
+    daily_drains = [_self_discharge_daily_mah(profile) + divider_daily_mah for profile in profiles]
+    labels = [
+        f"{profile.label} ({_fmt_num(profile.self_discharge_pct_per_month)}%/month)"
+        for profile in profiles
+    ]
+    lines = [
+        "Storage period (starting percentages at installation, estimates from assumptions)",
+        f"  Starts at full nominal capacity. Months are {SELF_DISCHARGE_MONTH_DAYS} days each.",
+        f"  Storage uses only self-discharge and divider standing drain ({_fmt_estimated_drain(divider_ma)} mA).",
+        "    Storage months | " + " | ".join(labels),
+    ]
+    for months in sorted(set(storage_months)):
+        days = months * SELF_DISCHARGE_MONTH_DAYS
+        percentages = [
+            f"{percent_from_consumed_mah(profile, daily_mah * days):.2f}%"
+            for profile, daily_mah in zip(profiles, daily_drains)
+        ]
+        lines.append(f"    {_fmt_num(months)} | " + " | ".join(percentages))
+    return "\n".join(lines)
+
+
 def _format_held_button_drain(constants, profiles, sleep_ma, divider_drain_ma):
     _, _, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
     timer_wakes = _fmt_num(moderate.timer_wakes_per_day)
@@ -1456,6 +1486,9 @@ def main(argv=None):
                         help="append weekday/weekend usage estimates for both profiles at nominal capacity")
     parser.add_argument("--year-profile", action="store_true",
                         help="append month-end estimates and first Low/Replace months for both profiles")
+    parser.add_argument("--storage-months", action="append", default=[], metavar="MONTHS",
+                        help="estimate starting percentages after storage (>= 0; repeat to compare durations; "
+                             "zero alone keeps the usual report)")
     parser.add_argument("--year-rhythm", choices=("flat", "weekend-heavy", "same-total"), default="flat",
                         help="existing weekly rhythm to use in --year-profile (default: flat moderate)")
     months = range(1, 13)
@@ -1505,6 +1538,7 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--timer-wake-duration-s", parser, maximum=MAX_TIMER_WAKE_DURATION_S)
         for raw in args.timer_wake_duration_s
     ]
+    storage_months = [_nonnegative_decimal(raw, "--storage-months", parser) for raw in args.storage_months]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -1593,6 +1627,9 @@ def main(argv=None):
         print("\n" + _format_timer_wake_duration_sensitivity(
             results_by_scenario, constants, custom_sleep_ma, divider_drain_ma, timer_wake_durations,
         ))
+    if any(storage_months):
+        storage_divider_ma = estimated_divider_ma if args.divider_drain_ma is None else divider_drain_ma
+        print("\n" + _format_storage_period(configured_profiles, storage_months, storage_divider_ma))
     return 0
 
 

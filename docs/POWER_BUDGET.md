@@ -66,6 +66,23 @@ figures at 20 °C as a basis and linearly divide the reported annual loss by
   after one year for eneloop pro, a specific low-self-discharge NiMH cell.
   Use a rate suited to the intended cells and storage conditions. [Panasonic eneloop lineup, storage retention](https://www.panasonic.com/global/energy/products/eneloop/en/lineup.html)
 
+### Storage before installation
+
+Repeat `--storage-months` to compare estimated starting percentages at
+installation for both packs. Storage starts at full nominal capacity and
+uses the configured self-discharge rates and the divider standing drain for
+each 30-day month. The divider estimate uses the nominal resistor pair or
+the supplied pair. `--divider-drain-ma` overrides that current for storage,
+including `0` for a disconnected divider. Board sleep, event costs and
+temperature derating apply to the in-use views. A zero-only storage request
+produces the usual report.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --storage-months 0 --storage-months 3 --storage-months 6 --storage-months 12 \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25
+```
+
 ### Temperature derating in the lifecycle estimate
 
 Each profile accepts an assumed percentage reduction in usable capacity at
