@@ -726,6 +726,55 @@ int main() {
         self.assertIn("| unbounded / unbounded |", table)
         self.assertNotIn("Alkaline AA x4", table)
 
+    def test_cli_usage_patterns_appends_estimates_for_both_profiles(self):
+        baseline = run_cli()
+        usage = run_cli("--usage-patterns")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(usage.returncode, 0, usage.stderr)
+        report, table = usage.stdout.split("\nUsage pattern sensitivity", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates only, based on placeholder event costs", table)
+        self.assertIn("Low / Replace (days)", table)
+        self.assertIn("4 timer wakes/day", table)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Usage pattern | Alkaline AA x4 | NiMH AA x5",
+            "Idle (timer only, notify off) | 1001 / 1417 | 951 / 1346",
+            "Light use (2 presses/day, notify off) | 601 / 851 | 571 / 808",
+            "Moderate use (4 presses/day, notify off) | 429 / 608 | 408 / 577",
+            "Heavy use (10 presses/day, notify off) | 231 / 327 | 220 / 311",
+        ])
+
+    def test_cli_usage_patterns_reuses_parsed_costs_and_nominal_inputs(self):
+        c = self.constants
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>2.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            args = ("--root", tmp, "--profile", "nimh", "--sleep-ma", "0.2", "--divider-drain",
+                    "--nimh-self-discharge-pct-per-month", "1.25", "--derating-nimh-pct-at-0c", "20",
+                    "--timer-wakes", "0", "--light-presses", "100", "--notifications", "4",
+                    "--lock-cycles", "2", "--combined-spread")
+            baseline = run_cli(*args)
+            usage = run_cli(*args, "--usage-patterns")
+
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(usage.returncode, 0, usage.stderr)
+        report, table = usage.stdout.split("\nUsage pattern sensitivity", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("Usage pattern | NiMH AA x5", table)
+        self.assertNotIn("Alkaline AA x4", table)
+        profile = replace(c.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        scenario = bl.Scenario("Moderate", Decimal(4), c.default_timer_wakes_per_day, Decimal(0),
+                               sleep_ma=Decimal("0.2"), divider_drain_ma=bl.divider_standing_drain_ma())
+        expected = bl.simulate_lifecycle(profile, scenario, replace(c, mah_per_light_push=Decimal("2.0")))
+        self.assertIn(f"Moderate use (4 presses/day, notify off) | "
+                      f"{expected.days_to_low} / {expected.days_to_replace}", table)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):
