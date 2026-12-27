@@ -52,6 +52,12 @@ int ledBlinks = 0;
 // model, with a full stroke pressing the corresponding half in.
 bool rockerUpperIn = false;
 unsigned rockerChanges = 0;
+bool toggleRockerMidOutbound = false;
+
+void toggleRockerByHand() {
+  rockerUpperIn = !rockerUpperIn;
+  ++rockerChanges;
+}
 
 // Test-side switches for the existing outgoing-only Wi-Fi/HTTP stubs. Unless a
 // notification scenario opts in, any network call fails the assertions.
@@ -271,11 +277,16 @@ void Servo::write(int angle) {
 void delay(uint32_t ms) {
   nowMs += ms;
   if (wakeDeadlineMs != 0) assert(nowMs <= wakeDeadlineMs);
-  if (cutAt != CutAt::None && attached && !commands.empty() &&
+  if (attached && !commands.empty() &&
       std::abs(commands.back().angle - LIGHT_SERVO_REST_ANGLE) ==
-          LIGHT_PRESS_DELTA_DEG / 2 &&
-      reachedPressAngle == (cutAt == CutAt::Returning)) {
-    throw PowerCut{};
+          LIGHT_PRESS_DELTA_DEG / 2) {
+    if (toggleRockerMidOutbound && !reachedPressAngle) {
+      toggleRockerMidOutbound = false;
+      toggleRockerByHand();
+    }
+    if (cutAt != CutAt::None && reachedPressAngle == (cutAt == CutAt::Returning)) {
+      throw PowerCut{};
+    }
   }
 }
 
@@ -332,6 +343,7 @@ void resetFixture() {
   ledBlinks = 0;
   rockerUpperIn = false;
   rockerChanges = 0;
+  toggleRockerMidOutbound = false;
   network = StubNetwork();
   simulateColdBoot();
 }
@@ -477,26 +489,26 @@ void testRtcStateLossMidSequence() {
   assert(rockerUpperIn && rockerChanges == 3);  // Lower was in at reset.
 }
 
+void tapLightButton(bool expectToggle) {
+  // UC1 (docs/LIGHT_SWITCH.md): the open-loop pusher can miss once when
+  // it presses the half already in. The next tap must toggle. Use released
+  // taps here because holding the button can retrigger deep-sleep wakes (#117).
+  const bool upperInBefore = rockerUpperIn;
+  const unsigned changesBefore = rockerChanges;
+  startLightWake();
+  // runLightWake requires exactly one completed outward and return stroke.
+  runLightWake(expectToggle ? !upperInBefore : upperInBefore);
+  assert(rockerChanges == changesBefore + (expectToggle ? 1u : 0u));
+  assert(rockerUpperIn == (expectToggle ? !upperInBefore : upperInBefore));
+  assert(g_lightNextUpper == !rockerUpperIn);
+  assert(wakeExt1Status == 0);
+}
+
 void testMixedManualAndButtonSequence() {
   resetFixture();
   runWake();
 
-  // UC1 (docs/LIGHT_SWITCH.md): the open-loop pusher can miss once when
-  // it presses the half already in. The next tap must toggle. Use released
-  // taps here because holding the button can retrigger deep-sleep wakes (#117).
-  const auto tap = [](bool expectToggle) {
-    const bool upperInBefore = rockerUpperIn;
-    const unsigned changesBefore = rockerChanges;
-    startLightWake();
-    // runLightWake requires exactly one completed outward and return stroke.
-    runLightWake(expectToggle ? !upperInBefore : upperInBefore);
-    assert(rockerChanges == changesBefore + (expectToggle ? 1u : 0u));
-    assert(rockerUpperIn == (expectToggle ? !upperInBefore : upperInBefore));
-    assert(g_lightNextUpper == !rockerUpperIn);
-    assert(wakeExt1Status == 0);
-  };
-
-  tap(true);
+  tapLightButton(true);
   const int cycles = 32;
   for (int cycle = 0; cycle < cycles; ++cycle) {
     if (cycle == cycles / 2) {
@@ -509,18 +521,54 @@ void testMixedManualAndButtonSequence() {
       assert(g_lightNextUpper && rockerUpperIn);
       assert(rockerChanges == changesBefore);
       assert(!railEnabledThisWake && commands.empty());
-      tap(false);
-      tap(true);
+      tapLightButton(false);
+      tapLightButton(true);
     }
 
     assert(g_lightNextUpper == !rockerUpperIn);
-    // A hand toggle changes only the ideal rocker's physical position.
-    rockerUpperIn = !rockerUpperIn;
-    ++rockerChanges;
+    toggleRockerByHand();
     assert(g_lightNextUpper == rockerUpperIn);
-    tap(false);
-    tap(true);
-    tap(true);  // Two effective taps make successive manual misses alternate sides.
+    tapLightButton(false);
+    tapLightButton(true);
+    tapLightButton(true);  // Two effective taps make successive manual misses alternate sides.
+  }
+}
+
+void testManualBurstsBetweenTaps() {
+  resetFixture();
+  runWake();
+  tapLightButton(true);
+
+  // Use one tap per burst. Both parities run with each half initially in.
+  for (const unsigned toggles : {3u, 5u, 4u, 6u}) {
+    const bool nextUpper = g_lightNextUpper;
+    for (unsigned i = 0; i < toggles; ++i) toggleRockerByHand();
+    const bool desynced = toggles % 2 != 0;
+    assert(g_lightNextUpper == nextUpper);
+    assert((nextUpper == rockerUpperIn) == desynced);
+    tapLightButton(!desynced);
+  }
+}
+
+void testManualToggleDuringOutboundStroke() {
+  resetFixture();
+  runWake();
+
+  for (const bool upper : {true, false}) {
+    assert(rockerUpperIn == !upper);
+    const unsigned changesBefore = rockerChanges;
+    // The delay stub flips the ideal rocker halfway through the outbound
+    // sweep. The model applies servo contact at the peak angle and has no
+    // force or interference model for simultaneous physical contact.
+    toggleRockerMidOutbound = true;
+    startLightWake();
+    runLightWake(upper);
+    assert(!toggleRockerMidOutbound);
+    assert(rockerChanges == changesBefore + 1u);  // Only the hand toggle moved it.
+    assert(rockerUpperIn == upper && g_lightNextUpper == !rockerUpperIn);
+    assert(wakeExt1Status == 0);
+    tapLightButton(true);
+    if (upper) tapLightButton(true);  // Line up the lower side for the next pass.
   }
 }
 
@@ -883,6 +931,8 @@ int main() {
   assert(WIFI_NOTIFY_ENABLED == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
   assert(notifyConfigured() == bool(LIGHT_FAULTS_NOTIFY_CONFIGURED));
   testMixedManualAndButtonSequence();
+  testManualBurstsBetweenTaps();
+  testManualToggleDuringOutboundStroke();
   testLightWakeWithDoorOpen();
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
