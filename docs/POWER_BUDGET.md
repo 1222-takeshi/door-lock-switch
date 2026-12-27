@@ -129,6 +129,36 @@ In the example above, a +2% actual ratio error moves the NiMH estimate from
 151 / 213 to 120 / 193 days (Low / Replace). These are illustrative estimates
 for U5 tolerance planning. The U5 verification criteria still apply.
 
+### Load-collapse threshold assumptions
+
+Repeat `--load-collapse-threshold-v` to compare analysis assumptions in volts
+per cell against the firmware value of 1.00 V per cell. The existing report
+is unchanged when the option is omitted or only the firmware value is supplied.
+The sensitivity tables always show both profiles, even when `--profile`
+selects one for the main report.
+
+```sh
+python3 tools/battery_lifecycle.py --light-presses 4 --sleep-ma 0.2 \
+  --load-collapse-threshold-v 0.90 --load-collapse-threshold-v 1.00 \
+  --load-collapse-threshold-v 1.10
+```
+
+The percentage table treats the six U5 pack voltages as resting voltages
+with zero counted consumption. It assumes a 0.15 V per-cell drop under load
+and reports the percentage and its change from the baseline in percentage
+points. The estimator returns 0% when the modeled loaded voltage is strictly
+below the assumed threshold.
+
+The day table assumes a daily load check. It uses the profile's resting
+voltage curve at the counted charge and applies the same assumed voltage
+drop to model the loaded voltage. The check adds zero charge consumption.
+Each report scenario keeps its usage, sleep, divider drain, self-discharge
+and notifications at nominal capacity, with shifts shown relative to the
+baseline assumption. In the example above, the 1.10 V per-cell assumption
+moves Alkaline from 158 / 224 to 158 / 211 days and NiMH from 151 / 213 to
+126 / 126 days (Low / Replace). These illustrative estimates use placeholder
+event costs. The firmware threshold and verification criteria still apply.
+
 ### Held-button drain what-if (#117)
 
 A light button held HIGH can repeatedly wake the board and alternate rocker

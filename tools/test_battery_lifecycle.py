@@ -982,6 +982,51 @@ int main() {
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("INVALID: --divider-ratio-error-pct", out.stderr)
 
+    def test_load_collapse_threshold_defaults_preserve_existing_report(self):
+        args = ("--profile", "nimh", "--sleep-ma", "0.2", "--divider-drain",
+                "--nimh-self-discharge-pct-per-month", "1.25", "--derating-nimh-pct-at-0c", "10",
+                "--divider-ratio-error-pct", "2", "--profile-compare")
+        baseline = run_cli(*args)
+        explicit_default = run_cli(*args, "--load-collapse-threshold-v", "1.00")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(explicit_default.returncode, 0, explicit_default.stderr)
+        self.assertEqual(explicit_default.stdout, baseline.stdout)
+
+    def test_load_collapse_threshold_reports_voltage_and_day_shifts_for_both_profiles(self):
+        args = ("--profile", "nimh", "--light-presses", "4", "--sleep-ma", "0.2")
+        option = "--load-collapse-threshold-v"
+        baseline = run_cli(*args)
+        sweep = run_cli(*args, option, "1.10", option, "0.90", option, "1.00")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(sweep.returncode, 0, sweep.stderr)
+        report, table = sweep.stdout.split("\nLoad-collapse threshold sensitivity", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("analysis assumptions", table)
+        self.assertIn("Assumed drop under load: 0.15 V/cell", table)
+        self.assertIn("0.90 V/cell (assumed) | 1.00 V/cell (assumed) | 1.10 V/cell (assumed)", table)
+        self.assertIn("Alkaline AA x4 | 4.5 | 0.975 | 4.5% (+4.5 pp) | 0.0% (+0.0 pp) | 0.0% (+0.0 pp)", table)
+        self.assertIn("Alkaline AA x4 | 5.0 | 1.10 | 20.0% (+0.0 pp) | 20.0% (+0.0 pp) | 20.0% (+0.0 pp)", table)
+        self.assertIn("NiMH AA x5 | 6.0 | 1.05 | 26.0% (+0.0 pp) | 26.0% (+0.0 pp) | 0.0% (-26.0 pp)", table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | 158 / 224 (+0 / +0) | 158 / 224 (+0 / +0) "
+                      "| 158 / 211 (+0 / -13)", table)
+        self.assertIn("Custom scenario | NiMH AA x5 | 151 / 213 (+0 / +0) | 151 / 213 (+0 / +0) "
+                      "| 126 / 126 (-25 / -87)", table)
+
+    def test_load_collapse_threshold_with_no_daily_drain(self):
+        sweep = run_cli("--timer-wakes", "0", "--load-collapse-threshold-v", "1.40")
+        self.assertEqual(sweep.returncode, 0, sweep.stderr)
+        self.assertIn("Custom scenario | Alkaline AA x4 | unbounded / unbounded (n/a / n/a) "
+                      "| unbounded / unbounded (n/a / n/a)", sweep.stdout)
+        self.assertIn("Custom scenario | NiMH AA x5 | unbounded / unbounded (n/a / n/a) "
+                      "| 1 / 1 (n/a / n/a)", sweep.stdout)
+
+    def test_load_collapse_threshold_rejects_invalid_voltages(self):
+        for bad in ("-0.1", "NaN", "Infinity", "abc", "1e12"):
+            with self.subTest(bad=bad):
+                out = run_cli(f"--load-collapse-threshold-v={bad}")
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("INVALID: --load-collapse-threshold-v", out.stderr)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):
