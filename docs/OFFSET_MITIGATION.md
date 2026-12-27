@@ -5,7 +5,7 @@ This study compares mounting choices using the geometry and sweep in
 11–15 deg tuning window. The tool retains the unresolved 5.5 N force note from
 [`LIGHT_SWITCH.md`](LIGHT_SWITCH.md).
 
-See the [U6 bench study links in the session runbook](SESSION_RUNBOOK.md#bench-study-results) for the tuning table and related sweeps.
+See the [U6 bench study links in the session runbook](SESSION_RUNBOOK.md#bench-study-results) for the tuning table and related sweeps, including rocker stiffness and servo torque scale.
 
 ## Same #207 sweep grid and baseline
 
