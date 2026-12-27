@@ -29,8 +29,9 @@ def parse_sweep_table(text):
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
-                        "torque scale (x)", "arm flex (deg)", "horn twist (deg)", "lag (%)",
-                        "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
+                        "travel scale (x)", "torque scale (x)", "arm flex (deg)",
+                        "horn twist (deg)", "lag (%)", "pivot offset (mm)",
+                        "vertical offset (mm)", "dome height (mm)",
                         "elapsed (months)", "radius diff (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
@@ -912,6 +913,82 @@ class ArmSensitivityTest(unittest.TestCase):
                  (mode, "--torque-scales", "1"), (mode, "--delta", "1"),
                  (mode, "--swing", "2"), (mode, "--swing", "50")]
         cases.extend((mode, scales, value) for value in ("", "1,", "0", "-1,1", "nan", "inf", "1.1e308"))
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_travel_scale_sweep_default_multipliers_at_nominal_geometry(self):
+        out = run("--travel-scale-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("analysis inputs, not measurements", text)
+        self.assertIn("nominal 1.75 mm required press travel", text)
+        self.assertIn("not the contact normal force", text)
+        self.assertIn("unreconciled, not confirmed or replaced here", text)
+        self.assertIn("2-4 N rocker force estimate remains unverified", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["0.8", "1.40", "4.60", "9.64", "3.93"],
+            ["1", "1.75", "4.60", "11.00", "3.80"],
+            ["1.2", "2.11", "4.60", "12.41", "3.66"],
+            ["1.5", "2.63", "4.60", "14.63", "3.43"],
+        ])
+        nominal = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                      "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(nominal.returncode, 0, nominal.stderr)
+        nominal_row, = parse_sweep_table(nominal.stdout)
+        self.assertEqual(rows[1][2:], nominal_row[6:8] + nominal_row[9:])
+        stiffness = run("--rocker-stiffness-sweep")
+        self.assertEqual(stiffness.returncode, 0, stiffness.stderr)
+        stiffness_rows = parse_sweep_table(stiffness.stdout)
+        self.assertEqual(rows[3], stiffness_rows[2])
+
+    def test_travel_scale_sweep_custom_multipliers_and_unreachable_target(self):
+        out = run("--travel-scale-sweep", "--travel-scales", "2,1,0.5", "--swing", "45")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["2", "12.40", "4.60", "n/a", "n/a"],
+            ["1", "6.20", "4.60", "45.00", "0.00"],
+            ["0.5", "3.10", "4.60", "16.74", "3.22"],
+        ])
+        out12 = run("--travel-scale-sweep", "--travel-scales", "0.8,1,1.25", "--swing", "12")
+        self.assertEqual(out12.returncode, 0, out12.stderr)
+        rows12 = parse_sweep_table(out12.stdout)
+        self.assertEqual([row[0] for row in rows12], ["0.8", "1", "1.25"])
+        self.assertEqual(rows12[1][2:4], ["4.60", "12.00"])
+        self.assertLess(float(rows12[0][3]), 12.0)
+        self.assertGreater(float(rows12[2][3]), 12.0)
+
+    def test_travel_scale_sweep_invalid_options(self):
+        mode = "--travel-scale-sweep"
+        scales = "--travel-scales"
+        cases = [
+            (scales, "1"),
+            (scales, "1", "--sweep"),
+            (scales, "1", "--rocker-stiffness-sweep"),
+            (mode, "--sweep"),
+            (mode, "--rocker-stiffness-sweep"),
+            (mode, "--torque-scale-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rocker-stiffness-scales", "1"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "2"),
+            (mode, "--swing", "4.6"),
+            (mode, "--swing", "50"),
+        ]
+        cases.extend(
+            (mode, scales, value)
+            for value in ("", "1,", "0", "-1", "-1,1", "nan", "inf", "1e-999", "1.1e308", "abc")
+        )
         for argv in cases:
             with self.subTest(argv=argv):
                 out = run(*argv)

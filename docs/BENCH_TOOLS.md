@@ -163,6 +163,12 @@ first touch, required swing and wall-directed force projection at nominal
 geometry and torque for illustrative press-depth multipliers.
 See the [rocker stiffness study](OFFSET_MITIGATION.md#rocker-stiffness-issue-293).
 
+Run `python3 tools/arm_sensitivity.py --travel-scale-sweep [--swing DEG] [--travel-scales SCALE,...]`
+to compare target press travel, first touch, required swing and wall-directed
+force projection at nominal geometry and torque for stated multipliers on
+required press travel (default 0.8, 1.0, 1.2 and 1.5 as analysis inputs).
+See the [required press travel scale study](OFFSET_MITIGATION.md#required-press-travel-scale-issue-393).
+
 Run `python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]`
 to report scaled torque, tangential pad force and wall-directed force
 projection at nominal geometry for illustrative servo torque scales.

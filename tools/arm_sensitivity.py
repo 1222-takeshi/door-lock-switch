@@ -21,6 +21,7 @@
   python3 tools/arm_sensitivity.py --horn-flex-sweep [--swing DEG] [--horn-twists DEG,...]
   python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
+  python3 tools/arm_sensitivity.py --travel-scale-sweep [--swing DEG] [--travel-scales SCALE,...]
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
@@ -124,6 +125,7 @@ DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nomin
 DEFAULT_VERTICAL_OFFSETS = "-3,-1.5,0,1.5,3"  # mm servo centre offset above/below rocker centre, analysis inputs
 DEFAULT_RADIUS_DIFFS = "-2,-1,0,1,2"   # mm delta on the upper pad's pad_radius, analysis inputs
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
+DEFAULT_TRAVEL_SCALES = "0.8,1,1.2,1.5"  # required press travel multipliers, analysis inputs
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
 DEFAULT_HORN_TWISTS = "0,1,2,3"
@@ -140,9 +142,9 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
-                    "--flex-deflections", "--horn-twists", "--lag-fractions", "--pivot-offsets",
-                    "--vertical-offsets", "--dome-heights", "--creep-months", "--creep-drifts",
-                    "--radius-diffs", "--shaft-tilt-correlations")
+                    "--travel-scales", "--flex-deflections", "--horn-twists", "--lag-fractions",
+                    "--pivot-offsets", "--vertical-offsets", "--dome-heights", "--creep-months",
+                    "--creep-drifts", "--radius-diffs", "--shaft-tilt-correlations")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -1206,6 +1208,43 @@ def print_rocker_stiffness_sweep(nominal, swing, scales):
                  "required swing (deg)", "wall force (N)"), table_rows)
 
 
+def print_travel_scale_sweep(nominal, swing, scales):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --travel-scale-sweep")
+    nominal_travel = TILTED_FACE - front_y(nominal, swing)
+    if nominal_travel <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --travel-scale-sweep")
+
+    touch_swing = swing_for_front_y(nominal, TILTED_FACE)
+    table_rows = []
+    for scale in scales:
+        travel = scale * nominal_travel
+        if not isfinite(travel):
+            raise ValueError(f"target press travel overflows at travel scale {scale:g}")
+        required_swing = swing_for_front_y(nominal, TILTED_FACE - travel)
+        wall_force = (wall_force_projection(nominal, required_swing)
+                      if required_swing is not None else None)
+        if wall_force is not None and not isfinite(wall_force):
+            raise ValueError(f"wall force overflows at travel scale {scale:g}")
+        table_rows.append((f"{scale:g}", *map(_fmt_num, (travel, touch_swing, required_swing, wall_force))))
+
+    print("Required press travel scale at nominal geometry (descriptive analysis).")
+    print("Travel scale multipliers are illustrative analysis inputs, not measurements.")
+    print(f"Nominal configuration: shaft_y {nominal['shaft_y']:g} mm, "
+          f"spoke_angle {nominal['spoke_angle']:g} deg, pad_radius {nominal['pad_radius']:g} mm, "
+          f"pad_r {nominal['pad_r']:g} mm, felt {nominal['felt']:g} mm.")
+    print(f"Each travel scale multiplies the nominal {nominal_travel:.2f} mm required press travel "
+          f"into the out-tilted half at the {swing:g} deg reference swing.")
+    print("Press travel starts at first touch with the out-tilted half, which stays fixed across the sweep.")
+    print("Wall force is the wall-directed projection of the tangential pad force (T/R * sin phi) "
+          f"at the required swing and nominal torque ({TORQUE_KG_CM:g} kg cm), not the contact normal force.")
+    print(f"At nominal torque (scale 1), {discrepancy_note(nominal)}")
+    print("The 2-4 N rocker force estimate remains unverified.")
+    print("n/a means the target is unreachable in this geometry.\n")
+    print_table(("travel scale (x)", "target travel (mm)", "first touch (deg)",
+                 "required swing (deg)", "wall force (N)"), table_rows)
+
+
 def print_torque_scale_sweep(nominal, swing, scales):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --torque-scale-sweep")
@@ -1316,6 +1355,11 @@ def main(argv=None):
     parser.add_argument("--rocker-stiffness-scales",
                         help="comma-separated press-depth multipliers > 0 "
                              f"(default {DEFAULT_ROCKER_STIFFNESS_SCALES})")
+    parser.add_argument("--travel-scale-sweep", action="store_true",
+                        help="scale required press travel at nominal geometry and report required swing and wall-directed force")
+    parser.add_argument("--travel-scales",
+                        help="comma-separated required press travel multiplier analysis inputs > 0 "
+                             f"(default {DEFAULT_TRAVEL_SCALES})")
     parser.add_argument("--torque-scale-sweep", action="store_true",
                         help="scale nominal servo torque at nominal geometry and report tangential and wall-directed forces")
     parser.add_argument("--worst-corner", action="store_true",
@@ -1371,6 +1415,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --vertical-offset-sweep is a standalone study mode\n")
     if args.vertical_offsets is not None and not args.vertical_offset_sweep:
         parser.exit(2, "INVALID: --vertical-offsets requires --vertical-offset-sweep\n")
+    if args.travel_scale_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("travel_scale_sweep", "swing", "travel_scales")
+    ):
+        parser.exit(2, "INVALID: --travel-scale-sweep is a standalone study mode\n")
+    if args.travel_scales is not None and not args.travel_scale_sweep:
+        parser.exit(2, "INVALID: --travel-scales requires --travel-scale-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1502,7 +1553,8 @@ def main(argv=None):
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
-            or args.asymmetric_pad_radius_sweep or args.rocker_stiffness_sweep or args.torque_scale_sweep
+            or args.asymmetric_pad_radius_sweep or args.rocker_stiffness_sweep
+            or args.travel_scale_sweep or args.torque_scale_sweep
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.horn_flex_sweep or args.command_lag_sweep
             or args.rocker_pivot_offset_sweep or args.vertical_offset_sweep) and swing > nominal["spoke_angle"]:
@@ -1617,6 +1669,16 @@ def main(argv=None):
         )
         try:
             print_rocker_stiffness_sweep(nominal, swing, scales)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.travel_scale_sweep:
+        scales = parse_number_list(
+            DEFAULT_TRAVEL_SCALES if args.travel_scales is None else args.travel_scales,
+            "--travel-scales", parser, allow_negative=False, allow_zero=False,
+        )
+        try:
+            print_travel_scale_sweep(nominal, swing, scales)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0
