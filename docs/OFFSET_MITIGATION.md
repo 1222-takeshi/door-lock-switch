@@ -379,3 +379,30 @@ force reference and the nominal press-depth target together.
 Across these samples, a longer arm reaches the target with less swing and has
 a smaller wall-directed force projection at the reference swing. At 28 mm,
 the out-tilted rest clearance and first-touch swing both round to zero.
+
+## Rocker stiffness (Issue #293)
+
+```sh
+python3 tools/arm_sensitivity.py --rocker-stiffness-sweep
+```
+
+At nominal geometry, the 11° reference swing reaches 1.75 mm into the
+out-tilted rocker half. The stiffness scale multiplies that depth as a
+proxy for a softer or stiffer rocker. The pad reaches the same first-touch
+angle in every row because the scale applies to travel after contact.
+Use `--rocker-stiffness-scales SCALE,...` to supply other positive multipliers
+and `--swing DEG` to set the reference depth. The reference swing must reach
+past first touch and can go up to the nominal spoke angle.
+
+| Stiffness scale | Target depth (mm) | First touch (deg) | Required swing (deg) | Wall-directed projection (N) |
+|---:|---:|---:|---:|---:|
+| 0.75 | 1.32 | 4.60 | 9.31 | 3.96 |
+| 1.0 | 1.75 | 4.60 | 11.00 | 3.80 |
+| 1.5 | 2.63 | 4.60 | 14.63 | 3.43 |
+| 2.0 | 3.51 | 4.60 | 18.71 | 3.01 |
+
+The 1.5× case requires 14.63° of swing, 0.37° below the top of the existing
+11–15° tuning range. The 2× case requires 18.71°. The projection is the
+wall-directed component of the tangential pad force at each required swing
+with nominal servo torque. These travel scales are illustrative. The
+2–4 N rocker force estimate remains unverified.
