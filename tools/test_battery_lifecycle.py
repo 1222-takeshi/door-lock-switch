@@ -1177,6 +1177,150 @@ int main() {
         self.assertIn("Flat moderate | 4 | 4 | 28 | 137 / 194 | 119 / 169", table)
         self.assertIn("Weekend-heavy | 2 | 8 | 26 | 139 / 196 | 121 / 171", table)
 
+    def test_cli_weekly_rhythm_neutral_temperature_reproduces_existing_output(self):
+        for base_args in (
+            ("--weekly-rhythm",),
+            ("--profile", "nimh", "--sleep-ma", "0.2", "--divider-drain",
+             "--alkaline-self-discharge-pct-per-month", "0.25",
+             "--nimh-self-discharge-pct-per-month", "1.25", "--weekly-rhythm"),
+        ):
+            with self.subTest(base_args=base_args):
+                baseline = run_cli(*base_args)
+                neutral = run_cli(
+                    *base_args,
+                    "--derating-alkaline-pct-at-0c", "0", "--derating-alkaline-pct-at-40c", "0",
+                    "--derating-nimh-pct-at-0c", "0", "--derating-nimh-pct-at-40c", "0",
+                )
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(neutral.returncode, 0, neutral.stderr)
+                self.assertEqual(neutral.stdout, baseline.stdout)
+                _, table = neutral.stdout.split("\nWeekly usage rhythm", 1)
+                self.assertNotIn("Temperature sensitivity", table)
+
+    def test_cli_weekly_rhythm_temperature_derating_composes_with_year_profile_model(self):
+        args = (
+            "--sleep-ma", "0.2",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        baseline = run_cli(*args)
+        rhythm = run_cli(*args, "--weekly-rhythm")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(rhythm.returncode, 0, rhythm.stderr)
+        report, table = rhythm.stdout.split("\nWeekly usage rhythm", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("Temperature sensitivity (capacity derating assumptions) — Low / Replace (days)", table)
+        self.assertIn("Alkaline AA x4: 20% at 0 °C, 5% at 40 °C", table)
+        self.assertIn("NiMH AA x5: 10% at 0 °C, 3% at 40 °C", table)
+        rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows, [
+            "Rhythm | Presses/weekday | Presses/weekend day | Presses/week | Alkaline AA x4 | NiMH AA x5",
+            "Flat moderate | 4 | 4 | 28 | 158 / 224 | 151 / 213",
+            "Weekend-heavy | 2 | 8 | 26 | 161 / 228 | 153 / 216",
+            "Weekend-heavy (same total as flat moderate) | 2 | 9 | 28 | 159 / 224 | 151 / 213",
+            "Rhythm | Profile | Nominal (20–25 °C) | Winter (0 °C) | Summer (40 °C)",
+            "Flat moderate | Alkaline AA x4 | 158 / 224 | 127 / 179 | 151 / 213",
+            "Flat moderate | NiMH AA x5 | 151 / 213 | 136 / 192 | 146 / 207",
+            "Weekend-heavy | Alkaline AA x4 | 161 / 228 | 129 / 182 | 153 / 216",
+            "Weekend-heavy | NiMH AA x5 | 153 / 216 | 138 / 195 | 148 / 210",
+            "Weekend-heavy (same total as flat moderate) | Alkaline AA x4 | 159 / 224 | 127 / 180 | 151 / 213",
+            "Weekend-heavy (same total as flat moderate) | NiMH AA x5 | 151 / 213 | 136 / 192 | 146 / 207",
+        ])
+
+        # Cross-check against simulate_lifecycle (flat) and year-profile all-season derating (all rhythms).
+        derating_by_profile = {
+            "alkaline": (Decimal(20), Decimal(5)),
+            "nimh": (Decimal(10), Decimal(3)),
+        }
+        rhythms = bl._weekly_rhythms(self.constants, Decimal("0.2"), Decimal(0))
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        temp_rows = rows[5:]
+        row_index = 0
+        for key, (name, weekday, weekend) in rhythms.items():
+            for profile in profiles:
+                cold, hot = derating_by_profile[profile.key]
+                weekday_mah = bl._base_daily_mah(profile, weekday, self.constants)
+                weekend_mah = bl._base_daily_mah(profile, weekend, self.constants)
+                expected_cells = []
+                for season, rate in ((None, Decimal(0)), (0, cold), (40, hot)):
+                    year_days = bl._year_profile_transition_days(
+                        profile, weekday_mah, weekend_mah, [season] * bl.YEAR_PROFILE_MONTHS,
+                        (cold, hot), self.constants,
+                    )
+                    formatted = bl._format_day_pair(year_days)
+                    self.assertEqual(
+                        bl._weekly_transition_days(
+                            profile, weekday, weekend, self.constants, temperature_derating_pct=rate,
+                        ),
+                        formatted,
+                    )
+                    if key == "flat":
+                        sim = bl.simulate_lifecycle(
+                            profile, weekday, self.constants, temperature_derating_pct=rate,
+                        )
+                        self.assertEqual(formatted, f"{sim.days_to_low} / {sim.days_to_replace}")
+                    expected_cells.append(formatted)
+                self.assertEqual(temp_rows[row_index], " | ".join([name, profile.label, *expected_cells]))
+                row_index += 1
+
+    def test_cli_weekly_rhythm_temperature_derating_handles_unselected_profile_self_discharge_and_zero_drain(self):
+        # Unselected profile derating still appears in weekly rhythm for both profiles
+        # while the main report stays unchanged, and self-discharge keeps its nominal basis.
+        args = (
+            "--profile", "alkaline", "--sleep-ma", "0.2", "--divider-drain-ma", "0.05",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-nimh-pct-at-0c", "10",
+        )
+        baseline = run_cli(*args)
+        rhythm = run_cli(*args, "--weekly-rhythm")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(rhythm.returncode, 0, rhythm.stderr)
+        report, table = rhythm.stdout.split("\nWeekly usage rhythm", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertNotIn("Temperature sensitivity", report)
+        self.assertIn("Alkaline AA x4: 0% at 0 °C, 0% at 40 °C", table)
+        self.assertIn("NiMH AA x5: 10% at 0 °C, 0% at 40 °C", table)
+        nimh = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        _, _, moderate, _ = bl._usage_pattern_scenarios(self.constants, Decimal("0.2"), Decimal("0.05"))
+        nimh_nom = bl.simulate_lifecycle(nimh, moderate, self.constants)
+        nimh_cold = bl.simulate_lifecycle(nimh, moderate, self.constants, temperature_derating_pct=Decimal(10))
+        self.assertIn(
+            f"Flat moderate | NiMH AA x5 | {nimh_nom.days_to_low} / {nimh_nom.days_to_replace} | "
+            f"{nimh_cold.days_to_low} / {nimh_cold.days_to_replace} | "
+            f"{nimh_nom.days_to_low} / {nimh_nom.days_to_replace}",
+            table,
+        )
+
+        # Parsed zero event costs produce unbounded estimates across all temperatures cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            ino, n1 = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            ino, n2 = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            self.assertEqual((n1, n2), (1, 1))
+            (fw / "door_lock.ino").write_text(ino, encoding="utf-8")
+            unbounded = run_cli(
+                "--root", tmp, "--weekly-rhythm", "--derating-alkaline-pct-at-0c", "20",
+            )
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        _, unbounded_table = unbounded.stdout.split("\nWeekly usage rhythm", 1)
+        self.assertIn(
+            "Flat moderate | Alkaline AA x4 | " + " | ".join(["unbounded / unbounded"] * 3),
+            unbounded_table,
+        )
+
+        # Direct helper validation rejects invalid derating percentages.
+        _, light, moderate, _ = bl._usage_pattern_scenarios(self.constants, Decimal(0), Decimal(0))
+        for bad in (Decimal(-1), Decimal(100), Decimal("NaN"), Decimal("Infinity")):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._weekly_transition_days(
+                        self.constants.alkaline, light, moderate, self.constants, temperature_derating_pct=bad,
+                    )
+
     def test_cli_year_profile_matches_neutral_moderate_pattern(self):
         args = ("--sleep-ma", "0.2", "--usage-patterns")
         baseline = run_cli(*args)
