@@ -98,9 +98,11 @@ struct StubNetwork {
   int headerCalls = 0;
   int postCalls = 0;
   int endCalls = 0;
+  float chargeAtWifiStart = 0.0f;
+  float cachedPctAtWifiStart = 0.0f;
+  int ledBlinksAtWifiStart = 0;
   float chargeAtPost = 0.0f;
   float cachedPctAtPost = 0.0f;
-  int ledBlinksAtPost = 0;
   bool staMode = false;
   bool clientInsecure = false;
   bool httpStarted = false;
@@ -171,19 +173,8 @@ struct String {
   std::string value;
 };
 
-struct {
-  void mode(int mode) {
-    assert(network.expectCalls);
-    if (mode == WIFI_STA) {
-      assert(!network.staMode);
-      network.staMode = true;
-      ++network.modeStaCalls;
-    } else {
-      assert(mode == WIFI_OFF && network.staMode);
-      network.staMode = false;
-      ++network.modeOffCalls;
-    }
-  }
+struct StubWiFi {
+  void mode(int mode);
   void begin(const char* ssid, const char* password) {
     assert(network.expectCalls && network.staMode);
     assert(std::string(ssid) == network.expectedSsid);
@@ -263,6 +254,22 @@ struct Servo {
 
 #include "../door_lock.ino"
 
+void StubWiFi::mode(int mode) {
+  assert(network.expectCalls);
+  if (mode == WIFI_STA) {
+    assert(!network.staMode);
+    network.staMode = true;
+    ++network.modeStaCalls;
+    network.chargeAtWifiStart = g_consumedMah;
+    network.cachedPctAtWifiStart = g_lastBatteryPct;
+    network.ledBlinksAtWifiStart = ledBlinks;
+  } else {
+    assert(mode == WIFI_OFF && network.staMode);
+    network.staMode = false;
+    ++network.modeOffCalls;
+  }
+}
+
 int HTTPClient::POST(String payload) {
   assert(network.expectCalls && network.httpStarted);
   assert(!powered && !attached);
@@ -270,7 +277,6 @@ int HTTPClient::POST(String payload) {
   ++network.postCalls;
   network.chargeAtPost = g_consumedMah;
   network.cachedPctAtPost = g_lastBatteryPct;
-  network.ledBlinksAtPost = ledBlinks;
   return network.postCode;
 }
 
@@ -1253,10 +1259,12 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
            batteryLevel(pctAfterNotify) == battery::Level::Replace);
   }
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(network.chargeAtWifiStart == chargeBeforeEstimate);
+  assert(network.cachedPctAtWifiStart == expectedPct);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + 3);
   if (connects && httpBeginOk) {
     assert(network.chargeAtPost == chargeBeforeEstimate);
     assert(network.cachedPctAtPost == expectedPct);
-    assert(network.ledBlinksAtPost == blinksBefore + 3);
   } else if (!connects) {
     assert(nowMs - timeBefore >= WIFI_TIMEOUT_MS);
   }
