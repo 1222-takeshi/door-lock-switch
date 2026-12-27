@@ -10,6 +10,8 @@
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
+  python3 tools/arm_sensitivity.py --bracket-creep-sweep [--swing DEG]
+      [--creep-months MONTHS,...] [--creep-drifts MM,...]
   python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]
   python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
@@ -109,6 +111,8 @@ DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm norm
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
+DEFAULT_CREEP_MONTHS = "6,12"     # elapsed-time analysis inputs
+DEFAULT_CREEP_DRIFTS = "0,0.5,1"  # mm of outward assembly drift, analysis inputs
 DEFAULT_DOME_HEIGHTS = "0,0.5,1.0,1.5"  # mm of assumed rise at the rocker centre
 DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nominal center
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
@@ -123,7 +127,8 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
-                    "--flex-deflections", "--lag-fractions", "--pivot-offsets", "--dome-heights")
+                    "--flex-deflections", "--lag-fractions", "--pivot-offsets", "--dome-heights",
+                    "--creep-months", "--creep-drifts")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -243,6 +248,8 @@ def normalize_argv(argv):
             arg = f"--torque-scales{separator}{value}"
         if option in ("--ar", "--arm", "--arm-"):
             arg = f"--arm-radius-sweep{separator}{value}"
+        if option == "--c":
+            arg = f"--command-lag-sweep{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
                 and argv[i + 1].startswith("-")
                 and not argv[i + 1].startswith("--")
@@ -596,6 +603,44 @@ def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
                  "first touch (deg)", "required swing (deg)"), table_rows)
 
 
+def print_bracket_creep_sweep(nominal, swing, months, drifts):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --bracket-creep-sweep")
+    target_y = front_y(nominal, swing)
+    target_depth = TILTED_FACE - target_y
+    if target_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --bracket-creep-sweep")
+
+    nominal_touch = swing_for_front_y(nominal, TILTED_FACE)
+    # Outward assembly drift reverses the plate-protrusion shift in the rocker frame.
+    rows = sweep_rows(nominal, target_y, [-drift for drift in drifts], (0,), (0,), (1,))
+    drift_cells = []
+    for drift, row in zip(drifts, rows):
+        touch, required = row["touch_swing"], row["req_swing"]
+        growth = required - swing if required is not None else None
+        touch_margin = swing - touch if touch is not None else None
+        touch_change = nominal_touch - touch if nominal_touch is not None and touch is not None else None
+        press_change = -growth if growth is not None else None
+        drift_cells.append((f"{drift:g}", *map(_fmt_num, (
+            touch, required, growth, touch_margin, touch_change, press_change,
+        ))))
+
+    print("Adhesive bracket creep at nominal geometry (descriptive analysis).")
+    print("Elapsed months and outward drift are analysis inputs. Each drift is evaluated at each listed "
+          "month independently, with no assumed time law.")
+    print("Positive drift moves the whole assembly away from the wall, increasing shaft_y in the "
+          "fixed rocker frame. A 1 mm drift is equivalent to a -1 mm plate-protrusion offset.")
+    print(f"First touch is at the out-tilted half. Full press targets {target_depth:.2f} mm of depth, "
+          f"the zero-drift depth at the {swing:g} deg reference swing.")
+    print("Margins subtract the corresponding threshold swing from the reference swing. Growth and "
+          "margin changes are relative to zero drift, where the full-press margin is zero.")
+    print("Negative margins are shortfalls. n/a means the corresponding threshold is unreachable.\n")
+    print_table(("elapsed (months)", "drift (mm)", "first touch (deg)", "required swing (deg)",
+                 "required swing growth (deg)", "first-touch margin (deg)",
+                 "first-touch margin change (deg)", "full-press margin change (deg)"),
+                [(f"{month:g}", *cells) for month, cells in product(months, drift_cells)])
+
+
 def print_plate_dome_sweep(nominal, dome_heights):
     rest_y = front_y(nominal)
     nominal_touch = swing_for_front_y(nominal, TILTED_FACE)
@@ -917,6 +962,12 @@ def main(argv=None):
                         help="compare wall plate protrusion offsets at nominal geometry")
     parser.add_argument("--plate-offsets", default=None,
                         help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
+    parser.add_argument("--bracket-creep-sweep", action="store_true",
+                        help="compare swing growth and margin changes for hypothetical outward bracket drift")
+    parser.add_argument("--creep-months",
+                        help=f"comma-separated elapsed month analysis inputs >= 0 (default {DEFAULT_CREEP_MONTHS})")
+    parser.add_argument("--creep-drifts",
+                        help=f"comma-separated outward drift analysis inputs, mm >= 0 (default {DEFAULT_CREEP_DRIFTS})")
     parser.add_argument("--plate-dome-sweep", action="store_true",
                         help="compare assumed dome heights at the rocker centre at nominal arm geometry")
     parser.add_argument("--dome-heights",
@@ -954,6 +1005,14 @@ def main(argv=None):
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
         parser.exit(2, "INVALID: --axis-ranking requires --worst-corner\n")
+    creep_inputs = ("creep_months", "creep_drifts")
+    if args.bracket_creep_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("bracket_creep_sweep", "swing", *creep_inputs)
+    ):
+        parser.exit(2, "INVALID: --bracket-creep-sweep is a standalone study mode\n")
+    if not args.bracket_creep_sweep and any(getattr(args, name) is not None for name in creep_inputs):
+        parser.exit(2, "INVALID: --creep-months and --creep-drifts require --bracket-creep-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1082,11 +1141,25 @@ def main(argv=None):
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
-            or args.plate_protrusion_sweep or args.arm_radius_sweep
+            or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
             or args.rocker_stiffness_sweep or args.torque_scale_sweep
             or args.worst_corner or args.arm_flex_sweep
             or args.command_lag_sweep or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.bracket_creep_sweep:
+        months = parse_number_list(
+            DEFAULT_CREEP_MONTHS if args.creep_months is None else args.creep_months,
+            "--creep-months", parser, allow_negative=False,
+        )
+        drifts = parse_number_list(
+            DEFAULT_CREEP_DRIFTS if args.creep_drifts is None else args.creep_drifts,
+            "--creep-drifts", parser, allow_negative=False,
+        )
+        try:
+            print_bracket_creep_sweep(nominal, swing, months, drifts)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.plate_dome_sweep:
         dome_heights = parse_number_list(
             DEFAULT_DOME_HEIGHTS if args.dome_heights is None else args.dome_heights,

@@ -21,13 +21,54 @@ def parse_sweep_table(text):
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
                         "torque scale (x)", "arm flex (deg)", "lag (%)",
-                        "pivot offset (mm)", "dome height (mm)") or set(cells[0]) == {"-"}:
+                        "pivot offset (mm)", "dome height (mm)", "elapsed (months)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
 
 
 class ArmSensitivityTest(unittest.TestCase):
+    def test_bracket_creep_sweep_reverses_plate_protrusion(self):
+        out = run("--bracket-creep-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs", out.stdout)
+        self.assertIn("away from the wall", out.stdout)
+        plate = run("--plate-protrusion-sweep", "--plate-offsets=0,-0.5,-1")
+        self.assertEqual(plate.returncode, 0, plate.stderr)
+        plate_rows = parse_sweep_table(plate.stdout)
+        expected = [
+            ["0", *plate_rows[0][-2:], "0.00", "6.40", "0.00", "0.00"],
+            ["0.5", *plate_rows[1][-2:], "2.02", "4.67", "-1.73", "-2.02"],
+            ["1", *plate_rows[2][-2:], "4.17", "2.87", "-3.53", "-4.17"],
+        ]
+        self.assertEqual(parse_sweep_table(out.stdout),
+                         [[month, *row] for month in ("6", "12") for row in expected])
+
+    def test_bracket_creep_sweep_custom_inputs_and_unreachable_target(self):
+        out = run("--bracket-creep-sweep", "--creep-months", "3.5",
+                  "--creep-drifts", "0,5,100", "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows[0], ["3.5", "0", "4.60", "12.00", "0.00", "7.40", "0.00", "0.00"])
+        self.assertLess(float(rows[1][5]), 0)
+        self.assertEqual(rows[1][3:5], ["n/a", "n/a"])
+        self.assertEqual(rows[1][-1], "n/a")
+        self.assertEqual(rows[2], ["3.5", "100", *(["n/a"] * 6)])
+
+    def test_bracket_creep_sweep_rejects_invalid_inputs(self):
+        mode = "--bracket-creep-sweep"
+        cases = [("--creep-drifts", "0"), ("--creep-months", "6"),
+                 (mode, "--plate-protrusion-sweep"), (mode, "--foam-tapes", "1"),
+                 (mode, "--delta", "1"), (mode, "--swing", "46"), (mode, "--swing", "1")]
+        cases.extend((mode, flag, value) for flag in ("--creep-drifts", "--creep-months")
+                     for value in ("", "0,", "-1,0", "nan", "inf", "1e999"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_plate_dome_sweep_at_nominal_geometry(self):
         out = run("--plate-dome-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)

@@ -351,6 +351,34 @@ swing. Use `--plate-offsets=-1,-0.5,0,0.5,1` to sample other offsets and
 Across the sampled range, greater protrusion reduces both rest clearances
 and both swings. The offsets are illustrative analysis inputs.
 
+## Adhesive bracket creep (Issue #346)
+
+```sh
+python3 tools/arm_sensitivity.py --bracket-creep-sweep
+```
+
+Elapsed months and outward assembly drift are hypothetical analysis inputs.
+At each listed month, the tool evaluates the same set of drift scenarios
+independently. The model keeps the rocker fixed and adds outward drift to
+`shaft_y`. This reverses the whole-assembly shift from plate protrusion, so a
+1 mm outward drift gives the geometry of a −1 mm plate offset.
+
+At the nominal 11° reference, full press targets the zero-drift depth of
+1.75 mm into the out-tilted half. A margin is the reference swing minus the
+swing needed for first touch or full press. Changes are relative to zero
+drift, where the first-touch margin is 6.40° and the full-press margin is 0°.
+
+| Elapsed month input | Drift input (mm) | Required swing (deg) | Swing growth (deg) | First-touch margin change (deg) | Full-press margin change (deg) |
+|---:|---:|---:|---:|---:|---:|
+| 6 and 12 | 0 | 11.00 | 0.00 | 0.00 | 0.00 |
+| 6 and 12 | 0.5 | 13.02 | 2.02 | −1.73 | −2.02 |
+| 6 and 12 | 1.0 | 15.17 | 4.17 | −3.53 | −4.17 |
+
+Use `--creep-months MONTHS,...` and `--creep-drifts MM,...` to supply other
+nonnegative inputs. Use `--swing DEG` to change the reference swing and its
+zero-drift target depth. The reference swing must reach past first touch and
+can go up to the nominal spoke angle.
+
 ## Effective arm radius (Issue #285)
 
 ```sh
