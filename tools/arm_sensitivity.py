@@ -10,6 +10,7 @@
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
+  python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
   python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]
@@ -107,6 +108,7 @@ DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm norm
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
+DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nominal center
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
@@ -119,7 +121,7 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
-                    "--flex-deflections", "--lag-fractions")
+                    "--flex-deflections", "--lag-fractions", "--pivot-offsets")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -592,6 +594,45 @@ def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
                  "first touch (deg)", "required swing (deg)"), table_rows)
 
 
+def print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets):
+    rest_y = front_y(nominal)
+    target_y = front_y(nominal, swing)
+    pad_height = nominal["pad_radius"] * sin(radians(nominal["spoke_angle"]))
+    # Use the nominal rise at rest pad height to estimate the local face slope.
+    # Within the fixed-face model, a pivot shift changes the two lever arms oppositely.
+    rise_per_mm = (TILTED_FACE - FLAT_FACE) / pad_height
+    table_rows = []
+    for offset in pivot_offsets:
+        shift = offset * rise_per_mm
+        row = [_fmt_signed(offset)]
+        for face_shift in (-shift, shift):  # upper, lower
+            tilted_y = TILTED_FACE + face_shift
+            row.extend(map(_fmt_num, (
+                rest_y - FLAT_FACE,
+                rest_y - tilted_y,
+                swing_for_front_y(nominal, tilted_y),
+                swing_for_front_y(nominal, target_y + face_shift),
+            )))
+        table_rows.append(row)
+
+    print("Rocker pivot offset at nominal arm geometry (descriptive analysis).")
+    print("Pivot offsets are analysis inputs relative to the nominal rocker center. "
+          "Positive moves the pivot toward the upper pad along the rocker face.")
+    print(f"The model uses the nominal {TILTED_FACE - FLAT_FACE:g} mm rise at the "
+          f"{pad_height:.2f} mm rest pad height to estimate a local slope. "
+          "The flat face stays fixed and the out-tilted face shifts toward the wall "
+          "for the upper pad and away for the lower pad as the offset increases.")
+    print(f"First touch is at each pad's out-tilted face. Required swing targets "
+          f"{TILTED_FACE - target_y:.2f} mm into that face (zero-offset depth at {swing:g} deg swing).")
+    print("Negative swing means the pad is already past that position at rest. "
+          "n/a means the face or target is unreachable in this model.\n")
+    headers = ("pivot offset (mm)",) + tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
+    )
+    print_table(headers, table_rows)
+
+
 def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axis_ranking=False):
     swing = TUNED_SWING_MIN
     target_y = front_y(nominal, swing)
@@ -841,6 +882,11 @@ def main(argv=None):
                         help="compare wall plate protrusion offsets at nominal geometry")
     parser.add_argument("--plate-offsets", default=None,
                         help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
+    parser.add_argument("--rocker-pivot-offset-sweep", action="store_true",
+                        help="compare pivot offsets along the rocker face at nominal arm geometry")
+    parser.add_argument("--pivot-offsets",
+                        help="comma-separated pivot offset analysis inputs from the nominal center, "
+                             f"mm (default {DEFAULT_PIVOT_OFFSETS})")
     parser.add_argument("--arm-radius-sweep", action="store_true",
                         help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
     parser.add_argument("--arm-flex-sweep", action="store_true",
@@ -872,6 +918,18 @@ def main(argv=None):
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
     sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
+    if args.pivot_offsets is not None and not args.rocker_pivot_offset_sweep:
+        parser.exit(2, "INVALID: --pivot-offsets requires --rocker-pivot-offset-sweep\n")
+    if args.rocker_pivot_offset_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.arm_radius_sweep or args.arm_flex_sweep or args.command_lag_sweep
+        or args.rocker_stiffness_sweep or args.torque_scale_sweep or args.worst_corner
+        or sweep_opts_given or args.shaft_offsets is not None or args.plate_offsets is not None
+        or args.rocker_stiffness_scales is not None or args.flex_deflections is not None
+        or args.lag_fractions is not None or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --rocker-pivot-offset-sweep is a standalone study mode\n")
     if args.lag_fractions is not None and not args.command_lag_sweep:
         parser.exit(2, "INVALID: --lag-fractions requires --command-lag-sweep\n")
     if args.command_lag_sweep and (
@@ -973,8 +1031,15 @@ def main(argv=None):
             or args.plate_protrusion_sweep or args.arm_radius_sweep
             or args.rocker_stiffness_sweep or args.torque_scale_sweep
             or args.worst_corner or args.arm_flex_sweep
-            or args.command_lag_sweep) and swing > nominal["spoke_angle"]:
+            or args.command_lag_sweep or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.rocker_pivot_offset_sweep:
+        pivot_offsets = parse_number_list(
+            DEFAULT_PIVOT_OFFSETS if args.pivot_offsets is None else args.pivot_offsets,
+            "--pivot-offsets", parser,
+        )
+        print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets)
+        return 0
     if args.command_lag_sweep:
         lag_fractions = parse_number_list(
             DEFAULT_LAG_FRACTIONS if args.lag_fractions is None else args.lag_fractions,
