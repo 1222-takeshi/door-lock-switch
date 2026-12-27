@@ -247,6 +247,26 @@ class ArmSensitivityTest(unittest.TestCase):
             ["Pad tilt edge (deg)", "0", "+1", "13.86", "2.86"],
         ])
 
+    def test_monte_carlo_reports_reproducible_combined_reach(self):
+        out = run("--monte-carlo")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(run("--monte-carlo").stdout, out.stdout)
+        self.assertIn("Seed 351, 10000 draws", out.stdout)
+        self.assertIn("Analysis inputs", out.stdout)
+        self.assertIn("Inside the 11-15 deg tuning window: 3035/10000 draws (30.35%)", out.stdout)
+        self.assertIn("Unreachable target: 0/10000 draws", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["Axis", "Minimum", "Maximum"],
+            ["Shaft offset (mm)", "-1", "1"],
+            ["Foam thickness (mm)", "0", "1"],
+            ["Remaining felt after compression (mm)", "1", "2"],
+            ["Pad tilt edge (deg)", "-1", "1"],
+            ["Plate protrusion offset (mm)", "-1", "1"],
+            ["Upper rest-angle error (deg)", "-3", "3"],
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["0.17", "11.98", "15.10", "18.59", "36.76"],
+        ])
+
     def test_documented_nominals(self):
         out = run()
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -810,6 +830,9 @@ class ArmSensitivityTest(unittest.TestCase):
             ("--sweep", "--delta-deg", "1"),           # single-input option in sweep mode
             ("--sweep", "--swing", "50"),              # exceeds nominal spoke_angle 45
             ("--sweep", "--foam-tapes", "-0.5"),       # negative foam thickness
+            ("--monte-carlo", "--worst-corner"),
+            ("--monte-carlo", "--foam-tapes", "0"),
+            ("--monte-carlo", "--swing", "12"),
             ("--sweep", "--foam-tapes", "0,-1"),       # negative foam item
             ("--sweep", "--torque-scales", "0"),       # zero torque scale
             ("--sweep", "--torque-scales", "-1"),      # negative torque scale
