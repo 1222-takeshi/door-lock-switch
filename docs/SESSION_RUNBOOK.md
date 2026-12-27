@@ -668,6 +668,7 @@ after STOP.
 - [Per-axis contribution ranking (#310)](BENCH_TOOLS.md#bench-setup-commands) ranks modeled full-press margin loss one adverse input at a time, with shaft offset, foam thickness, felt compression, and plate protrusion tied for the largest loss.
 - [Printed arm flex sweep (#318)](OFFSET_MITIGATION.md#printed-arm-flex-issue-318) shows how each degree of modeled arm deflection adds one degree of commanded swing to reach full press, while the first-touch threshold stays fixed.
 - [Servo command lag sweep (#323)](OFFSET_MITIGATION.md#servo-command-lag-issue-323) shows how modeled lag reduces effective swing and press depth at hold start, with every tested nonzero lag case beyond first touch and short of full press.
+- [Rocker pivot offset sweep (#331)](BENCH_TOOLS.md#bench-setup-commands) shows how moving the modeled pivot toward the upper pad increases its tilted rest clearance, first-touch swing, and full-press swing while decreasing all three for the lower pad and keeping both flat rest clearances fixed.
 
 ### Exit evidence
 
