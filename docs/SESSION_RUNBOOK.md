@@ -669,6 +669,7 @@ after STOP.
 - [Printed arm flex sweep (#318)](OFFSET_MITIGATION.md#printed-arm-flex-issue-318) shows how each degree of modeled arm deflection adds one degree of commanded swing to reach full press, while the first-touch threshold stays fixed.
 - [Servo command lag sweep (#323)](OFFSET_MITIGATION.md#servo-command-lag-issue-323) shows how modeled lag reduces effective swing and press depth at hold start, with every tested nonzero lag case beyond first touch and short of full press.
 - [Rocker pivot offset sweep (#331)](BENCH_TOOLS.md#bench-setup-commands) shows how moving the modeled pivot toward the upper pad increases its tilted rest clearance, first-touch swing, and full-press swing while decreasing all three for the lower pad and keeping both flat rest clearances fixed.
+- [Wall plate dome sweep (#338)](BENCH_TOOLS.md#bench-setup-commands) shows how greater modeled outward rise reduces flat and out-tilted rest clearances and first-touch swing equally for both pads.
 
 ### Exit evidence
 
