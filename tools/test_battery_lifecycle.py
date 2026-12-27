@@ -379,6 +379,52 @@ int main() {
                     python_level = bl.level_from_percent(percent, c.level_ok_min, c.level_low_min)
                     self.assertEqual(python_level.value, firmware_level, f"Python estimate {percent}%")
 
+    def test_dense_loaded_voltage_computation_parity(self):
+        harness = r"""
+int main() {
+  const battery::Profile profiles[] = {
+      battery::alkalineAaX4Profile(), battery::nimhAaX5Profile()};
+  unsigned profileIndex;
+  float restPack, loadedPack, loadMin;
+  int fields;
+  while ((fields = std::scanf("%u %f %f %f", &profileIndex, &restPack,
+                              &loadedPack, &loadMin)) == 4) {
+    const auto& profile = profiles[profileIndex];
+    // Match the pack-to-cell conversion of a measured reading in door_lock.ino.
+    const float loadedCell = loadedPack >= 0.0f ? loadedPack / profile.cells : -1.0f;
+    const float percent = battery::estimatePercent(profile, restPack, loadedCell, 0.0f, loadMin);
+    std::printf("%a %a\n", loadedCell, percent);
+  }
+  return fields == EOF ? 0 : 1;
+}
+"""
+        c = self.constants
+        cases = []
+        rows = []
+        for index, profile in enumerate((c.alkaline, c.nimh)):
+            pack_drop = bl.ASSUMED_LOAD_DROP_CELL_V * profile.cells
+            # 1 mV steps from 4 x 0.90 V to 5 x 1.70 V bracket both curves
+            # and both load cutoffs, including the U5 measurement points.
+            for millivolts in range(3600, 8501):
+                rest_pack = Decimal(millivolts) / 1000
+                loaded_pack = max(Decimal(0), rest_pack - pack_drop)
+                cases.append((profile, rest_pack, loaded_pack))
+                rows.append(f"{index} {rest_pack} {loaded_pack} {c.load_cell_min_v}\n")
+
+        output = run_estimator_host(harness, "".join(rows))
+        self.assertEqual(len(output), len(cases))
+        for (profile, rest_pack, loaded_pack), line in zip(cases, output):
+            cpp_loaded, cpp_percent = map(float.fromhex, line.split())
+            loaded = bl._assumed_loaded_cell_volts(profile, rest_pack)
+            percent = bl.estimate_percent(profile, rest_pack, loaded, 0, c.load_cell_min_v)
+            with self.subTest(profile=profile.key, rest_pack=rest_pack, loaded_pack=loaded_pack):
+                # The measured pack input rounds before the C++ division.
+                self.assertIn(Decimal.from_float(cpp_loaded), adjacent_float32(loaded),
+                              f"loaded V/cell: Python {loaded}, C++ {cpp_loaded:.9g}")
+                self.assertEqual(float(percent), cpp_percent,
+                                 f"remaining percent at {loaded} V/cell in Python, "
+                                 f"{cpp_loaded:.9g} V/cell in C++")
+
     def test_seeded_long_run_consumption_parity(self):
         harness = r"""
 int main() {
