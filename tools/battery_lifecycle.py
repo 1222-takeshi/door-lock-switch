@@ -4,6 +4,7 @@
                                      [--divider-drain] [--divider-drain-ma MA]
                                      [--divider-ratio-error-pct PCT] ...
                                      [--load-collapse-threshold-v V] ...
+                                     [--timer-wake-duration-s S] ...
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
@@ -38,6 +39,13 @@ and a resting-voltage model derived from each profile's discharge curve.
 Repeat --load-collapse-threshold-v to compare assumed thresholds in V per cell
 against the firmware default. The optional report uses an illustrative load
 voltage drop and shows both profiles.
+
+Repeat --timer-wake-duration-s to compare assumed active timer wake durations
+in seconds against the placeholder timer event cost. Rather than inventing a
+new wake current, the analysis treats the parsed placeholder timer event cost
+as corresponding to a labelled 10 s baseline duration and scales wake charge
+linearly with duration, comparing timer wake daily drain against deep-sleep
+standing drain.
 
 --combined-spread compares the main report's nominal result with the U4 grid
 endpoints and the self-discharge and seasonal examples in docs/POWER_BUDGET.md.
@@ -94,6 +102,10 @@ DIVIDER_NOMINAL_PACK_V = Decimal("6.0")
 U5_PACK_VOLTS = tuple(map(Decimal, ("4.0", "4.5", "5.0", "5.5", "6.0", "6.6")))
 # Illustrative voltage drop used only by the load-collapse sensitivity analysis.
 ASSUMED_LOAD_DROP_CELL_V = Decimal("0.15")
+# Assumed baseline active duration (seconds) represented by MAH_PER_TIMER_WAKE
+# for the timer wake duration analysis (analysis assumption, not a measurement).
+ASSUMED_TIMER_WAKE_DURATION_S = Decimal("10")
+MAX_TIMER_WAKE_DURATION_S = Decimal(86400)
 SELF_DISCHARGE_MONTH_DAYS = Decimal(30)
 MAX_SELF_DISCHARGE_PCT = Decimal(100)
 DERATING_TEMPERATURES_C = (0, 40)
@@ -299,6 +311,22 @@ def load_constants(root=None):
 def divider_standing_drain_ma():
     """Estimated divider standing current in mA from the documented nominal values."""
     return DIVIDER_NOMINAL_PACK_V * Decimal(1000) / (DIVIDER_TOP_OHM + DIVIDER_BOTTOM_OHM)
+
+
+def timer_wake_derived_current_ma(constants):
+    """Implied average active current (mA) from the placeholder cost and baseline duration."""
+    return constants.mah_per_timer_wake * Decimal(3600) / ASSUMED_TIMER_WAKE_DURATION_S
+
+
+def timer_wake_charge_mah(constants, duration_s):
+    """Assumed per-wake charge (mAh) scaled linearly from the firmware placeholder."""
+    duration = _to_decimal(duration_s)
+    if not duration.is_finite() or not 0 <= duration <= MAX_TIMER_WAKE_DURATION_S:
+        raise ValueError(
+            f"INVALID timer_wake_duration_s: {duration_s!r} "
+            f"(need a finite value >= 0 and <= {MAX_TIMER_WAKE_DURATION_S})"
+        )
+    return constants.mah_per_timer_wake * duration / ASSUMED_TIMER_WAKE_DURATION_S
 
 
 def _to_decimal(value):
@@ -869,6 +897,105 @@ def _format_load_collapse_sensitivity(scenarios, constants, profiles, thresholds
     return "\n".join(lines)
 
 
+def _format_timer_wake_duration_sensitivity(results_by_scenario, constants, sleep_ma,
+                                            divider_drain_ma, durations):
+    baseline_s = ASSUMED_TIMER_WAKE_DURATION_S
+    durations = sorted({baseline_s, *durations})
+    headers = " | ".join(
+        f"{_fmt_num(duration)} s (baseline)" if duration == baseline_s else f"{_fmt_num(duration)} s (assumed)"
+        for duration in durations
+    )
+    wake_charges = [timer_wake_charge_mah(constants, duration) for duration in durations]
+    derived_ma = timer_wake_derived_current_ma(constants)
+    scenario_rates = {scenario.timer_wakes_per_day for scenario, _ in results_by_scenario}
+    table_timer_wakes = (next(iter(scenario_rates)) if len(scenario_rates) == 1
+                         else constants.default_timer_wakes_per_day)
+    sleep_inputs = sorted({*SLEEP_SENSITIVITY_MA, *((sleep_ma,) if sleep_ma > 0 else ())})
+    if divider_drain_ma > 0:
+        sleep_label = "standing drain incl. divider"
+        share_label = "timer % / standing %"
+        columns_header = "Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
+    else:
+        sleep_label = "deep-sleep standing drain"
+        share_label = "timer % / sleep %"
+        columns_header = "Sleep input (mA) | Sleep drain (mAh/day)"
+
+    placeholder_mah = _fmt_num(constants.mah_per_timer_wake)
+    baseline_text = _fmt_num(baseline_s)
+    default_wakes_text = _fmt_num(constants.default_timer_wakes_per_day)
+    table_wakes_text = _fmt_num(table_timer_wakes)
+    lines = [
+        "Timer wake duration sensitivity (analysis assumptions)",
+        f"  Firmware placeholder: {placeholder_mah} mAh per timer wake "
+        f"(firmware/door_lock.ino, docs/POWER_BUDGET.md); default {default_wakes_text} wakes/day.",
+        f"  Assumption: {placeholder_mah} mAh placeholder represents a {baseline_text} s active wake duration "
+        f"(derived average wake current: {_fmt_estimated_drain(derived_ma)} mA = "
+        f"{placeholder_mah} mAh / ({baseline_text} s / 3600 s/h); not a measurement).",
+        f"  Assumption: for a stated duration d, assumed wake charge = {placeholder_mah} mAh × (d / {baseline_text} s), "
+        f"so {baseline_text} s reproduces the firmware placeholder cost.",
+        "  Standing deep-sleep drain uses the tool's existing 24 h framing; active wake time is not subtracted from 24 h.",
+        f"  Timer wakes vs {sleep_label} at {table_wakes_text} timer wakes/day "
+        f"({share_label} of combined drain)",
+        f"    {columns_header} | {headers}",
+        "    Assumed wake charge (mAh/wake) | | " + " | ".join(_fmt_estimated_drain(q) for q in wake_charges),
+        "    Timer wake drain (mAh/day) | | "
+        + " | ".join(_fmt_estimated_drain(table_timer_wakes * q) for q in wake_charges),
+    ]
+    displayed_divider_daily = Decimal(_fmt_estimated_drain(_standing_daily_mah(divider_drain_ma)))
+    for current in sleep_inputs:
+        standing_daily = _standing_daily_mah(current) + _standing_daily_mah(divider_drain_ma)
+        standing_text = _fmt_num(_standing_daily_mah(current) + displayed_divider_daily)
+        current_text = str(current) if current in SLEEP_SENSITIVITY_MA else _fmt_num(current)
+        cells = []
+        for charge in wake_charges:
+            timer_daily = table_timer_wakes * charge
+            combined = timer_daily + standing_daily
+            if combined > 0:
+                timer_pct = (Decimal(100) * timer_daily / combined).quantize(Decimal("0.1"))
+                sleep_pct = Decimal("100.0") - timer_pct
+                cells.append(f"{timer_pct:.1f}% / {sleep_pct:.1f}%")
+            else:
+                cells.append("n/a")
+        lines.append("    " + " | ".join([current_text, standing_text, *cells]))
+
+    lines.extend([
+        "  Scenario OK-phase daily drain (mAh/day; timer wake share of OK-phase drain)",
+        "  Includes each scenario's timer wake rate, light presses, lock cycles, sleep, divider drain and self-discharge.",
+        f"    Scenario | Profile | {headers}",
+    ])
+    for scenario, results in results_by_scenario:
+        for nominal in results:
+            cells = []
+            for duration, charge in zip(durations, wake_charges):
+                variant = constants if duration == baseline_s else replace(constants, mah_per_timer_wake=charge)
+                ok_daily = _base_daily_mah(nominal.profile, scenario, variant)
+                timer_daily = _to_decimal(scenario.timer_wakes_per_day) * charge
+                if ok_daily > 0:
+                    share_pct = (Decimal(100) * timer_daily / ok_daily).quantize(Decimal("0.1"))
+                    cells.append(f"{_fmt_estimated_drain(ok_daily)} ({share_pct:.1f}%)")
+                else:
+                    cells.append("0 (n/a)")
+            lines.append("    " + " | ".join([scenario.name, nominal.profile.label, *cells]))
+
+    lines.extend([
+        "  Estimated Low / Replace days at nominal capacity (change from baseline in days)",
+        "  Uses each report scenario's placeholder event costs, notifications, sleep, divider drain and self-discharge.",
+        f"    Scenario | Profile | {headers}",
+    ])
+    for scenario, results in results_by_scenario:
+        for nominal in results:
+            cells = []
+            for duration, charge in zip(durations, wake_charges):
+                if duration == baseline_s:
+                    result = nominal
+                else:
+                    variant = replace(constants, mah_per_timer_wake=charge)
+                    result = simulate_lifecycle(nominal.profile, scenario, variant)
+                cells.append(_format_transition_shift(result, nominal))
+            lines.append("    " + " | ".join([scenario.name, nominal.profile.label, *cells]))
+    return "\n".join(lines)
+
+
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile):
     winter, summer = DERATING_TEMPERATURES_C
     temperatures = ("Nominal (20–25 °C)", f"Winter ({winter} °C)", f"Summer ({summer} °C)")
@@ -1167,6 +1294,9 @@ def main(argv=None):
     parser.add_argument("--load-collapse-threshold-v", action="append", default=[], metavar="V",
                         help="load-collapse threshold assumption in volts per cell; repeat to compare "
                              "values against the firmware default for both profiles")
+    parser.add_argument("--timer-wake-duration-s", action="append", default=[], metavar="S",
+                        help="assumed active timer wake duration in seconds (>= 0, <= 86400); "
+                             "repeat to compare durations against the placeholder timer event cost")
     for key in ("alkaline", "nimh"):
         parser.add_argument(f"--{key}-self-discharge-pct-per-month", default="0",
                             help=f"{key} self-discharge assumption in %% of nominal capacity per 30 days (default: 0)")
@@ -1206,6 +1336,10 @@ def main(argv=None):
     collapse_thresholds = [
         _nonnegative_decimal(raw, "--load-collapse-threshold-v", parser)
         for raw in args.load_collapse_threshold_v
+    ]
+    timer_wake_durations = [
+        _nonnegative_decimal(raw, "--timer-wake-duration-s", parser, maximum=MAX_TIMER_WAKE_DURATION_S)
+        for raw in args.timer_wake_duration_s
     ]
 
     sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
@@ -1271,6 +1405,10 @@ def main(argv=None):
         print("\n" + _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, ratio_errors))
     if any(value != constants.load_cell_min_v for value in collapse_thresholds):
         print("\n" + _format_load_collapse_sensitivity(scenarios, constants, configured_profiles, collapse_thresholds))
+    if timer_wake_durations:
+        print("\n" + _format_timer_wake_duration_sensitivity(
+            results_by_scenario, constants, sleep_ma, divider_drain_ma, timer_wake_durations,
+        ))
     return 0
 
 
