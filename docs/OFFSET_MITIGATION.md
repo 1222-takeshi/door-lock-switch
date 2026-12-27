@@ -5,7 +5,7 @@ This study compares mounting choices using the geometry and sweep in
 11–15 deg tuning window. The tool retains the unresolved 5.5 N force note from
 [`LIGHT_SWITCH.md`](LIGHT_SWITCH.md).
 
-See the [U6 bench study links in the session runbook](SESSION_RUNBOOK.md#bench-study-results) for the tuning table and related studies, including rocker stiffness, servo torque scale, the worst-case corner summary, the per-axis contribution ranking, printed arm flex, servo command lag, and rocker pivot offset.
+See the [U6 bench study links in the session runbook](SESSION_RUNBOOK.md#bench-study-results) for the tuning table and related studies, including rocker stiffness, servo torque scale, the worst-case corner summary, the per-axis contribution ranking, printed arm flex, servo command lag, rocker pivot offset, and wall plate dome.
 
 ## Same #207 sweep grid and baseline
 
