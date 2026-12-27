@@ -34,9 +34,27 @@ uint32_t nowMs = 0;
 uint32_t wakeDeadlineMs = 0;
 bool powered = false;
 bool attached = false;
+bool allowLockServo = false;
+int attachedServoPin = -1;
+bool lockSwitchCloses = false;
+bool lockSwitchClosed = false;
 bool railEnabledThisWake = false;
 bool reachedPressAngle = false;
 CutAt cutAt = CutAt::None;
+
+struct WakeTrace {
+  std::vector<ServoCommand> lockCommands;
+  int lockAttachCount = 0;
+  float chargeAtLockAttach = 0.0f;
+  float cachedPctAtLockAttach = 0.0f;
+  int adcReadsAtLockAttach = 0;
+  int ledBlinksAtLockAttach = 0;
+  float chargeAtLoadedAdc = -1.0f;
+  float chargeAtRestAdc = -1.0f;
+  float chargeAtFirstLedBlink = -1.0f;
+  float cachedPctAtFirstLedBlink = -1.0f;
+};
+WakeTrace wakeTrace;
 
 int wakeCause = 0;
 uint64_t wakeExt1Status = 0;
@@ -80,6 +98,9 @@ struct StubNetwork {
   int headerCalls = 0;
   int postCalls = 0;
   int endCalls = 0;
+  float chargeAtWifiStart = 0.0f;
+  float cachedPctAtWifiStart = 0.0f;
+  int ledBlinksAtWifiStart = 0;
   float chargeAtPost = 0.0f;
   float cachedPctAtPost = 0.0f;
   bool staMode = false;
@@ -120,10 +141,7 @@ int doorSensorReads = 0;
 void pinMode(int, int) {}
 void analogReadResolution(int) {}
 void analogSetPinAttenuation(int, int) {}
-int analogReadMilliVolts(int) {
-  ++adcReads;
-  return batteryAdcMilliVolts;
-}
+int analogReadMilliVolts(int);
 void rtc_gpio_pulldown_en(int) {}
 void esp_sleep_enable_ext1_wakeup(uint64_t mask, int mode) {
   ext1Mask = mask;
@@ -155,19 +173,8 @@ struct String {
   std::string value;
 };
 
-struct {
-  void mode(int mode) {
-    assert(network.expectCalls);
-    if (mode == WIFI_STA) {
-      assert(!network.staMode);
-      network.staMode = true;
-      ++network.modeStaCalls;
-    } else {
-      assert(mode == WIFI_OFF && network.staMode);
-      network.staMode = false;
-      ++network.modeOffCalls;
-    }
-  }
+struct StubWiFi {
+  void mode(int mode);
   void begin(const char* ssid, const char* password) {
     assert(network.expectCalls && network.staMode);
     assert(std::string(ssid) == network.expectedSsid);
@@ -229,6 +236,7 @@ struct Servo {
   void detach() {
     assert(attached);
     attached = false;
+    attachedServoPin = -1;
   }
 };
 
@@ -246,8 +254,25 @@ struct Servo {
 
 #include "../door_lock.ino"
 
+void StubWiFi::mode(int mode) {
+  assert(network.expectCalls);
+  if (mode == WIFI_STA) {
+    assert(!network.staMode);
+    network.staMode = true;
+    ++network.modeStaCalls;
+    network.chargeAtWifiStart = g_consumedMah;
+    network.cachedPctAtWifiStart = g_lastBatteryPct;
+    network.ledBlinksAtWifiStart = ledBlinks;
+  } else {
+    assert(mode == WIFI_OFF && network.staMode);
+    network.staMode = false;
+    ++network.modeOffCalls;
+  }
+}
+
 int HTTPClient::POST(String payload) {
   assert(network.expectCalls && network.httpStarted);
+  assert(!powered && !attached);
   assert(std::string(payload.c_str()) == network.expectedPayload);
   ++network.postCalls;
   network.chargeAtPost = g_consumedMah;
@@ -255,10 +280,23 @@ int HTTPClient::POST(String payload) {
   return network.postCode;
 }
 
+int analogReadMilliVolts(int) {
+  ++adcReads;
+  if (attached && attachedServoPin == PIN_LOCK_SERVO) {
+    if (wakeTrace.chargeAtLoadedAdc < 0.0f) wakeTrace.chargeAtLoadedAdc = g_consumedMah;
+    assert(wakeTrace.chargeAtLoadedAdc == g_consumedMah);
+  } else if (wakeTrace.lockAttachCount > 0) {
+    if (wakeTrace.chargeAtRestAdc < 0.0f) wakeTrace.chargeAtRestAdc = g_consumedMah;
+    assert(wakeTrace.chargeAtRestAdc == g_consumedMah);
+  }
+  return batteryAdcMilliVolts;
+}
+
 namespace {
 
 const uint64_t lightWakeBit = 1ULL << PIN_LIGHT_BUTTON;
 const uint64_t lockWakeBit = 1ULL << PIN_LOCK_BUTTON;
+const uint64_t doorWakeBit = 1ULL << PIN_DOOR_SENSOR;
 const bool powerOnNextUpper = g_lightNextUpper;
 
 int pressAngle(bool upper) {
@@ -269,13 +307,28 @@ int pressAngle(bool upper) {
 }  // namespace
 
 void Servo::attach(int pin, int, int) {
-  assert(pin == PIN_LIGHT_SERVO);
+  assert(pin == PIN_LIGHT_SERVO || (allowLockServo && pin == PIN_LOCK_SERVO));
   assert(powered && !attached);
   attached = true;
+  attachedServoPin = pin;
+  if (pin == PIN_LOCK_SERVO) {
+    ++wakeTrace.lockAttachCount;
+    wakeTrace.chargeAtLockAttach = g_consumedMah;
+    wakeTrace.cachedPctAtLockAttach = g_lastBatteryPct;
+    wakeTrace.adcReadsAtLockAttach = adcReads;
+    wakeTrace.ledBlinksAtLockAttach = ledBlinks;
+  }
 }
 
 void Servo::write(int angle) {
   assert(powered && attached);
+  if (attachedServoPin == PIN_LOCK_SERVO) {
+    wakeTrace.lockCommands.push_back({angle, nowMs});
+    if (lockSwitchCloses && angle == LOCK_SERVO_LOCK_ANGLE) {
+      lockSwitchClosed = true;
+    }
+    return;
+  }
   commands.push_back({angle, nowMs});
   if (angle == pressAngle(true) || angle == pressAngle(false)) {
     reachedPressAngle = true;
@@ -290,7 +343,7 @@ void Servo::write(int angle) {
 void delay(uint32_t ms) {
   nowMs += ms;
   if (wakeDeadlineMs != 0) assert(nowMs <= wakeDeadlineMs);
-  if (attached && !commands.empty() &&
+  if (attached && attachedServoPin == PIN_LIGHT_SERVO && !commands.empty() &&
       std::abs(commands.back().angle - LIGHT_SERVO_REST_ANGLE) ==
           LIGHT_PRESS_DELTA_DEG / 2) {
     if (toggleRockerMidOutbound && !reachedPressAngle) {
@@ -311,11 +364,17 @@ int digitalRead(int pin) {
     return doorSensorLevel;
   }
   assert(pin == PIN_LOCK_STATE);
-  return HIGH;
+  return lockSwitchClosed ? LOW : HIGH;
 }
 
 void digitalWrite(int pin, int value) {
-  if (pin == PIN_STATUS_LED && value == HIGH) ++ledBlinks;
+  if (pin == PIN_STATUS_LED && value == HIGH) {
+    if (wakeTrace.chargeAtFirstLedBlink < 0.0f) {
+      wakeTrace.chargeAtFirstLedBlink = g_consumedMah;
+      wakeTrace.cachedPctAtFirstLedBlink = g_lastBatteryPct;
+    }
+    ++ledBlinks;
+  }
   if (pin == PIN_SERVO_POWER_EN) {
     powered = (value == HIGH) == SERVO_POWER_ACTIVE_HIGH;
     railEnabledThisWake |= powered;
@@ -351,6 +410,11 @@ void simulateColdBoot() {
 void resetFixture() {
   nowMs = 0;
   wakeDeadlineMs = 0;
+  allowLockServo = false;
+  attachedServoPin = -1;
+  lockSwitchCloses = false;
+  lockSwitchClosed = false;
+  wakeTrace = WakeTrace();
   cutAt = CutAt::None;
   lightButtonHeld = false;
   lockButtonReleaseMs = 0;
@@ -375,6 +439,7 @@ void startLightWake() {
 
 void runWake() {
   commands.clear();
+  wakeTrace = WakeTrace();
   reachedPressAngle = false;
   railEnabledThisWake = false;
   ext1Mask = 0;
@@ -1078,6 +1143,136 @@ void assertNextLightPressStillWorks() {
   assertNoNetworkCalls();
 }
 
+// Combined EXT1 wake: pushLightSwitch() runs first and crosses the estimator
+// from Low into Replace, then runLockSequence() runs in the same wake (triggered
+// by either PIN_DOOR_SENSOR or a short PIN_LOCK_BUTTON press) and performs the
+// battery estimate, Replace LED indication, and notification attempt.
+void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
+                                        bool connects, bool httpBeginOk,
+                                        int postCode) {
+  assert(secondWakeBit == doorWakeBit || secondWakeBit == lockWakeBit);
+  resetFixture();
+  doorSensorLevel = HIGH;
+  allowLockServo = true;
+  lockSwitchCloses = lockCloses;
+  g_lockCycleCount = 7;
+
+  // Seed just below the 15% (1700 mAh) cutoff so MAH_PER_LIGHT_PUSH alone
+  // crosses from Low into Replace at the steady rest voltage.
+  const float chargeBefore = 1699.875f;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore);
+  assert(g_lastBatteryPct == pctBefore &&
+         batteryLevel(pctBefore) == battery::Level::Low);
+  assert(ledBlinks == 2);
+  assertNoNetworkCalls();
+
+  // Verify the light press alone crosses into Replace before any lock charge.
+  const float chargeAfterLight = chargeBefore + MAH_PER_LIGHT_PUSH;
+  const float pctAfterLight = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeAfterLight, LOAD_CELL_MIN_V);
+  assert(pctAfterLight < pctBefore &&
+         batteryLevel(pctAfterLight) == battery::Level::Replace);
+
+  // If the lock switch closes, MAH_PER_LOCK_CYCLE is charged before estimating;
+  // otherwise runLockSequence() skips the lock charge and still estimates.
+  const float chargeBeforeEstimate =
+      chargeAfterLight + (lockCloses ? MAH_PER_LOCK_CYCLE : 0.0f);
+  const float loadedCellVolts = restVolts / cellCount();
+  assert(loadedCellVolts >= LOAD_CELL_MIN_V);
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), restVolts, loadedCellVolts, chargeBeforeEstimate,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(expectedPct) == battery::Level::Replace);
+  assert(lockCloses ? expectedPct < pctAfterLight : expectedPct == pctAfterLight);
+
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  expectNotification(battery::Level::Replace, expectedPct, connects,
+                     httpBeginOk, postCode);
+#else
+  assert(!connects && !httpBeginOk && postCode == 0);
+#endif
+
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t timeBefore = nowMs;
+  if (secondWakeBit == lockWakeBit) {
+    // Short press returns false from checkBatteryResetGesture() without reset.
+    lockButtonReleaseMs = nowMs + (DEBUG_SERIAL ? 50u : 0u) + 200u;
+  }
+
+  wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+  wakeExt1Status = lightWakeBit | secondWakeBit;
+  runWake();
+
+  // Light press ran first, followed by the lock sequence in the same wake.
+  assertCompletedMotion(true);
+  assert(rockerUpperIn && rockerChanges == 1 && !g_lightNextUpper);
+  assert(wakeTrace.lockAttachCount == 1);
+  assert(!wakeTrace.lockCommands.empty() &&
+         wakeTrace.lockCommands.front().angle == LOCK_SERVO_PARK_ANGLE &&
+         wakeTrace.lockCommands.back().angle == LOCK_SERVO_PARK_ANGLE);
+  assert(commands.back().atMs < wakeTrace.lockCommands.front().atMs);
+  assert(lockSwitchClosed == lockCloses);
+  assert(g_lockCycleCount == lockCyclesBefore + (lockCloses ? 1u : 0u));
+
+  // Charge ordering:
+  // 1) pushLightSwitch() adds MAH_PER_LIGHT_PUSH without reading ADC/LED/cache.
+  assert(wakeTrace.chargeAtLockAttach == chargeAfterLight);
+  assert(wakeTrace.cachedPctAtLockAttach == pctBefore);
+  assert(wakeTrace.adcReadsAtLockAttach == adcBefore);
+  assert(wakeTrace.ledBlinksAtLockAttach == blinksBefore);
+  // 2) Mid-sweep loaded ADC sample happens before MAH_PER_LOCK_CYCLE.
+  assert(wakeTrace.chargeAtLoadedAdc == chargeAfterLight);
+  // 3) Post-lock rest ADC sample happens after MAH_PER_LOCK_CYCLE (if reached)
+  //    and before MAH_PER_NOTIFY.
+  assert(wakeTrace.chargeAtRestAdc == chargeBeforeEstimate);
+  assert(adcReads == adcBefore + 32);
+  // 4) indicateBattery(Replace) runs after estimateBatteryPercent() and before
+  //    notifyBatteryIfNeeded(), blinking 3 times for Replace.
+  assert(wakeTrace.chargeAtFirstLedBlink == chargeBeforeEstimate);
+  assert(wakeTrace.cachedPctAtFirstLedBlink == expectedPct);
+  assert(ledBlinks == blinksBefore + 3);
+
+  // 5) Final classification, cache and notification charge.
+  const bool chargedNotify = LIGHT_FAULTS_NOTIFY_CONFIGURED && connects;
+  const float expectedFinalCharge =
+      chargeBeforeEstimate + (chargedNotify ? MAH_PER_NOTIFY : 0.0f);
+  assert(g_consumedMah == expectedFinalCharge);
+  assert(g_lastBatteryPct == expectedPct);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assert(!powered && !attached);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+
+  if (chargedNotify) {
+    assert(nowMs - timeBefore < WIFI_TIMEOUT_MS);
+    const float pctAfterNotify = battery::estimatePercent(
+        activeProfile(), restVolts, -1.0f, g_consumedMah, LOAD_CELL_MIN_V);
+    assert(pctAfterNotify < expectedPct &&
+           batteryLevel(pctAfterNotify) == battery::Level::Replace);
+  }
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(network.chargeAtWifiStart == chargeBeforeEstimate);
+  assert(network.cachedPctAtWifiStart == expectedPct);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + 3);
+  if (connects && httpBeginOk) {
+    assert(network.chargeAtPost == chargeBeforeEstimate);
+    assert(network.cachedPctAtPost == expectedPct);
+  } else if (!connects) {
+    assert(nowMs - timeBefore >= WIFI_TIMEOUT_MS);
+  }
+#else
+  assertNoNetworkCalls();
+#endif
+}
+
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
 void assertSuccessfulNotification() {
   assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
@@ -1188,6 +1383,50 @@ void testNotificationAttemptAtLowConnectTimeout() {
   assert(!network.staMode && !network.httpStarted);
   assertNextLightPressStillWorks();
 }
+
+void testLightCrossesIntoReplaceSameWakeNotifySuccess() {
+  for (const uint64_t secondWakeBit : {doorWakeBit, lockWakeBit}) {
+    for (const bool lockCloses : {true, false}) {
+      runLightCrossesIntoReplaceSameWake(secondWakeBit, lockCloses, true, true, 200);
+      assertSuccessfulNotification();
+      allowLockServo = false;
+      assertNextLightPressStillWorks();
+    }
+  }
+}
+
+void testLightCrossesIntoReplaceSameWakePostFailure() {
+  runLightCrossesIntoReplaceSameWake(doorWakeBit, true, true, true, 500);
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1 && network.statusCalls == 2);
+  assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+  assert(network.httpBeginCalls == 1 && network.headerCalls == 1);
+  assert(network.postCalls == 1 && network.endCalls == 1);
+  assert(!network.staMode && !network.httpStarted);
+}
+
+void testLightCrossesIntoReplaceSameWakeHttpBeginFailure() {
+  runLightCrossesIntoReplaceSameWake(doorWakeBit, true, true, false, 0);
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1 && network.statusCalls == 2);
+  assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+  assert(network.httpBeginCalls == 1 && network.headerCalls == 0);
+  assert(network.postCalls == 0 && network.endCalls == 0);
+  assert(!network.staMode && !network.httpStarted);
+}
+
+void testLightCrossesIntoReplaceSameWakeConnectTimeout() {
+  runLightCrossesIntoReplaceSameWake(doorWakeBit, true, false, false, 0);
+  assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+  assert(network.beginCalls == 1);
+  assert(network.statusCalls == WIFI_TIMEOUT_MS / 200 + 2);
+  assert(network.disconnectCalls == 0 && network.insecureCalls == 0);
+  assert(network.httpBeginCalls == 0 && network.headerCalls == 0);
+  assert(network.postCalls == 0 && network.endCalls == 0);
+  assert(!network.staMode && !network.httpStarted);
+  allowLockServo = false;
+  assertNextLightPressStillWorks();
+}
 #else
 void testNotificationAttemptAtLowDisabled() {
   reachLowWithLightPresses();
@@ -1196,6 +1435,16 @@ void testNotificationAttemptAtLowDisabled() {
   runBatteryTimerWake(fixtureRestVolts(), battery::Level::Low);
   assertNoNetworkCalls();
   assertNextLightPressStillWorks();
+}
+
+void testLightCrossesIntoReplaceSameWakeNotifyDisabled() {
+  for (const uint64_t secondWakeBit : {doorWakeBit, lockWakeBit}) {
+    for (const bool lockCloses : {true, false}) {
+      runLightCrossesIntoReplaceSameWake(secondWakeBit, lockCloses, false, false, 0);
+      allowLockServo = false;
+      assertNextLightPressStillWorks();
+    }
+  }
 }
 #endif
 
@@ -1247,8 +1496,13 @@ int main() {
   // The 2000 mAh pack reaches 40% at 1200 mAh and 15% at 1700 mAh.
   testTimerWakeCrossesBatteryThreshold(1199.875f, battery::Level::Ok, battery::Level::Low);
   testTimerWakeCrossesBatteryThreshold(1699.875f, battery::Level::Low, battery::Level::Replace);
+  testLightCrossesIntoReplaceSameWakeNotifySuccess();
+  testLightCrossesIntoReplaceSameWakePostFailure();
+  testLightCrossesIntoReplaceSameWakeHttpBeginFailure();
+  testLightCrossesIntoReplaceSameWakeConnectTimeout();
 #else
   testNotificationAttemptAtLowDisabled();
+  testLightCrossesIntoReplaceSameWakeNotifyDisabled();
 #endif
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
