@@ -87,9 +87,11 @@ rate, zero notifications and lock cycles, and the report's selected profiles,
 sleep, divider and self-discharge inputs at nominal capacity.
 
 --profile-compare appends both profiles' Low and Replace estimates for each
-report scenario at the existing nominal, winter and summer temperatures.
-It uses the same sleep and divider inputs and each profile's configured
-self-discharge and temperature derating assumptions.
+report scenario at the existing nominal, winter and summer temperatures,
+followed by a light-press crossover summary (0–100 presses/day, step 1)
+reporting where each profile has the longer days-to-Replace and any crossover
+press count in range. It uses the same sleep and divider inputs and each
+profile's configured self-discharge and temperature derating assumptions.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity. It uses the same timer, sleep, divider and self-discharge
@@ -155,6 +157,7 @@ EXAMPLE_TEMPERATURE_DERATING_PCT = {
 }
 MAX_CLI_VALUE = Decimal("1000000000")
 DAY_LOOP_THRESHOLD = 50000
+CROSSOVER_LIGHT_PRESS_RANGE = range(0, 101)
 
 
 class Level(Enum):
@@ -1104,6 +1107,95 @@ def _format_timer_wake_duration_sensitivity(results_by_scenario, constants, cust
     return "\n".join(lines)
 
 
+def _longer_replace_profile(alkaline_days, nimh_days):
+    if alkaline_days == nimh_days:
+        return "equal"
+    if alkaline_days is None or (nimh_days is not None and alkaline_days > nimh_days):
+        return "alkaline"
+    return "nimh"
+
+
+def _format_int_ranges(values):
+    if not values:
+        return "none"
+    ranges = []
+    start = prev = values[0]
+    for value in values[1:]:
+        if value == prev + 1:
+            prev = value
+        else:
+            ranges.append(str(start) if start == prev else f"{start}–{prev}")
+            start = prev = value
+    ranges.append(str(start) if start == prev else f"{start}–{prev}")
+    return ", ".join(ranges)
+
+
+def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by_profile,
+                                 press_range=CROSSOVER_LIGHT_PRESS_RANGE):
+    alkaline, nimh = profiles
+    presses = tuple(press_range)
+    alk_nominal = []
+    nimh_nominal = []
+    for count in presses:
+        scenario = replace(base_scenario, light_presses_per_day=Decimal(count))
+        alk_nominal.append(simulate_lifecycle(alkaline, scenario, constants).days_to_replace)
+        nimh_nominal.append(simulate_lifecycle(nimh, scenario, constants).days_to_replace)
+
+    def days_for(profile, rate, nominal_days):
+        if not rate:
+            return nominal_days
+        return [
+            simulate_lifecycle(
+                profile,
+                replace(base_scenario, light_presses_per_day=Decimal(count)),
+                constants,
+                temperature_derating_pct=rate,
+            ).days_to_replace
+            for count in presses
+        ]
+
+    alk_cold, alk_hot = derating_by_profile[alkaline.key]
+    nimh_cold, nimh_hot = derating_by_profile[nimh.key]
+    series = (
+        (alk_nominal, nimh_nominal),
+        (days_for(alkaline, alk_cold, alk_nominal), days_for(nimh, nimh_cold, nimh_nominal)),
+        (days_for(alkaline, alk_hot, alk_nominal), days_for(nimh, nimh_hot, nimh_nominal)),
+    )
+    summaries = []
+    for alk_days, nimh_days in series:
+        alk_longer = []
+        nimh_longer = []
+        equal = []
+        crossovers = []
+        prev_leader = None
+        pending_ties = []
+        for count, alk, nimh_d in zip(presses, alk_days, nimh_days):
+            outcome = _longer_replace_profile(alk, nimh_d)
+            if outcome == "alkaline":
+                alk_longer.append(count)
+            elif outcome == "nimh":
+                nimh_longer.append(count)
+            else:
+                equal.append(count)
+                if prev_leader is not None:
+                    pending_ties.append(count)
+                continue
+            if prev_leader is not None and outcome != prev_leader:
+                if pending_ties:
+                    crossovers.append(f"{count} (equal at {_format_int_ranges(pending_ties)})")
+                else:
+                    crossovers.append(str(count))
+            pending_ties = []
+            prev_leader = outcome
+        summaries.append((
+            _format_int_ranges(alk_longer),
+            _format_int_ranges(nimh_longer),
+            _format_int_ranges(equal),
+            ", ".join(crossovers) if crossovers else "none",
+        ))
+    return tuple(summaries)
+
+
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile):
     winter, summer = DERATING_TEMPERATURES_C
     temperatures = ("Nominal (20–25 °C)", f"Winter ({winter} °C)", f"Summer ({summer} °C)")
@@ -1122,6 +1214,28 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         ]
         for temperature, *days in zip(temperatures, *days_by_profile):
             lines.append("    " + " | ".join([scenario.name, temperature, *days]))
+
+    base = scenarios[0]
+    lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
+    step = CROSSOVER_LIGHT_PRESS_RANGE.step
+    alkaline, nimh = profiles
+    lines.extend([
+        "",
+        "Profile crossover summary (estimates only, based on placeholder event costs) — days to Replace",
+        f"  Sweeps {lo}–{hi} light presses/day (step {step}) with "
+        f"timer {_fmt_num(base.timer_wakes_per_day)}/day, "
+        f"notify {_fmt_num(base.notifications_per_day)}/day on Low/Replace, "
+        f"lock {_fmt_num(base.lock_cycles_per_day)}/day, "
+        "and the report's sleep, divider, self-discharge and temperature derating inputs.",
+        f"  Reports press counts where each profile has the longer days-to-Replace "
+        f"(unbounded > finite) and any press count where the longer profile switches "
+        f"within {lo}–{hi} presses/day.",
+        f"    Temperature | {alkaline.label} longer (presses/day) | "
+        f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)",
+    ])
+    summaries = _summarize_profile_crossover(base, constants, profiles, derating_by_profile)
+    for temperature, summary in zip(temperatures, summaries):
+        lines.append("    " + " | ".join((temperature, *summary)))
     return "\n".join(lines)
 
 
@@ -1693,8 +1807,8 @@ def main(argv=None):
     parser.add_argument("--usage-patterns", action="store_true",
                         help="append estimates for built-in usage patterns at nominal capacity")
     parser.add_argument("--profile-compare", action="store_true",
-                        help="append side-by-side estimates for both profiles at the report's usage, "
-                             "sleep and temperature inputs")
+                        help="append side-by-side estimates and a light-press crossover summary for both profiles "
+                             "at the report's usage, sleep and temperature inputs")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles at nominal capacity")
     parser.add_argument("--year-profile", action="store_true",
