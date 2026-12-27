@@ -715,6 +715,111 @@ void testTimerWakeWithDoorOpenThenLightPress() {
   assertNoNetworkCalls();
 }
 
+void runLockShortPressWake(uint32_t releaseAfterMs) {
+  assert(releaseAfterMs <= 5000);
+  assert(digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  assert(g_consumedMah > 0.0f && g_lastBatteryPct < 100.0f);
+
+  // Measure from the start of button polling, after the debug startup delay.
+  const uint32_t gestureStartMs = nowMs + (DEBUG_SERIAL ? 50u : 0u);
+  const uint32_t pollMs = ((releaseAfterMs + 19u) / 20u) * 20u;
+  lockButtonReleaseMs = gestureStartMs + releaseAfterMs;
+  wakeDeadlineMs = gestureStartMs + pollMs;
+
+  const float consumedBefore = g_consumedMah;
+  const float batteryBefore = g_lastBatteryPct;
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const bool nextUpperBefore = g_lightNextUpper;
+  const bool rockerUpperBefore = rockerUpperIn;
+  const unsigned rockerChangesBefore = rockerChanges;
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const uint32_t bootBefore = g_bootCount;
+
+  wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+  wakeExt1Status = lockWakeBit;
+  runWake();
+
+  assert(nowMs == wakeDeadlineMs);
+  wakeDeadlineMs = 0;
+  assert(g_bootCount == bootBefore + 1);
+  // Door-open guard skips lock actuation; no battery reset or estimator update.
+  assert(!railEnabledThisWake && commands.empty());
+  assert(g_lockCycleCount == lockCyclesBefore);
+  assert(g_consumedMah == consumedBefore);
+  assert(g_lastBatteryPct == batteryBefore);
+  assert(adcReads == adcBefore && ledBlinks == blinksBefore);
+  assert(g_lightNextUpper == nextUpperBefore);
+  assert(rockerUpperIn == rockerUpperBefore && rockerChanges == rockerChangesBefore);
+  assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assertNoNetworkCalls();
+}
+
+void testLockShortPressWithDoorOpenThenLightPress() {
+  // Cover a tap already released before setup polls, a typical short hold,
+  // and the 5 s boundary that must not trigger the > 5 s battery reset.
+  for (const uint32_t releaseAfterMs : {0u, 200u, 5000u}) {
+    resetFixture();
+    assert(digitalRead(35) == LOW);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+    // Seed prior use so the estimate is charge-limited at the fixture voltage.
+    g_lockCycleCount = 7;
+    g_consumedMah = activeProfile().capacityMah / 4.0f;
+    runWake();
+    const float bootPct = g_lastBatteryPct;
+    assert(batteryLevel(bootPct) == battery::Level::Ok);
+
+    tapLightButton(true);  // Leave a lower press pending across the lock wake.
+    const float chargeBeforeLock = g_consumedMah;
+    runLockShortPressWake(releaseAfterMs);
+
+    tapLightButton(true);
+    assert(!rockerUpperIn && rockerChanges == 2 && g_lightNextUpper);
+    assert(g_consumedMah == chargeBeforeLock + MAH_PER_LIGHT_PUSH);
+    assert(g_lastBatteryPct == bootPct);
+    assert(g_lockCycleCount == 7);
+    assertNoNetworkCalls();
+
+    // A later timer wake confirms the preserved charge still feeds the estimator.
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_lastBatteryPct < bootPct);
+    assert(!rockerUpperIn && rockerChanges == 2 && g_lightNextUpper);
+    assert(g_lockCycleCount == 7);
+    assertNoNetworkCalls();
+  }
+}
+
+void testLockShortPressAtLowBatteryThenLightPress() {
+  resetFixture();
+  assert(digitalRead(35) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  // Seed Low-level charge; door-open lock short press must neither reset nor notify.
+  g_lockCycleCount = 12;
+  g_consumedMah = activeProfile().capacityMah * 0.65f;  // 35% -> Level::Low
+  runWake();
+  const float bootPct = g_lastBatteryPct;
+  assert(batteryLevel(bootPct) == battery::Level::Low);
+  assertNoNetworkCalls();
+
+  const float chargeBeforeLock = g_consumedMah;
+  runLockShortPressWake(200);
+
+  tapLightButton(true);  // Initial upper press still works normally.
+  assert(rockerUpperIn && rockerChanges == 1 && !g_lightNextUpper);
+  assert(g_consumedMah == chargeBeforeLock + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == bootPct);
+  const float pctAfterLight = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, g_consumedMah, LOAD_CELL_MIN_V);
+  assert(pctAfterLight < bootPct &&
+         batteryLevel(pctAfterLight) == battery::Level::Low);
+  assert(g_lockCycleCount == 12);
+  assertNoNetworkCalls();
+}
+
 void runBatteryResetWake(uint32_t releaseAfterMs, uint32_t sleepAfterMs) {
   // Measure from the start of button polling, after the debug startup delay.
   const uint32_t gestureStartMs = nowMs + (DEBUG_SERIAL ? 50u : 0u);
@@ -1013,6 +1118,8 @@ int main() {
   testManualToggleDuringOutboundStroke();
   testLightWakeWithDoorOpen();
   testTimerWakeWithDoorOpenThenLightPress();
+  testLockShortPressWithDoorOpenThenLightPress();
+  testLockShortPressAtLowBatteryThenLightPress();
   testHeldLightButtonAcrossWakes();
   testRtcStateLossMidSequence();
   testManualToggleDuringPowerLossBetweenTaps();
