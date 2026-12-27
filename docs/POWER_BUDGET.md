@@ -100,6 +100,38 @@ placeholder event costs, shared usage, sleep and divider inputs, and each
 pack's configured self-discharge and derating. `--profile` still controls the
 main report, and the comparison always shows both packs.
 
+### Year-profile estimate
+
+Use `--year-profile` for 12 month-end percentage estimates and the first
+month each pack reaches Low or Replace. The view always includes both
+profiles. It uses the existing 30-day model months, with the first month
+starting on Monday and the weekly rhythm continuing across months.
+
+The default rhythm is flat moderate use. Select `--year-rhythm weekend-heavy`
+or `--year-rhythm same-total` to use either weekend-heavy pattern from
+`--weekly-rhythm`. All three use the firmware timer rate, zero notifications
+and lock cycles, and the report's sleep, divider and self-discharge inputs.
+
+Repeat `--winter-month` and `--summer-month` to apply the corresponding
+configured derating rates to months 1 through 12. Each month can have one
+season assignment. Months without an assignment use nominal capacity.
+Self-discharge still uses nominal capacity, and accumulated drain carries
+forward. A later month can show a higher estimated percentage when usable
+capacity recovers. The first crossing remains recorded.
+
+```sh
+python3 tools/battery_lifecycle.py --year-profile --year-rhythm weekend-heavy \
+  --winter-month 1 --winter-month 2 --winter-month 12 --summer-month 8 \
+  --sleep-ma 0.2 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25
+```
+
+These are estimates from stated assumptions and placeholder event costs.
+With flat moderate use, no season assignments and zero self-discharge, the
+percentages and crossing months follow the existing moderate-use estimate.
+
 ### Divider-ratio error assumptions for U5
 
 Repeat `--divider-ratio-error-pct` to compare assumed ratio errors with 0%.
