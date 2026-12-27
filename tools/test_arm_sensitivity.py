@@ -21,13 +21,56 @@ def parse_sweep_table(text):
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
                         "torque scale (x)", "arm flex (deg)", "lag (%)",
-                        "pivot offset (mm)") or set(cells[0]) == {"-"}:
+                        "pivot offset (mm)", "dome height (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
 
 
 class ArmSensitivityTest(unittest.TestCase):
+    def test_plate_dome_sweep_at_nominal_geometry(self):
+        out = run("--plate-dome-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs", out.stdout)
+        self.assertIn("zero dome", out.stdout)
+        for pad in ("upper", "lower"):
+            for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)"):
+                self.assertIn(f"{pad} {metric}", out.stdout)
+        expected = [
+            ("0", ["2.62 (+0.00)", "1.42 (+0.00)", "4.60 (+0.00)"]),
+            ("0.5", ["2.12 (-0.50)", "0.92 (-0.50)", "2.93 (-1.67)"]),
+            ("1", ["1.62 (-1.00)", "0.42 (-1.00)", "1.31 (-3.29)"]),
+            ("1.5", ["1.12 (-1.50)", "-0.08 (-1.50)", "-0.26 (-4.86)"]),
+        ]
+        self.assertEqual(parse_sweep_table(out.stdout),
+                         [[height, *pad, *pad] for height, pad in expected])
+
+    def test_plate_dome_sweep_custom_heights(self):
+        out = run("--plate-dome-sweep", "--dome-heights", "100,0.25")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        high = ["-97.38 (-100.00)", "-98.58 (-100.00)", "n/a"]
+        low = ["2.37 (-0.25)", "1.17 (-0.25)", "3.76 (-0.84)"]
+        self.assertEqual(parse_sweep_table(out.stdout), [["100", *high, *high], ["0.25", *low, *low]])
+
+    def test_plate_dome_sweep_rejects_invalid_inputs(self):
+        mode = "--plate-dome-sweep"
+        cases = [
+            ("--dome-heights", "0"),
+            (mode, "--sweep"),
+            (mode, "--plate-protrusion-sweep"),
+            (mode, "--rocker-pivot-offset-sweep"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--swing", "12"),
+        ]
+        cases.extend((mode, "--dome-heights", value)
+                     for value in ("", "0,", "-0.5,0", "nan", "inf", "1e999"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_rocker_pivot_offset_sweep_at_nominal_geometry(self):
         out = run("--rocker-pivot-offset-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)

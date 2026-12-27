@@ -10,6 +10,7 @@
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
+  python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]
   python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
@@ -108,6 +109,7 @@ DEFAULT_PRINT_TOLS = "-0.5,0,0.5"   # mm FDM Y-stackup (PRINTING.md ~0.5 mm norm
 DEFAULT_TORQUE_SCALES = "0.8,1,1.2" # multiplier on nominal 1.8 kg cm (supply/unit variation)
 DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
+DEFAULT_DOME_HEIGHTS = "0,0.5,1.0,1.5"  # mm of assumed rise at the rocker centre
 DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nominal center
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
@@ -121,7 +123,7 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
-                    "--flex-deflections", "--lag-fractions", "--pivot-offsets")
+                    "--flex-deflections", "--lag-fractions", "--pivot-offsets", "--dome-heights")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -594,6 +596,39 @@ def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
                  "first touch (deg)", "required swing (deg)"), table_rows)
 
 
+def print_plate_dome_sweep(nominal, dome_heights):
+    rest_y = front_y(nominal)
+    nominal_touch = swing_for_front_y(nominal, TILTED_FACE)
+    table_rows = []
+    for height in dome_heights:
+        flat_y = FLAT_FACE + height
+        tilted_y = TILTED_FACE + height
+        touch = swing_for_front_y(nominal, tilted_y)
+        flat_clearance = rest_y - flat_y
+        tilted_clearance = rest_y - tilted_y
+        clearance_change = 0.0 - height
+        touch_cell = _fmt_num(touch)
+        if touch is not None and nominal_touch is not None:
+            touch_cell += f" ({touch - nominal_touch:+.2f})"
+        # Each pad sees the same raised faces when its half rocks outward.
+        pad_cells = (f"{flat_clearance:.2f} ({clearance_change:+.2f})",
+                     f"{tilted_clearance:.2f} ({clearance_change:+.2f})", touch_cell)
+        table_rows.append((f"{height:g}", *pad_cells, *pad_cells))
+
+    print("Wall plate dome at nominal arm geometry (descriptive analysis).")
+    print("Dome heights are analysis inputs for the outward rise at the rocker centre.")
+    print("The model adds that rise to both nominal face positions for each pad, "
+          "with the bracket and arm fixed. First touch uses each pad's out-tilted face.")
+    print("Parentheses show changes from zero dome. Negative first-touch swing means "
+          "the pad is already past the face at rest. n/a means there is no crossing "
+          "in the modeled geometry.\n")
+    headers = ("dome height (mm)",) + tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)")
+    )
+    print_table(headers, table_rows)
+
+
 def print_rocker_pivot_offset_sweep(nominal, swing, pivot_offsets):
     rest_y = front_y(nominal)
     target_y = front_y(nominal, swing)
@@ -851,7 +886,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--delta", default=None, help="length change for single-input mode, mm (default 1)")
     parser.add_argument("--delta-deg", default=None, help="spoke angle change for single-input mode, deg (default 1)")
-    parser.add_argument("--swing", default="11", help="press swing for depth/target depth, deg (default 11)")
+    parser.add_argument("--swing", help="press swing for depth/target depth, deg (default 11)")
     parser.add_argument("--sweep", action="store_true",
                         help="print a descriptive unit-variation parameter sweep table")
     parser.add_argument("--seating-error-sweep", action="store_true",
@@ -882,6 +917,11 @@ def main(argv=None):
                         help="compare wall plate protrusion offsets at nominal geometry")
     parser.add_argument("--plate-offsets", default=None,
                         help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
+    parser.add_argument("--plate-dome-sweep", action="store_true",
+                        help="compare assumed dome heights at the rocker centre at nominal arm geometry")
+    parser.add_argument("--dome-heights",
+                        help="comma-separated rocker centre rise analysis inputs, "
+                             f"mm >= 0 (default {DEFAULT_DOME_HEIGHTS})")
     parser.add_argument("--rocker-pivot-offset-sweep", action="store_true",
                         help="compare pivot offsets along the rocker face at nominal arm geometry")
     parser.add_argument("--pivot-offsets",
@@ -918,6 +958,20 @@ def main(argv=None):
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
     sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
+    if args.dome_heights is not None and not args.plate_dome_sweep:
+        parser.exit(2, "INVALID: --dome-heights requires --plate-dome-sweep\n")
+    if args.plate_dome_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.rocker_pivot_offset_sweep or args.arm_radius_sweep or args.arm_flex_sweep
+        or args.command_lag_sweep or args.rocker_stiffness_sweep or args.torque_scale_sweep
+        or args.worst_corner or sweep_opts_given or args.shaft_offsets is not None
+        or args.plate_offsets is not None or args.pivot_offsets is not None
+        or args.rocker_stiffness_scales is not None or args.flex_deflections is not None
+        or args.lag_fractions is not None or args.delta is not None or args.delta_deg is not None
+        or args.swing is not None
+    ):
+        parser.exit(2, "INVALID: --plate-dome-sweep is a standalone study mode\n")
     if args.pivot_offsets is not None and not args.rocker_pivot_offset_sweep:
         parser.exit(2, "INVALID: --pivot-offsets requires --rocker-pivot-offset-sweep\n")
     if args.rocker_pivot_offset_sweep and (
@@ -1018,7 +1072,7 @@ def main(argv=None):
                                     or args.delta is not None or args.delta_deg is not None):
         parser.exit(2, "INVALID: --spline-offset-sweep is a standalone study mode\n")
 
-    swing = positive(args.swing, "--swing", parser)
+    swing = positive("11" if args.swing is None else args.swing, "--swing", parser)
     if args.inverse_tuning and swing != TUNED_SWING_MIN:
         parser.exit(2, f"INVALID: --inverse-tuning uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
     sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
@@ -1033,6 +1087,15 @@ def main(argv=None):
             or args.worst_corner or args.arm_flex_sweep
             or args.command_lag_sweep or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.plate_dome_sweep:
+        dome_heights = parse_number_list(
+            DEFAULT_DOME_HEIGHTS if args.dome_heights is None else args.dome_heights,
+            "--dome-heights", parser, allow_negative=False,
+        )
+        if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+            parser.exit(2, "INVALID: nominal pad_radius must be finite and positive for --plate-dome-sweep\n")
+        print_plate_dome_sweep(nominal, dome_heights)
+        return 0
     if args.rocker_pivot_offset_sweep:
         pivot_offsets = parse_number_list(
             DEFAULT_PIVOT_OFFSETS if args.pivot_offsets is None else args.pivot_offsets,
