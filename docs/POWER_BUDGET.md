@@ -100,6 +100,35 @@ placeholder event costs, shared usage, sleep and divider inputs, and each
 pack's configured self-discharge and derating. `--profile` still controls the
 main report, and the comparison always shows both packs.
 
+### Divider-ratio error assumptions for U5
+
+Repeat `--divider-ratio-error-pct` to compare assumed ratio errors with 0%.
+With no nonzero error, the lifecycle report is unchanged.
+
+```sh
+python3 tools/battery_lifecycle.py --light-presses 4 --sleep-ma 0.2 \
+  --divider-ratio-error-pct -5 --divider-ratio-error-pct -2 \
+  --divider-ratio-error-pct +2 --divider-ratio-error-pct +5
+```
+
+The assumed actual ratio is `2.20 × (1 + error / 100)`, so the voltage
+seen by the estimator is `true pack voltage / (1 + error / 100)`.
+To model a specific U5 resistor pair, use
+`100 × ((1 + R_TOP / R_BOT) / 2.20 − 1)` as the error percentage.
+The report shows the voltage-based percentage and its change at the six U5
+supply points for each selected profile.
+
+For the Low and Replace day estimates, the analysis assumes resting voltage
+follows the profile curve at the remaining charge from coulomb counting.
+It applies the voltage error and takes the lower of the voltage-based and
+coulomb-count percentages. A low-reading voltage can bring the transitions
+forward. A high-reading voltage still leaves coulomb count as the limit.
+The day table uses each report scenario at nominal capacity, including its
+sleep, divider standing drain, self-discharge and notification assumptions.
+In the example above, a +2% actual ratio error moves the NiMH estimate from
+151 / 213 to 120 / 193 days (Low / Replace). These are illustrative estimates
+for U5 tolerance planning. The U5 verification criteria still apply.
+
 ### Held-button drain what-if (#117)
 
 A light button held HIGH can repeatedly wake the board and alternate rocker
