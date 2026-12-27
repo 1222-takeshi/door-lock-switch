@@ -257,6 +257,8 @@ def normalize_argv(argv):
             arg = f"--arm-radius-sweep{separator}{value}"
         if option == "--c":
             arg = f"--command-lag-sweep{separator}{value}"
+        if option == "--h":
+            arg = f"--help{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
                 and argv[i + 1].startswith("-")
                 and not argv[i + 1].startswith("--")
@@ -934,10 +936,9 @@ def print_horn_flex_sweep(nominal, swing, twists):
         # The full-press target is the depth reached at the reference swing without horn twist.
         effective_swing = swing - twist
         required_swing = swing + twist
-        full_press_change = effective_swing - swing
         table_rows.append((f"{twist:g}", *map(_fmt_num, (
             effective_swing, twist, touch, required_swing,
-            touch_margin, touch_margin_change, full_press_change,
+            touch_margin, touch_margin_change, -twist,
         ))))
 
     print("Servo horn torsional flex at nominal geometry (descriptive analysis).")

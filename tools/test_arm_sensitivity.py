@@ -229,11 +229,12 @@ class ArmSensitivityTest(unittest.TestCase):
         ])
 
     def test_horn_flex_custom_inputs(self):
-        out = run("--horn-flex-sweep", "--swing", "12", "--horn-twists", "0.5,1.25")
+        out = run("--horn-flex-sweep", "--swing", "12", "--horn-twists", "0.5,1.25,0.015")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(parse_sweep_table(out.stdout), [
             ["0.5", "11.50", "0.50", "4.60", "12.50", "7.40", "0.00", "-0.50"],
             ["1.25", "10.75", "1.25", "4.60", "13.25", "7.40", "0.00", "-1.25"],
+            ["0.015", "11.98", "0.01", "4.60", "12.02", "7.40", "0.00", "-0.01"],
         ])
 
     def test_horn_flex_rejects_invalid_inputs(self):
@@ -646,6 +647,12 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 2)
                 self.assertIn("INVALID", out.stderr)
                 self.assertEqual(out.stdout, "")
+
+    def test_help_retains_h_option_abbreviation(self):
+        out = run("--h")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, run("--help").stdout)
+        self.assertEqual(out.stderr, "")
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")
