@@ -815,7 +815,8 @@ int main() {
         baseline = run_cli()
         spread = run_cli("--combined-spread")
         self.assertEqual(spread.returncode, 0, spread.stderr)
-        report, table = spread.stdout.split("\nCombined adverse/favourable spread", 1)
+        report, combined = spread.stdout.split("\nCombined adverse/favourable spread", 1)
+        table, margin = combined.split("\n\nNominal-to-adverse margin", 1)
         self.assertEqual(report, baseline.stdout)
         self.assertIn("estimates only", table)
         self.assertIn("1.0 mA board sleep", table)
@@ -847,6 +848,19 @@ int main() {
                 expected_rows.append(" | ".join((scenario.name, profile.label, *days)))
         rows = [line.strip() for line in table.splitlines() if " / " in line and " | " in line]
         self.assertEqual(rows, expected_rows)
+        self.assertIn("estimates only", margin)
+        self.assertIn("30 days per month", margin)
+        margin_rows = [line.strip() for line in margin.splitlines() if " | " in line]
+        expected_margins = ["Scenario | Profile | Low margin | Replace margin"]
+        for row in rows:
+            scenario, profile, adverse, nominal, _ = row.split(" | ")
+            adverse_days = map(int, adverse.split(" / "))
+            nominal_days = map(int, nominal.split(" / "))
+            shifts = [n - a for a, n in zip(adverse_days, nominal_days)]
+            cells = [f"{days / bl.SELF_DISCHARGE_MONTH_DAYS:+.2f} months ({days:+d} days)"
+                     for days in shifts]
+            expected_margins.append(" | ".join((scenario, profile, *cells)))
+        self.assertEqual(margin_rows, expected_margins)
 
     def test_cli_combined_spread_keeps_custom_usage_and_nominal_options(self):
         args = ("--profile", "nimh", "--timer-wakes", "0", "--light-presses", "0",
@@ -857,7 +871,18 @@ int main() {
         self.assertEqual(report, run_cli(*args).stdout)
         self.assertIn("Custom scenario | NiMH AA x5 |", table)
         self.assertIn("| unbounded / unbounded |", table)
+        self.assertIn("Custom scenario | NiMH AA x5 | n/a | n/a", table)
         self.assertNotIn("Alkaline AA x4", table)
+
+    def test_cli_combined_spread_margin_preserves_zero_and_negative_differences(self):
+        for options, expected in (
+            (("--sleep-ma", "2"), "-0.57 months (-17 days) | -0.80 months (-24 days)"),
+            (("--light-presses", "1000000"), "+0.00 months (+0 days) | +0.00 months (+0 days)"),
+        ):
+            with self.subTest(options=options):
+                spread = run_cli("--combined-spread", "--profile", "nimh", "--timer-wakes", "0", *options)
+                self.assertEqual(spread.returncode, 0, spread.stderr)
+                self.assertIn(f"Custom scenario | NiMH AA x5 | {expected}", spread.stdout)
 
     def test_cli_usage_patterns_appends_estimates_for_both_profiles(self):
         baseline = run_cli()
