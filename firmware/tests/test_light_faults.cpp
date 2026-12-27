@@ -70,6 +70,7 @@ int ext1Mode = -1;
 uint64_t timerWakeUs = 0;
 bool lightButtonHeld = false;
 uint32_t lockButtonReleaseMs = 0;
+bool modelDoorExt1Wake = false;
 int batteryAdcMilliVolts = 2700;
 int adcReads = 0;
 int ledBlinks = 0;
@@ -406,12 +407,13 @@ void digitalWrite(int pin, int value) {
 
 void esp_deep_sleep_start() {
   assert(!powered && !attached);
-  // Simulate the button inputs. The next held-button wake depends on
-  // the actual mask and mode the sketch registered for this sleep.
-  uint64_t heldButtons = 0;
-  if (digitalRead(PIN_LIGHT_BUTTON) == HIGH) heldButtons |= lightWakeBit;
-  if (digitalRead(PIN_LOCK_BUTTON) == HIGH) heldButtons |= lockWakeBit;
-  wakeExt1Status = ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH ? ext1Mask & heldButtons : 0;
+  // Closed-door wake scenarios also model the door input during sleep.
+  // Use the fixture level directly so the latch isn't counted as a sketch read.
+  uint64_t highInputs = 0;
+  if (digitalRead(PIN_LIGHT_BUTTON) == HIGH) highInputs |= lightWakeBit;
+  if (digitalRead(PIN_LOCK_BUTTON) == HIGH) highInputs |= lockWakeBit;
+  if (modelDoorExt1Wake && doorSensorLevel == HIGH) highInputs |= doorWakeBit;
+  wakeExt1Status = ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH ? ext1Mask & highInputs : 0;
   wakeCause = wakeExt1Status ? ESP_SLEEP_WAKEUP_EXT1 : 0;
   throw DeepSleep{};
 }
@@ -440,6 +442,7 @@ void resetFixture() {
   cutAt = CutAt::None;
   lightButtonHeld = false;
   lockButtonReleaseMs = 0;
+  modelDoorExt1Wake = false;
   doorSensorLevel = LOW;
   doorSensorReads = 0;
   batteryAdcMilliVolts = 2700;
@@ -1151,6 +1154,331 @@ void testBatteryEstimateAfterReset() {
   assertNoNetworkCalls();
 }
 
+// Timing constants for a lock-button battery-reset wake in door_lock.ino:
+// - startup delay: 50 ms when DEBUG_SERIAL is enabled
+// - reset hold poll: 20 ms steps until strict millis() - start > 5000 -> 5020 ms
+// - confirmation flashes: 5 x (60 ms HIGH + 60 ms LOW) = 600 ms
+// - release wait cap (#127): 20 ms steps while HIGH and elapsed < 10000 -> 10000 ms
+// Total active time when GPIO32 stays HIGH past the release-wait cap:
+// 50 + 5020 + 600 + 10000 = 15670 ms (15620 ms inside checkBatteryResetGesture()).
+const uint32_t kWakeStartupMs = DEBUG_SERIAL ? 50u : 0u;
+const uint32_t kResetHoldPollMs = 5020u;
+const uint32_t kResetBlinkMs = 5u * 120u;
+const uint32_t kResetReleaseWaitCapMs = 10000u;
+const uint32_t kHeldResetGestureMs =
+    kResetHoldPollMs + kResetBlinkMs + kResetReleaseWaitCapMs;
+const uint32_t kHeldLockWakeMs = kWakeStartupMs + kHeldResetGestureMs;
+
+// Execute one wake where GPIO32 is held HIGH into checkBatteryResetGesture()
+// with the door closed (GPIO35 HIGH). Unlike runBatteryResetWake(), this helper
+// does not inject wakeCause/wakeExt1Status or require pre-wake charge > 0, so
+// it can be called back-to-back across multiple wakes driven by the sleep stub.
+void runHeldLockButtonResetWake(bool expectStillHeldAtSleep,
+                                uint32_t expectedGestureMs) {
+  assert(PIN_LOCK_BUTTON == 32 && PIN_DOOR_SENSOR == 35);
+  assert(doorSensorLevel == HIGH);
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1);
+  assert((wakeExt1Status & lockWakeBit) != 0);
+  assert(digitalRead(PIN_LOCK_BUTTON) == HIGH);
+
+  const uint32_t wakeStartMs = nowMs;
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const int doorReadsBefore = doorSensorReads;
+  const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t bootBefore = g_bootCount;
+  const bool nextUpperBefore = g_lightNextUpper;
+  const bool rockerUpperBefore = rockerUpperIn;
+  const unsigned rockerChangesBefore = rockerChanges;
+  const bool lockSwitchBefore = lockSwitchClosed;
+
+  wakeDeadlineMs = wakeStartMs + kWakeStartupMs + expectedGestureMs;
+  runWake();
+
+  assert(nowMs == wakeDeadlineMs);
+  wakeDeadlineMs = 0;
+  assert(g_bootCount == bootBefore + 1);
+  // Reset zeros g_consumedMah and caches 100% before the 5 confirmation blinks.
+  assert(wakeTrace.chargeAtFirstLedBlink == 0.0f);
+  assert(wakeTrace.cachedPctAtFirstLedBlink == 100.0f);
+  assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+  assert(ledBlinks == blinksBefore + 5);
+  // Early enterDeepSleep() skips ADC reads, door-sensor checks, lock servo
+  // actuation, and Wi-Fi notifications even with GPIO35 HIGH (door closed).
+  assert(wakeTrace.chargeAtFirstAdc < 0.0f && adcReads == adcBefore);
+  assert(wakeTrace.doorSensorReads == 0 && doorSensorReads == doorReadsBefore);
+  assert(!railEnabledThisWake && commands.empty());
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty());
+  assert(lockSwitchClosed == lockSwitchBefore);
+  assert(g_lockCycleCount == lockCyclesBefore);
+  assert(g_lightNextUpper == nextUpperBefore);
+  assert(rockerUpperIn == rockerUpperBefore &&
+         rockerChanges == rockerChangesBefore);
+  assert(!powered && !attached);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+  assertNoNetworkCalls();
+
+  assert(digitalRead(PIN_LOCK_BUTTON) == (expectStillHeldAtSleep ? HIGH : LOW));
+  const uint64_t expectedWakeStatus =
+      (expectStillHeldAtSleep ? lockWakeBit : 0) |
+      (modelDoorExt1Wake ? doorWakeBit : 0);
+  assert(wakeExt1Status == expectedWakeStatus);
+  assert(wakeCause == (expectedWakeStatus ? ESP_SLEEP_WAKEUP_EXT1 : 0));
+}
+
+void testHeldLockButtonAcrossWakesDoorClosed() {
+  // Lock-side counterpart of the held light-button wake loop (#117,
+  // testHeldLightButtonAcrossWakes()). Asserts current firmware behaviour as-is
+  // when GPIO32 (lock button) is held HIGH across multiple wakes with GPIO35
+  // (door sensor) HIGH (door closed):
+  //
+  // Wake pattern (each wake while GPIO32 stays HIGH past the release-wait cap):
+  //   1. setup() runs the 50 ms DEBUG_SERIAL startup delay and increments g_bootCount.
+  //   2. Before EXT1 dispatch, setup() enters checkBatteryResetGesture() because
+  //      wakeCause == EXT1 and lockWakeBit is set (even if doorWakeBit is also set).
+  //   3. Polls GPIO32 every 20 ms until strict millis() - start > 5000 (5020 ms).
+  //   4. Sets g_consumedMah = 0.0f and g_lastBatteryPct = 100.0f, then blinks the
+  //      status LED 5 times (5 x 120 ms = 600 ms).
+  //   5. Runs the #127 release wait up to its 10000 ms cap (500 x 20 ms polls).
+  //   6. Returns true and calls enterDeepSleep() directly, never reaching
+  //      runLockSequence(), never reading GPIO35 or ADC, never powering the servo
+  //      rail, and never notifying (even at Low voltage with notify configured).
+  //   7. enterDeepSleep() re-arms EXT1 ANY_HIGH on GPIO32 | GPIO33 | GPIO35, so
+  //      a still-HIGH GPIO32 immediately re-wakes and repeats the 15670 ms cycle.
+  //
+  // Estimator charge pattern (contrast with held light button #117):
+  //   - Held GPIO33 (#117) alternates the light servo and adds MAH_PER_LIGHT_PUSH
+  //     (0.4 mAh) to g_consumedMah on every wake.
+  //   - Held GPIO32 clears any pre-existing consumption to 0.0 mAh on Wake 1 and
+  //     adds 0.0 mAh per wake on Wakes 2..N (re-writing 0.0 mAh and 100% each
+  //     time). Real battery drain from the repeated ~15.67 s active wakes goes
+  //     unrecorded, and any Low/Replace pack voltage stays hidden behind the
+  //     cached 100% until the button is released and a later wake runs ADC.
+  for (const bool alreadyLocked : {false, true}) {
+    for (const bool includeDoorWakeBit : {false, true}) {
+      resetFixture();
+      doorSensorLevel = HIGH;
+      allowLockServo = true;
+      lockSwitchCloses = true;
+      lockSwitchClosed = alreadyLocked;
+      // Low rest voltage plus Replace-level prior consumption: confirms that
+      // even in the configured-notify build, held wakes wipe prior charge and
+      // never sample ADC or attempt Wi-Fi notification.
+      batteryAdcMilliVolts = 2240;
+      g_lockCycleCount = 7;
+      g_consumedMah = activeProfile().capacityMah * 0.9f;
+      runWake();
+      assert(g_consumedMah == activeProfile().capacityMah * 0.9f);
+      assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+      assert(ledBlinks == 3);
+      assertNoNetworkCalls();
+
+      // Advance light alternation once so the held lock-button loop must also
+      // preserve non-default g_lightNextUpper and rocker state.
+      tapLightButton(true);
+      assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+      assert(g_consumedMah ==
+             activeProfile().capacityMah * 0.9f + MAH_PER_LIGHT_PUSH);
+
+      const uint32_t holdStartMs = nowMs;
+      const uint32_t bootBeforeHeld = g_bootCount;
+      const int adcBeforeHeld = adcReads;
+      const int blinksBeforeHeld = ledBlinks;
+      const unsigned heldWakes = 4;
+      // Single continuous hold spanning all 4 wakes past each 10 s release cap.
+      lockButtonReleaseMs = holdStartMs + heldWakes * kHeldLockWakeMs + 1000u;
+
+      modelDoorExt1Wake = includeDoorWakeBit;
+      wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+      wakeExt1Status =
+          includeDoorWakeBit ? (lockWakeBit | doorWakeBit) : lockWakeBit;
+
+      for (unsigned wake = 1; wake <= heldWakes; ++wake) {
+        runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+        assert(g_bootCount == bootBeforeHeld + wake);
+        assert(ledBlinks == blinksBeforeHeld + static_cast<int>(5u * wake));
+        assert(nowMs == holdStartMs + wake * kHeldLockWakeMs);
+        assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+        assert(g_lockCycleCount == 7 && lockSwitchClosed == alreadyLocked);
+        assert(doorSensorReads == 0 && adcReads == adcBeforeHeld);
+        assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+      }
+    }
+  }
+}
+
+void testHeldLockButtonReleasedDuringWaitDoorClosed() {
+  // Multi-wake held GPIO32 with door closed (GPIO35 HIGH) and unlocked
+  // (GPIO36 HIGH), ending when the button is finally released on Wake 3 either
+  // during the confirmation flashes (5021 ms) or between #127 release-wait
+  // polls (7621 ms, detected at 7640 ms). All 3 wakes stay on the reset path
+  // (0 mAh added, no lock attempt). The next wake is driven by GPIO35 alone.
+  const struct {
+    uint32_t wake3ReleaseOffsetMs;
+    uint32_t wake3ExpectedGestureMs;
+  } releases[] = {
+      {5021u, kResetHoldPollMs + kResetBlinkMs},
+      {kResetHoldPollMs + kResetBlinkMs + 2001u,
+       kResetHoldPollMs + kResetBlinkMs + 2020u},
+  };
+  for (const auto& release : releases) {
+    resetFixture();
+    doorSensorLevel = HIGH;
+    allowLockServo = true;
+    lockSwitchCloses = true;
+    lockSwitchClosed = false;
+    batteryAdcMilliVolts = 2700;
+    g_lockCycleCount = 7;
+    g_consumedMah = activeProfile().capacityMah * 0.9f;
+    runWake();
+    assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+    assertNoNetworkCalls();
+
+    const uint32_t holdStartMs = nowMs;
+    const uint32_t bootBeforeHeld = g_bootCount;
+    const int adcBeforeHeld = adcReads;
+    const int blinksBeforeHeld = ledBlinks;
+    lockButtonReleaseMs = holdStartMs + 2u * kHeldLockWakeMs + kWakeStartupMs +
+                          release.wake3ReleaseOffsetMs;
+
+    modelDoorExt1Wake = true;
+    wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+    wakeExt1Status = lockWakeBit | doorWakeBit;
+    // Wakes 1 and 2 hit the full 10 s release-wait cap and re-wake immediately.
+    runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+    runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+    // Wake 3 completes the reset + 5 flashes, exits the release wait early when
+    // GPIO32 drops LOW. GPIO35 stays HIGH and supplies the next EXT1 wake.
+    runHeldLockButtonResetWake(false, release.wake3ExpectedGestureMs);
+
+    assert(g_bootCount == bootBeforeHeld + 3);
+    assert(ledBlinks == blinksBeforeHeld + 15);
+    assert(adcReads == adcBeforeHeld && doorSensorReads == 0);
+    assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+    assert(g_lockCycleCount == 7 && !lockSwitchClosed);
+    assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == doorWakeBit);
+
+    // Wake 4: the door-only EXT1 wake locks from the zeroed baseline and
+    // charges a single lock cycle.
+    const float restVolts = fixtureRestVolts();
+    const float loadedCellVolts = restVolts / cellCount();
+    const float expectedPct = battery::estimatePercent(
+        activeProfile(), restVolts, loadedCellVolts, MAH_PER_LOCK_CYCLE,
+        LOAD_CELL_MIN_V);
+    assert(batteryLevel(expectedPct) == battery::Level::Ok);
+
+    runWake();
+
+    assert(g_bootCount == bootBeforeHeld + 4);
+    assert(wakeTrace.chargeAtFirstAdc == 0.0f);
+    assert(wakeTrace.chargeAtLoadedAdc == 0.0f);
+    assert(wakeTrace.chargeAtRestAdc == MAH_PER_LOCK_CYCLE);
+    assert(wakeTrace.doorSensorReads == 1 && wakeTrace.lockAttachCount == 1);
+    assert(lockSwitchClosed && g_lockCycleCount == 8);
+    assert(g_consumedMah == MAH_PER_LOCK_CYCLE);
+    assert(g_lastBatteryPct == expectedPct);
+    assert(adcReads == adcBeforeHeld + 32);
+    assert(ledBlinks == blinksBeforeHeld + 16);  // 15 reset blinks + 1 Ok blink.
+    assert(!powered && !attached);
+    assertNoNetworkCalls();
+
+    // Wake 5: GPIO35 is still HIGH. The already-locked guard skips the servo
+    // and leaves the charge and battery estimate at their values from Wake 4.
+    assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == doorWakeBit);
+    runWake();
+    assert(g_bootCount == bootBeforeHeld + 5);
+    assert(wakeTrace.doorSensorReads == 1 && wakeTrace.lockAttachCount == 0);
+    assert(!railEnabledThisWake && wakeTrace.lockCommands.empty());
+    assert(lockSwitchClosed && g_lockCycleCount == 8);
+    assert(g_consumedMah == MAH_PER_LOCK_CYCLE && g_lastBatteryPct == expectedPct);
+    assert(adcReads == adcBeforeHeld + 32 && ledBlinks == blinksBeforeHeld + 16);
+    assertNoNetworkCalls();
+  }
+}
+
+void testHeldLockButtonReleasedBeforeResetOnLaterWakeDoorClosed() {
+  // Multi-wake held GPIO32 with door closed (GPIO35 HIGH) and unlocked
+  // (GPIO36 HIGH): Wakes 1 and 2 hit the 10 s release-wait cap (reset, 0 mAh,
+  // no lock attempt). On Wake 3, GPIO32 is released at 200 ms or 5001 ms,
+  // before the first poll past 5000 ms. checkBatteryResetGesture() returns false
+  // and setup() falls through to runLockSequence(), locking the door once and
+  // charging MAH_PER_LOCK_CYCLE on the zeroed baseline.
+  for (const uint32_t wake3ReleaseAfterMs : {200u, 5001u}) {
+    for (const bool includeDoorWakeBit : {false, true}) {
+      resetFixture();
+      doorSensorLevel = HIGH;
+      allowLockServo = true;
+      lockSwitchCloses = true;
+      lockSwitchClosed = false;
+      batteryAdcMilliVolts = 2700;
+      g_lockCycleCount = 7;
+      g_consumedMah = activeProfile().capacityMah * 0.9f;
+      runWake();
+      assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+      assertNoNetworkCalls();
+
+      const uint32_t holdStartMs = nowMs;
+      const uint32_t bootBeforeHeld = g_bootCount;
+      const int adcBeforeHeld = adcReads;
+      const int blinksBeforeHeld = ledBlinks;
+      lockButtonReleaseMs = holdStartMs + 2u * kHeldLockWakeMs +
+                            kWakeStartupMs + wake3ReleaseAfterMs;
+
+      modelDoorExt1Wake = includeDoorWakeBit;
+      wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+      wakeExt1Status =
+          includeDoorWakeBit ? (lockWakeBit | doorWakeBit) : lockWakeBit;
+      runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+      runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+      assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+      assert(!lockSwitchClosed && g_lockCycleCount == 7);
+
+      // Wake 3: still wakes via EXT1 from Wake 2's sleep, but GPIO32 releases
+      // before the qualifying poll. checkBatteryResetGesture() returns false
+      // and runLockSequence() executes with the door closed.
+      assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 &&
+             (wakeExt1Status & lockWakeBit) != 0);
+      const float restVolts = fixtureRestVolts();
+      const float loadedCellVolts = restVolts / cellCount();
+      const float expectedPct = battery::estimatePercent(
+          activeProfile(), restVolts, loadedCellVolts, MAH_PER_LOCK_CYCLE,
+          LOAD_CELL_MIN_V);
+      assert(batteryLevel(expectedPct) == battery::Level::Ok);
+
+      runWake();
+
+      assert(g_bootCount == bootBeforeHeld + 3);
+      assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+      assert(wakeCause == (includeDoorWakeBit ? ESP_SLEEP_WAKEUP_EXT1 : 0));
+      assert(wakeExt1Status == (includeDoorWakeBit ? doorWakeBit : 0));
+      assert(lockSwitchClosed && g_lockCycleCount == 8);
+      // If doorWakeBit was also latched, the PIN_DOOR_SENSOR branch runs a
+      // second runLockSequence() that sees isLocked() == true and returns
+      // immediately without re-attaching the servo or double-charging.
+      assert(wakeTrace.doorSensorReads == (includeDoorWakeBit ? 2 : 1));
+      assert(wakeTrace.lockAttachCount == 1);
+      assert(!wakeTrace.lockCommands.empty() &&
+             wakeTrace.lockCommands.front().angle == LOCK_SERVO_PARK_ANGLE &&
+             wakeTrace.lockCommands.back().angle == LOCK_SERVO_PARK_ANGLE);
+      assert(wakeTrace.chargeAtLoadedAdc == 0.0f);
+      assert(wakeTrace.chargeAtRestAdc == MAH_PER_LOCK_CYCLE);
+      assert(wakeTrace.chargeAtFirstLedBlink == MAH_PER_LOCK_CYCLE);
+      assert(wakeTrace.cachedPctAtFirstLedBlink == expectedPct);
+      assert(g_consumedMah == MAH_PER_LOCK_CYCLE);
+      assert(g_lastBatteryPct == expectedPct);
+      assert(adcReads == adcBeforeHeld + 32);
+      assert(ledBlinks == blinksBeforeHeld + 11);  // 10 reset blinks + 1 Ok blink.
+      assert(!powered && !attached);
+      assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+      assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+      assert(timerWakeUs == TIMER_WAKEUP_US);
+      assertNoNetworkCalls();
+    }
+  }
+}
+
 void testBatteryResetThenLightPress() {
   // Complements testBatteryResetDuringLightSequence(): when no prior light
   // press has flipped RTC state (g_lightNextUpper stays at its default upper),
@@ -1605,6 +1933,76 @@ void testBatteryResetThenLightPressBeforeLowNotification() {
   assert(wakeCause == 0 && wakeExt1Status == 0);
 }
 
+void testHeldLockButtonAtLowVoltageThenReleaseLocksAndNotifies() {
+  // With notifications configured and a Low rest voltage (2240 mV), holding
+  // GPIO32 across Wakes 1 and 2 with GPIO35 HIGH suppresses ADC reads, lock
+  // attempts, and Wi-Fi notifications while erasing prior Replace charge to
+  // 0.0 mAh. Releasing GPIO32 early (200 ms) on Wake 3 falls through to
+  // runLockSequence(), which locks once, reads Low (not Replace), blinks twice,
+  // posts the Low notification, and charges MAH_PER_LOCK_CYCLE + MAH_PER_NOTIFY.
+  resetFixture();
+  doorSensorLevel = HIGH;
+  allowLockServo = true;
+  lockSwitchCloses = true;
+  lockSwitchClosed = false;
+  batteryAdcMilliVolts = 2240;  // Rest voltage alone gives Low.
+  g_lockCycleCount = 7;
+  g_consumedMah = activeProfile().capacityMah * 0.9f;
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assertNoNetworkCalls();
+
+  const uint32_t holdStartMs = nowMs;
+  const uint32_t bootBeforeHeld = g_bootCount;
+  const int adcBeforeHeld = adcReads;
+  const int blinksBeforeHeld = ledBlinks;
+  lockButtonReleaseMs = holdStartMs + 2u * kHeldLockWakeMs + kWakeStartupMs + 200u;
+
+  modelDoorExt1Wake = true;
+  wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+  wakeExt1Status = lockWakeBit | doorWakeBit;
+  runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+  runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+  assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+  assert(!lockSwitchClosed && g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+
+  const float restVolts = fixtureRestVolts();
+  const float loadedCellVolts = restVolts / cellCount();
+  assert(loadedCellVolts >= LOAD_CELL_MIN_V);
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), restVolts, loadedCellVolts, MAH_PER_LOCK_CYCLE,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(expectedPct) == battery::Level::Low);
+  expectNotification(battery::Level::Low, expectedPct, true, true, 200);
+
+  runWake();
+
+  assertSuccessfulNotification();
+  assert(g_bootCount == bootBeforeHeld + 3);
+  assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == doorWakeBit);
+  assert(lockSwitchClosed && g_lockCycleCount == 8);
+  assert(wakeTrace.doorSensorReads == 2 && wakeTrace.lockAttachCount == 1);
+  assert(wakeTrace.chargeAtLoadedAdc == 0.0f);
+  assert(wakeTrace.chargeAtRestAdc == MAH_PER_LOCK_CYCLE);
+  assert(wakeTrace.chargeAtFirstLedBlink == MAH_PER_LOCK_CYCLE);
+  assert(wakeTrace.cachedPctAtFirstLedBlink == expectedPct);
+  assert(network.chargeAtWifiStart == MAH_PER_LOCK_CYCLE);
+  assert(network.cachedPctAtWifiStart == expectedPct);
+  assert(network.ledBlinksAtWifiStart == blinksBeforeHeld + 12);
+  assert(network.chargeAtPost == MAH_PER_LOCK_CYCLE);
+  assert(network.cachedPctAtPost == expectedPct);
+  assert(g_consumedMah == MAH_PER_LOCK_CYCLE + MAH_PER_NOTIFY);
+  assert(g_lastBatteryPct == expectedPct);
+  assert(adcReads == adcBeforeHeld + 32);
+  assert(ledBlinks == blinksBeforeHeld + 12);  // 10 reset blinks + 2 Low blinks.
+  assert(!powered && !attached);
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+}
+
 void testTimerWakeCrossesBatteryThreshold(float chargeBefore, battery::Level levelBefore,
                                           battery::Level expectedLevel) {
   resetFixture();
@@ -1845,6 +2243,9 @@ int main() {
   testBatteryResetWithDoorOpen();
   testBatteryResetDuringLightSequence();
   testBatteryEstimateAfterReset();
+  testHeldLockButtonAcrossWakesDoorClosed();
+  testHeldLockButtonReleasedDuringWaitDoorClosed();
+  testHeldLockButtonReleasedBeforeResetOnLaterWakeDoorClosed();
   testBatteryResetThenLightPress();
   testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);
   testLightPressesWithStoredBatteryLevel(2100, battery::Level::Replace, 3);
@@ -1852,6 +2253,7 @@ int main() {
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testNotificationAfterCompletedBatteryResetWake();
   testBatteryResetThenLightPressBeforeLowNotification();
+  testHeldLockButtonAtLowVoltageThenReleaseLocksAndNotifies();
   testNotificationAttemptAtLowStubSuccess();
   testNotificationAttemptAtLowPostFailure();
   testNotificationAttemptAtLowHttpBeginFailure();
