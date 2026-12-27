@@ -80,6 +80,11 @@ seating errors from −3° to +3° in 1° steps at nominal geometry. A positive 
 moves the upper pad away from the wall and the lower pad toward it. See the
 [rest-angle seating error study](OFFSET_MITIGATION.md#rest-angle-seating-error-issue-247).
 
+Run `python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]`
+to report each pad's rest clearances and required swing with the horn seated
+one tooth off in either direction. See the
+[spline seating study](OFFSET_MITIGATION.md#horn-spline-seating-and-shaft-offset-issue-266).
+
 Run `python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]` to
 compare required swing across the default 81-row grid at adhesive pad tilts
 from 0° to 1°, with and without seating cancellation at the pad midpoint.
