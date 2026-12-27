@@ -5,7 +5,7 @@
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
-                                     [--combined-spread] [--usage-patterns]
+                                     [--combined-spread] [--usage-patterns] [--profile-compare]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -35,6 +35,11 @@ endpoints and the self-discharge and seasonal examples in docs/POWER_BUDGET.md.
 patterns (0, 2, 4 and 10 light presses per day). It uses the firmware timer
 rate, zero notifications and lock cycles, and the report's selected profiles,
 sleep, divider and self-discharge inputs at nominal capacity.
+
+--profile-compare appends both profiles' Low and Replace estimates for each
+report scenario at the existing nominal, winter and summer temperatures.
+It uses the same sleep and divider inputs and each profile's configured
+self-discharge and temperature derating assumptions.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -668,21 +673,46 @@ def _format_temperature_sensitivity(scenario, results, constants, derating_by_pr
         "    Profile | Nominal (20–25 °C) | Winter (0 °C) | Summer (40 °C)",
     ]
     for nominal in results:
-        profile = nominal.profile
-        variants = [nominal]
-        for rate in derating_by_profile[profile.key]:
-            result = (simulate_lifecycle(profile, scenario, constants, temperature_derating_pct=rate)
-                      if rate else nominal)
-            variants.append(result)
-        days = [_format_transition_days(result) for result in variants]
-        lines.append("    " + " | ".join([profile.label, *days]))
+        days = _temperature_transition_days(scenario, nominal, constants, derating_by_profile)
+        lines.append("    " + " | ".join([nominal.profile.label, *days]))
     return lines
+
+
+def _temperature_transition_days(scenario, nominal, constants, derating_by_profile):
+    profile = nominal.profile
+    days = [_format_transition_days(nominal)]
+    for rate in derating_by_profile[profile.key]:
+        result = (simulate_lifecycle(profile, scenario, constants, temperature_derating_pct=rate)
+                  if rate else nominal)
+        days.append(_format_transition_days(result))
+    return days
 
 
 def _format_transition_days(result):
     if result.days_to_low is None:
         return "unbounded / unbounded"
     return f"{result.days_to_low} / {result.days_to_replace}"
+
+
+def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile):
+    winter, summer = DERATING_TEMPERATURES_C
+    temperatures = ("Nominal (20–25 °C)", f"Winter ({winter} °C)", f"Summer ({summer} °C)")
+    lines = [
+        "Battery profile comparison (estimates only, based on placeholder event costs) — Low / Replace (days)",
+        "  Uses each report scenario's usage, sleep and divider inputs and each profile's "
+        "self-discharge and temperature derating assumptions.",
+        "    Scenario | Temperature | " + " | ".join(profile.label for profile in profiles),
+    ]
+    for scenario in scenarios:
+        days_by_profile = [
+            _temperature_transition_days(
+                scenario, simulate_lifecycle(profile, scenario, constants), constants, derating_by_profile
+            )
+            for profile in profiles
+        ]
+        for temperature, *days in zip(temperatures, *days_by_profile):
+            lines.append("    " + " | ".join([scenario.name, temperature, *days]))
+    return "\n".join(lines)
 
 
 def _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma):
@@ -901,6 +931,9 @@ def main(argv=None):
                         help="append adverse, nominal and favourable estimates using documented assumptions")
     parser.add_argument("--usage-patterns", action="store_true",
                         help="append estimates for built-in usage patterns at nominal capacity")
+    parser.add_argument("--profile-compare", action="store_true",
+                        help="append side-by-side estimates for both profiles at the report's usage, "
+                             "sleep and temperature inputs")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
@@ -943,21 +976,23 @@ def main(argv=None):
             opt_name = f"derating-{profile.key}-pct-at-{temperature}c"
             derating_rates.append(_nonnegative_decimal(getattr(args, opt_name.replace("-", "_")),
                                                        f"--{opt_name}", parser, maximum=100, inclusive=False))
-        if args.profile in ("all", profile.key):
-            configured_profiles.append(replace(profile, self_discharge_pct_per_month=rate))
-            derating_by_profile[profile.key] = tuple(derating_rates)
-    profiles = tuple(configured_profiles)
+        configured_profiles.append(replace(profile, self_discharge_pct_per_month=rate))
+        derating_by_profile[profile.key] = tuple(derating_rates)
+    profiles = tuple(profile for profile in configured_profiles if args.profile in ("all", profile.key))
 
     results_by_scenario = [
         (scenario, tuple(simulate_lifecycle(profile, scenario, constants) for profile in profiles))
         for scenario in scenarios
     ]
     print(format_report(results_by_scenario, constants, profiles, sleep_ma,
-                        divider_drain_ma=divider_drain_ma, derating_by_profile=derating_by_profile))
+                        divider_drain_ma=divider_drain_ma,
+                        derating_by_profile={profile.key: derating_by_profile[profile.key] for profile in profiles}))
     if args.combined_spread:
         print("\n" + _format_combined_spread(results_by_scenario, constants, profiles))
     if args.usage_patterns:
         print("\n" + _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma))
+    if args.profile_compare:
+        print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
     return 0
 
 
