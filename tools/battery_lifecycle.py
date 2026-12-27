@@ -15,7 +15,7 @@
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
-                                     [--away-days DAYS] ...
+                                     [--away-month MONTH] ... [--away-days DAYS] ...
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -39,6 +39,13 @@ profiles starting from stated installation percentages (0–100) instead of 100%
 using the existing model and the report's sleep, divider and self-discharge
 inputs at nominal capacity. A 100%-only request reproduces existing outputs
 exactly.
+
+Repeat --away-month (1–12) with --year-profile to apply the holiday away
+pattern (timer wakes only: no light presses, no notifications, no lock cycles;
+standing sleep, divider, self-discharge and any seasonal derating continue) to
+the stated month(s), while the other months follow the year-profile rhythm and
+season composition. Omitting --away-month reproduces the existing year profile
+output exactly.
 
 Repeat --away-days to compare holiday away-days per 360-day model year (0–360)
 against 0 away-days next to the year profile for both profiles. Away days
@@ -1350,13 +1357,39 @@ def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma, *, de
     return "\n".join(lines)
 
 
-def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profile):
+def _away_scenario(scenario):
+    return replace(
+        scenario,
+        light_presses_per_day=Decimal(0),
+        notifications_per_day=Decimal(0),
+        lock_cycles_per_day=Decimal(0),
+    )
+
+
+def _week_day_counts(day):
+    weeks, remaining = divmod(day, 7)
+    return 5 * weeks + min(remaining, 5), 2 * weeks + max(0, remaining - 5)
+
+
+def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profile, away_months=()):
     name, weekday, weekend = rhythm
     winter, summer = DERATING_TEMPERATURES_C
     temperatures = {None: "Nominal (20–25 °C)", winter: f"Winter ({winter} °C)",
                     summer: f"Summer ({summer} °C)"}
+    away_month_set = frozenset(away_months)
+    for month in away_month_set:
+        if isinstance(month, bool) or not isinstance(month, int) or not 1 <= month <= YEAR_PROFILE_MONTHS:
+            raise ValueError(
+                f"INVALID away_month: {month!r} (need an integer month from 1 to {YEAR_PROFILE_MONTHS})"
+            )
+    sorted_away_months = sorted(away_month_set)
+    away_scenario = _away_scenario(weekday)
     daily_drains = [
-        (_base_daily_mah(profile, weekday, constants), _base_daily_mah(profile, weekend, constants))
+        (
+            _base_daily_mah(profile, weekday, constants),
+            _base_daily_mah(profile, weekend, constants),
+            _base_daily_mah(profile, away_scenario, constants),
+        )
         for profile in profiles
     ]
     lines = [
@@ -1364,12 +1397,21 @@ def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profi
         f"  {name}: {weekday.light_presses_per_day} presses/weekday, "
         f"{weekend.light_presses_per_day} presses/weekend day, "
         f"{weekday.timer_wakes_per_day} timer wakes/day from firmware, zero notifications and lock cycles.",
+    ]
+    if sorted_away_months:
+        label = "Away month" if len(sorted_away_months) == 1 else "Away months"
+        month_list = ", ".join(map(str, sorted_away_months))
+        lines.append(
+            f"  {label}: {month_list} (timer wakes only: 0 light presses/day, zero notifications and lock cycles; "
+            "sleep, divider, self-discharge and seasonal derating continue)."
+        )
+    lines.extend([
         f"  Months are {SELF_DISCHARGE_MONTH_DAYS} days each. Month 1 starts on Monday, "
         "and the weekly rhythm continues across month boundaries.",
         "  Uses the report's sleep and divider inputs. Seasonal derating applies to usable capacity "
         "for the stated months. Accumulated drain carries across months.",
         "  Percentages are month-end estimates. Crossings show the first month at or below each level.",
-    ]
+    ])
     for profile in profiles:
         cold, hot = derating_by_profile[profile.key]
         lines.append(
@@ -1377,17 +1419,42 @@ def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profi
             f"of nominal capacity lost to self-discharge per {SELF_DISCHARGE_MONTH_DAYS} days, "
             f"{_fmt_num(cold)}% winter and {_fmt_num(hot)}% summer derating."
         )
-    lines.append("    Month | Assumed temperature | " + " | ".join(profile.label for profile in profiles))
+    if sorted_away_months:
+        lines.append("    Month | Assumed temperature | Usage | " + " | ".join(profile.label for profile in profiles))
+    else:
+        lines.append("    Month | Assumed temperature | " + " | ".join(profile.label for profile in profiles))
     low_months = ["not reached"] * len(profiles)
     replace_months = low_months.copy()
+    month_days = int(SELF_DISCHARGE_MONTH_DAYS)
+    active_weekdays = 0
+    active_weekends = 0
+    away_days = 0
     for month, season in enumerate(seasons, start=1):
-        day = month * int(SELF_DISCHARGE_MONTH_DAYS)
-        row = [str(month), temperatures[season]]
-        for index, (profile, drains) in enumerate(zip(profiles, daily_drains)):
+        day = month * month_days
+        is_away = month in away_month_set
+        if sorted_away_months:
+            if is_away:
+                away_days += month_days
+            else:
+                end_wd, end_we = _week_day_counts(day)
+                start_wd, start_we = _week_day_counts(day - month_days)
+                active_weekdays += end_wd - start_wd
+                active_weekends += end_we - start_we
+            row = [str(month), temperatures[season], "Away (timer only)" if is_away else "Active"]
+        else:
+            row = [str(month), temperatures[season]]
+        for index, (profile, (weekday_mah, weekend_mah, away_mah)) in enumerate(zip(profiles, daily_drains)):
             cold, hot = derating_by_profile[profile.key]
             derating = {None: Decimal(0), winter: cold, summer: hot}[season]
             model_profile = _derated_profile(profile, derating)
-            consumed = _weekly_consumption(day, *drains)
+            if sorted_away_months:
+                consumed = (
+                    active_weekdays * weekday_mah
+                    + active_weekends * weekend_mah
+                    + away_days * away_mah
+                )
+            else:
+                consumed = _weekly_consumption(day, weekday_mah, weekend_mah)
             percent, level = _estimate_from_consumption(model_profile, consumed, constants)
             row.append(f"{percent:.2f}%")
             # Capacity is fixed within each month, so the month-end level captures
@@ -1397,8 +1464,9 @@ def _format_year_profile(constants, profiles, rhythm, seasons, derating_by_profi
             if level == Level.REPLACE and replace_months[index] == "not reached":
                 replace_months[index] = str(month)
         lines.append("    " + " | ".join(row))
-    lines.append("    First Low month | — | " + " | ".join(low_months))
-    lines.append("    First Replace month | — | " + " | ".join(replace_months))
+    summary_prefix = " | — | — | " if sorted_away_months else " | — | "
+    lines.append("    First Low month" + summary_prefix + " | ".join(low_months))
+    lines.append("    First Replace month" + summary_prefix + " | ".join(replace_months))
     return "\n".join(lines)
 
 
@@ -1461,12 +1529,7 @@ def _year_profile_transition_days(profile, weekday_mah, weekend_mah, seasons, de
 
 def _format_year_away_period(constants, profiles, rhythm, seasons, derating_by_profile, away_days):
     name, weekday, weekend = rhythm
-    away_scenario = replace(
-        weekday,
-        light_presses_per_day=Decimal(0),
-        notifications_per_day=Decimal(0),
-        lock_cycles_per_day=Decimal(0),
-    )
+    away_scenario = _away_scenario(weekday)
     sorted_days = sorted({Decimal(0), *away_days})
     baseline = [
         _year_profile_transition_days(
@@ -1865,6 +1928,9 @@ def main(argv=None):
                         help="apply the 0 °C assumption in this year-profile month (1–12, repeatable)")
     parser.add_argument("--summer-month", type=int, choices=months, action="append", default=[], metavar="MONTH",
                         help="apply the 40 °C assumption in this year-profile month (1–12, repeatable)")
+    parser.add_argument("--away-month", type=int, choices=months, action="append", default=[], metavar="MONTH",
+                        help="apply the holiday away pattern (timer wakes only, no presses) "
+                             "in this year-profile month (1–12, repeatable)")
     parser.add_argument("--away-days", action="append", default=[], metavar="DAYS",
                         help="assumed holiday away days per 360-day year for the year profile "
                              "(0–360, repeatable; timer wakes only, zero alone keeps the usual report)")
@@ -1995,6 +2061,7 @@ def main(argv=None):
         if args.year_profile:
             print("\n" + _format_year_profile(
                 constants, configured_profiles, rhythm, year_seasons, derating_by_profile,
+                away_months=args.away_month,
             ))
         if any(away_days):
             print("\n" + _format_year_away_period(

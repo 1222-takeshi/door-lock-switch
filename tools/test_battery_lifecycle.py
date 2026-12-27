@@ -1372,6 +1372,201 @@ int main() {
                 self.assertIn("error:", result.stderr)
                 self.assertIn("month", result.stderr.split("error:", 1)[1])
 
+    def test_cli_year_away_month_omitted_reproduces_existing_year_profile(self):
+        # Direct helper with empty away_months matches the default 5-arg call exactly.
+        rhythm = bl._weekly_rhythms(self.constants, Decimal("0.2"), Decimal(0))["flat"]
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        seasons = [None] * bl.YEAR_PROFILE_MONTHS
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        default_text = bl._format_year_profile(self.constants, profiles, rhythm, seasons, derating)
+        empty_text = bl._format_year_profile(
+            self.constants, profiles, rhythm, seasons, derating, away_months=(),
+        )
+        self.assertEqual(empty_text, default_text)
+        self.assertNotIn("Away month", empty_text)
+        self.assertNotIn("| Usage |", empty_text)
+
+        # Without --year-profile, --away-month leaves all other outputs unchanged.
+        for base_args in (
+            (),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--held-button-drain"),
+            ("--sleep-ma", "0.2", "--away-days", "14", "--away-days", "30"),
+        ):
+            with self.subTest(base_args=base_args):
+                baseline = run_cli(*base_args)
+                with_away = run_cli(*base_args, "--away-month", "8")
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(with_away.returncode, 0, with_away.stderr)
+                self.assertEqual(with_away.stdout, baseline.stdout)
+
+    def test_cli_year_away_month_applies_away_pattern_to_stated_month(self):
+        base_args = ("--profile", "nimh", "--sleep-ma", "0.2", "--light-presses", "10",
+                     "--notifications", "4", "--lock-cycles", "2")
+        main_only = run_cli(*base_args)
+        year_baseline = run_cli(*base_args, "--year-profile")
+        away_month = run_cli(*base_args, "--year-profile", "--away-month", "8")
+        duplicate = run_cli(*base_args, "--year-profile", "--away-month", "8", "--away-month", "8")
+        for res in (main_only, year_baseline, away_month, duplicate):
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(duplicate.stdout, away_month.stdout)
+
+        report, table = away_month.stdout.split("\nYear profile", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertIn("Away month: 8 (timer wakes only: 0 light presses/day", table)
+        rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        self.assertEqual(rows[0], ["Month", "Assumed temperature", "Usage", "Alkaline AA x4", "NiMH AA x5"])
+
+        _, base_table = year_baseline.stdout.split("\nYear profile", 1)
+        base_rows = [line.strip().split(" | ") for line in base_table.splitlines() if " | " in line]
+        idle, _, moderate, _ = bl._usage_pattern_scenarios(self.constants, Decimal("0.2"), Decimal(0))
+        days_per_month = bl.SELF_DISCHARGE_MONTH_DAYS
+
+        for month in range(1, 13):
+            row = rows[month]
+            self.assertEqual(row[0], str(month))
+            self.assertEqual(row[1], "Nominal (20–25 °C)")
+            self.assertEqual(row[2], "Away (timer only)" if month == 8 else "Active")
+            if month < 8:
+                self.assertEqual(row[3:], base_rows[month][2:])
+
+        for col, profile in enumerate((self.constants.alkaline, self.constants.nimh), start=3):
+            mod_mah = bl._base_daily_mah(profile, moderate, self.constants)
+            idle_mah = bl._base_daily_mah(profile, idle, self.constants)
+            low_month = "not reached"
+            replace_month = "not reached"
+            for month in range(1, 13):
+                away_count = 1 if month >= 8 else 0
+                consumed = (month - away_count) * days_per_month * mod_mah + away_count * days_per_month * idle_mah
+                pct, lv = bl._estimate_from_consumption(profile, consumed, self.constants)
+                self.assertEqual(rows[month][col], f"{pct:.2f}%")
+                if lv != bl.Level.OK and low_month == "not reached":
+                    low_month = str(month)
+                if lv == bl.Level.REPLACE and replace_month == "not reached":
+                    replace_month = str(month)
+            self.assertEqual(rows[13], ["First Low month", "—", "—", rows[13][3], rows[13][4]])
+            self.assertEqual(rows[13][col], low_month)
+            self.assertEqual(rows[14][col], replace_month)
+            # Month 12 total drain matches 360 days of 30 away-days spread evenly (#355).
+            spread_wd, _ = bl._year_profile_daily_drains(
+                profile, moderate, moderate, idle, days_per_month, self.constants,
+            )
+            spread_pct = bl.percent_from_consumed_mah(profile, bl.YEAR_PROFILE_DAYS * spread_wd)
+            self.assertEqual(rows[12][col], f"{spread_pct:.2f}%")
+
+        # All 12 months away matches timer-only Idle at every month-end.
+        all_away_args = [arg for m in range(1, 13) for arg in ("--away-month", str(m))]
+        all_away = run_cli("--sleep-ma", "0.2", "--year-profile", *all_away_args)
+        self.assertEqual(all_away.returncode, 0, all_away.stderr)
+        _, all_table = all_away.stdout.split("\nYear profile", 1)
+        self.assertIn("Away months: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12", all_table)
+        all_rows = [line.strip().split(" | ") for line in all_table.splitlines() if " | " in line]
+        for col, profile in enumerate((self.constants.alkaline, self.constants.nimh), start=3):
+            idle_sim = bl.simulate_lifecycle(profile, idle, self.constants)
+            for month in range(1, 13):
+                self.assertEqual(all_rows[month][2], "Away (timer only)")
+                pct = bl.percent_from_consumed_mah(profile, month * days_per_month * idle_sim.ok_daily_mah)
+                self.assertEqual(all_rows[month][col], f"{pct:.2f}%")
+
+    def test_cli_year_away_month_composes_rhythm_seasons_self_discharge_and_parsed_costs(self):
+        season_args = (
+            "--year-profile", "--year-rhythm", "weekend-heavy",
+            "--winter-month", "1", "--winter-month", "2", "--winter-month", "12", "--summer-month", "8",
+            "--sleep-ma", "0.2", "--divider-drain",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+        )
+        baseline = run_cli(*season_args)
+        away = run_cli(*season_args, "--away-month", "8")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(away.returncode, 0, away.stderr)
+        _, base_table = baseline.stdout.split("\nYear profile", 1)
+        _, away_table = away.stdout.split("\nYear profile", 1)
+        base_rows = [line.strip().split(" | ") for line in base_table.splitlines() if " | " in line]
+        away_rows = [line.strip().split(" | ") for line in away_table.splitlines() if " | " in line]
+
+        # Months 1..7 are identical to the baseline; Month 8 keeps Summer (40 °C) derating with Away usage.
+        for month in range(1, 8):
+            self.assertEqual(away_rows[month][3:], base_rows[month][2:])
+        self.assertEqual(away_rows[8][:3], ["8", "Summer (40 °C)", "Away (timer only)"])
+
+        # Verify exact calendar weekday/weekend preservation across Month 8 and seasonal derating in Month 8.
+        divider_ma = bl.divider_standing_drain_ma()
+        _, weekday, weekend = bl._weekly_rhythms(self.constants, Decimal("0.2"), divider_ma)["weekend-heavy"]
+        away_scenario = bl._away_scenario(weekday)
+        profiles = (
+            replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25")),
+            replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25")),
+        )
+        derating_by_profile = {
+            "alkaline": {None: Decimal(0), 0: Decimal(20), 40: Decimal(5)},
+            "nimh": {None: Decimal(0), 0: Decimal(10), 40: Decimal(3)},
+        }
+        seasons = [0, 0, None, None, None, None, None, 40, None, None, None, 0]
+        for col, profile in enumerate(profiles, start=3):
+            wd_mah = bl._base_daily_mah(profile, weekday, self.constants)
+            we_mah = bl._base_daily_mah(profile, weekend, self.constants)
+            aw_mah = bl._base_daily_mah(profile, away_scenario, self.constants)
+            consumed = Decimal(0)
+            for month, season in enumerate(seasons, start=1):
+                if month == 8:
+                    consumed += Decimal(30) * aw_mah
+                else:
+                    for d in range((month - 1) * 30 + 1, month * 30 + 1):
+                        consumed += wd_mah if (d - 1) % 7 < 5 else we_mah
+                model_profile = bl._derated_profile(profile, derating_by_profile[profile.key][season])
+                pct, _ = bl._estimate_from_consumption(model_profile, consumed, self.constants)
+                self.assertEqual(away_rows[month][col], f"{pct:.2f}%")
+
+        # Severe winter derating in Month 1: away in Month 1 avoids Replace crossing in Month 1.
+        winter_base = run_cli("--year-profile", "--winter-month", "1", "--derating-nimh-pct-at-0c", "95")
+        winter_away = run_cli(
+            "--year-profile", "--winter-month", "1", "--derating-nimh-pct-at-0c", "95", "--away-month", "1",
+        )
+        self.assertEqual(winter_base.returncode, 0, winter_base.stderr)
+        self.assertEqual(winter_away.returncode, 0, winter_away.stderr)
+        _, wb_table = winter_base.stdout.split("\nYear profile", 1)
+        _, wa_table = winter_away.stdout.split("\nYear profile", 1)
+        self.assertIn("First Low month | — | not reached | 1", wb_table)
+        self.assertIn("First Replace month | — | not reached | 1", wb_table)
+        self.assertIn("1 | Winter (0 °C) | Away (timer only) | 98.20% | 62.11%", wa_table)
+        self.assertIn("First Low month | — | — | not reached | not reached", wa_table)
+        self.assertIn("First Replace month | — | — | not reached | not reached", wa_table)
+
+        # Parsed firmware timer cost = 0 keeps an away month at zero drain cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            zero_timer = run_cli("--root", tmp, "--year-profile", "--away-month", "1")
+        self.assertEqual(zero_timer.returncode, 0, zero_timer.stderr)
+        _, zt_table = zero_timer.stdout.split("\nYear profile", 1)
+        self.assertIn("1 | Nominal (20–25 °C) | Away (timer only) | 100.00% | 100.00%", zt_table)
+
+    def test_cli_year_away_month_rejects_invalid_values(self):
+        for bad in ("0", "13", "-1", "1.5", "abc"):
+            with self.subTest(bad=bad):
+                out = run_cli("--year-profile", f"--away-month={bad}")
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("error:", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+        rhythm = bl._weekly_rhythms(self.constants, Decimal(0), Decimal(0))["flat"]
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        seasons = [None] * bl.YEAR_PROFILE_MONTHS
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (0, 13, -1, True, "1"):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_year_profile(
+                        self.constants, profiles, rhythm, seasons, derating, away_months=(bad,),
+                    )
+
     def test_cli_year_away_days_zero_reproduces_existing_outputs(self):
         for base_args in (
             (),
