@@ -14,7 +14,7 @@
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
-  python3 tools/arm_sensitivity.py --worst-corner
+  python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -581,24 +581,31 @@ def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
                  "first touch (deg)", "required swing (deg)"), table_rows)
 
 
-def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets):
+def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axis_ranking=False):
     swing = TUNED_SWING_MIN
     target_y = front_y(nominal, swing)
     tilt = max(PAD_TILTS)
+    nominal_case = (0, 0, nominal["felt"], 0, 0, 0)
+    adverse_case = (min(shaft_offsets), max(foam_tapes), min(COMPRESSED_FELT_THICKNESSES),
+                    tilt, min(plate_offsets), max(SEATING_ERRORS))
     cases = (
-        ("Nominal", 0, 0, nominal["felt"], 0, 0, 0),
-        ("Adverse", min(shaft_offsets), max(foam_tapes), min(COMPRESSED_FELT_THICKNESSES),
-         tilt, min(plate_offsets), max(SEATING_ERRORS)),
-        ("Favourable", max(shaft_offsets), min(foam_tapes), nominal["felt"],
-         -tilt, max(plate_offsets), min(SEATING_ERRORS)),
+        ("Nominal", nominal_case),
+        ("Adverse", adverse_case),
+        ("Favourable", (max(shaft_offsets), min(foam_tapes), nominal["felt"],
+                        -tilt, max(plate_offsets), min(SEATING_ERRORS))),
     )
-    columns = []
-    for case, shaft, foam, felt, tilt_edge, plate, rest in cases:
+
+    def evaluate(shaft, foam, felt, tilt_edge, plate, rest):
         edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
         varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
         # Plate protrusion has the same effect on spacing as shaft offset.
         row, = sweep_rows(varied, target_y, (shaft + plate,), (foam,), (0,), (1,), (rest,))
-        touch, required = row["touch_swing"], row["req_swing"]
+        return row["touch_swing"], row["req_swing"]
+
+    columns = []
+    for case, inputs in cases:
+        shaft, foam, felt, tilt_edge, plate, rest = inputs
+        touch, required = evaluate(*inputs)
         columns.append((case, _fmt_signed(shaft), f"{foam:g}", f"{felt:g}",
                         _fmt_signed(tilt_edge), _fmt_signed(plate), _fmt_signed(rest),
                         _fmt_num(touch), _fmt_num(required),
@@ -615,12 +622,33 @@ def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets):
     print(f"Margins subtract the threshold swing from {swing:g} deg; negative margins are shortfalls. "
           "Negative threshold swing means the pad is already past that threshold at rest. "
           "n/a means the threshold is unreachable.\n")
-    labels = ("Case", "Shaft offset (mm)", "Foam thickness (mm)", "Remaining felt (mm)",
-              "Pad tilt edge (deg)", "Plate protrusion offset (mm)", "Upper rest-angle error (deg)",
+    axes = ("Shaft offset (mm)", "Foam thickness (mm)", "Remaining felt (mm)",
+            "Pad tilt edge (deg)", "Plate protrusion offset (mm)", "Upper rest-angle error (deg)")
+    labels = ("Case", *axes,
               "First-touch swing (deg)", "Required swing (deg)",
               "First-touch margin (deg)", "Full-press margin (deg)")
     headers, *table_rows = zip(labels, *columns)
     print_table(headers, table_rows)
+
+    if axis_ranking:
+        _, nominal_required = evaluate(*nominal_case)
+        contributions = []
+        for index, axis in enumerate(axes):
+            inputs = list(nominal_case)
+            inputs[index] = adverse_case[index]
+            _, required = evaluate(*inputs)
+            loss = (required - nominal_required
+                    if required is not None and nominal_required is not None else None)
+            contributions.append((loss, (axis, table_rows[index][1], table_rows[index][2],
+                                         _fmt_num(required), _fmt_num(loss))))
+        contributions.sort(key=lambda item: item[0] if item[0] is not None else float("-inf"),
+                           reverse=True)
+        print("\nPer-axis contribution ranking (descriptive analysis).")
+        print("Each row moves one axis to its adverse endpoint with all other inputs nominal.")
+        print("Full-press margin loss equals the increase in required swing from nominal. "
+              "The model can give a different loss when axes vary together.\n")
+        print_table(("Axis", "Nominal", "Adverse", "Required swing (deg)",
+                     "Full-press margin loss (deg)"), [row for _, row in contributions])
 
 
 def print_arm_radius_sweep(nominal, swing):
@@ -752,8 +780,12 @@ def main(argv=None):
                         help="scale nominal servo torque at nominal geometry and report tangential and wall-directed forces")
     parser.add_argument("--worst-corner", action="store_true",
                         help="compare nominal, adverse and favourable reach across studied endpoints")
+    parser.add_argument("--axis-ranking", action="store_true",
+                        help="append individual adverse-endpoint contributions to --worst-corner")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
+    if args.axis_ranking and not args.worst_corner:
+        parser.exit(2, "INVALID: --axis-ranking requires --worst-corner\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -845,7 +877,8 @@ def main(argv=None):
         foam_tapes = parse_number_list(DEFAULT_FOAM_TAPES, "--foam-tapes", parser)
         plate_offsets = parse_number_list(DEFAULT_PLATE_OFFSETS, "--plate-offsets", parser)
         try:
-            print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets)
+            print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets,
+                               axis_ranking=args.axis_ranking)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0

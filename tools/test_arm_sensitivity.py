@@ -44,6 +44,23 @@ class ArmSensitivityTest(unittest.TestCase):
             ["Full-press margin (deg)", "0.00", "n/a", "12.51"],
         ])
 
+    def test_worst_corner_ranks_each_axis_from_nominal(self):
+        corner = run("--worst-corner")
+        ranked = run("--worst-corner", "--axis-ranking")
+        self.assertEqual(ranked.returncode, 0, ranked.stderr)
+        self.assertTrue(ranked.stdout.startswith(corner.stdout))
+        header, *rows = parse_sweep_table(ranked.stdout[len(corner.stdout):])
+        self.assertEqual(header, ["Axis", "Nominal", "Adverse", "Required swing (deg)",
+                                  "Full-press margin loss (deg)"])
+        self.assertEqual(rows, [
+            ["Shaft offset (mm)", "0", "-1", "15.17", "4.17"],
+            ["Foam thickness (mm)", "0", "1", "15.17", "4.17"],
+            ["Remaining felt (mm)", "2", "1", "15.17", "4.17"],
+            ["Plate protrusion offset (mm)", "0", "-1", "15.17", "4.17"],
+            ["Upper rest-angle error (deg)", "0", "+3", "14.00", "3.00"],
+            ["Pad tilt edge (deg)", "0", "+1", "13.86", "2.86"],
+        ])
+
     def test_documented_nominals(self):
         out = run()
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -537,6 +554,8 @@ class ArmSensitivityTest(unittest.TestCase):
 
     def test_sweep_invalid_options(self):
         cases = (
+            ("--axis-ranking",),
+            ("--axis-ranking", "--sweep"),
             ("--worst-corner", "--sweep"),
             ("--worst-corner", "--felt-compression-sweep"),
             ("--worst-corner", "--shaft-offsets", "0"),

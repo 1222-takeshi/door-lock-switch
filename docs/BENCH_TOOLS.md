@@ -124,6 +124,13 @@ reports required swing and both [bench tuning margins](OFFSET_MITIGATION.md#benc
 at the nominal 11° swing. The corners use the two edges of the 1° pad tilt
 without seating cancellation. `n/a` indicates an unreachable threshold.
 
+Add `--axis-ranking` to append a one-axis-at-a-time ranking to the corner
+summary. Each row moves one input from nominal to the same adverse endpoint
+used in the combined corner. The table shows the resulting required swing
+and full-press margin loss, which equals the increase in required swing from
+nominal. Losses are sorted largest first. The combined corner is evaluated
+with all six inputs varied together.
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print
