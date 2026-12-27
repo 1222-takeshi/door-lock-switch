@@ -20,13 +20,52 @@ def parse_sweep_table(text):
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
-                        "torque scale (x)", "arm flex (deg)", "lag (%)") or set(cells[0]) == {"-"}:
+                        "torque scale (x)", "arm flex (deg)", "lag (%)",
+                        "pivot offset (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
 
 
 class ArmSensitivityTest(unittest.TestCase):
+    def test_rocker_pivot_offset_sweep_at_nominal_geometry(self):
+        out = run("--rocker-pivot-offset-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs", out.stdout)
+        self.assertIn("toward the upper pad", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["-4", "2.62", "1.15", "3.72", "9.98", "2.62", "1.68", "5.50", "12.04"],
+            ["-2", "2.62", "1.28", "4.16", "10.49", "2.62", "1.55", "5.05", "11.52"],
+            ["0", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["+2", "2.62", "1.55", "5.05", "11.52", "2.62", "1.28", "4.16", "10.49"],
+            ["+4", "2.62", "1.68", "5.50", "12.04", "2.62", "1.15", "3.72", "9.98"],
+        ])
+
+    def test_rocker_pivot_offset_sweep_custom_inputs(self):
+        out = run("--rocker-pivot-offset-sweep", "--pivot-offsets", "-1.5,0,+0.5", "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual([row[0] for row in rows], ["-1.5", "0", "+0.5"])
+        self.assertEqual(rows[1], ["0", "2.62", "1.42", "4.60", "12.00", "2.62", "1.42", "4.60", "12.00"])
+
+    def test_rocker_pivot_offset_sweep_rejects_invalid_inputs(self):
+        mode = "--rocker-pivot-offset-sweep"
+        cases = [
+            ("--pivot-offsets", "0"),
+            (mode, "--sweep"),
+            (mode, "--command-lag-sweep"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend((mode, "--pivot-offsets", value) for value in ("", "0,", "nan", "inf", "1e999"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_command_lag_sweep_at_nominal_geometry(self):
         out = run("--command-lag-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)

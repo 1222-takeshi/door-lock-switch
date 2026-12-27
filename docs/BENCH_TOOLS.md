@@ -102,6 +102,14 @@ Positive protrusion shifts the whole servo assembly toward the rocker in
 the model, with the same effect on these outputs as a positive shaft-offset
 delta. See the [wall plate protrusion study](OFFSET_MITIGATION.md#wall-plate-protrusion-issue-280).
 
+Run `python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]`
+to report flat and out-tilted rest clearances, first-touch swing and required
+swing for both pads at nominal arm geometry. The default analysis inputs are
+−4, −2, 0, +2 and +4 mm along the rocker face, with positive toward the upper
+pad. The model estimates opposite shifts in the two out-tilted faces using
+the nominal rise at the rest pad height. Both pads use the zero-offset
+press depth at the selected swing as their target.
+
 Run `python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]`
 to compare rest clearances, first touch, required swing and wall-directed
 force projection for arm radii of 24–28 mm around the nominal 26 mm.
