@@ -94,9 +94,12 @@ press count in range. It uses the same sleep and divider inputs and each
 profile's configured self-discharge and temperature derating assumptions.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
-nominal capacity. It uses the same timer, sleep, divider and self-discharge
-assumptions as --usage-patterns. Weeks start on Monday, and estimates count
-through the first day that crosses each threshold, including partial weeks.
+nominal capacity, and appends a temperature sensitivity table for both profiles
+when any temperature derating input is nonzero. It uses the same timer, sleep,
+divider and self-discharge assumptions as --usage-patterns, and reuses the
+existing per-profile temperature derating model. Weeks start on Monday, and
+estimates count through the first day that crosses each threshold, including
+partial weeks.
 
 --held-button-drain estimates the effect of documented limitation #117 for both
 profiles. It adds 0, 10 or 60 extra light-press wake cycles per day to the
@@ -592,8 +595,11 @@ def _divider_voltage_scale(error):
 
 
 def _derated_profile(profile, derating):
-    if derating:
-        return replace(profile, capacity_mah=profile.capacity_mah * ((100 - derating) / 100))
+    rate = _to_decimal(derating)
+    if not rate.is_finite() or not 0 <= rate < 100:
+        raise ValueError("INVALID temperature_derating_pct (need a finite percentage >= 0 and < 100)")
+    if rate:
+        return replace(profile, capacity_mah=profile.capacity_mah * ((100 - rate) / 100))
     return profile
 
 
@@ -629,10 +635,7 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
         if not val.is_finite() or val < 0:
             raise ValueError(f"INVALID {name}: {raw!r} (need a finite value >= 0)")
 
-    derating = _to_decimal(temperature_derating_pct)
-    if not derating.is_finite() or not 0 <= derating < 100:
-        raise ValueError("INVALID temperature_derating_pct (need a finite percentage >= 0 and < 100)")
-    model_profile = _derated_profile(profile, derating)
+    model_profile = _derated_profile(profile, temperature_derating_pct)
 
     start_charge = _to_decimal(start_charge_pct)
     if not start_charge.is_finite() or not 0 <= start_charge <= 100:
@@ -1262,7 +1265,8 @@ def _weekly_consumption(day, weekday_mah, weekend_mah):
     )
 
 
-def _weekly_transition_days(profile, weekday, weekend, constants):
+def _weekly_transition_days(profile, weekday, weekend, constants, *, temperature_derating_pct=Decimal(0)):
+    model_profile = _derated_profile(profile, temperature_derating_pct)
     weekday_mah = _base_daily_mah(profile, weekday, constants)
     weekend_mah = _base_daily_mah(profile, weekend, constants)
     weekly_mah = 5 * weekday_mah + 2 * weekend_mah
@@ -1271,12 +1275,12 @@ def _weekly_transition_days(profile, weekday, weekend, constants):
 
     def level_on_day(day):
         consumed = _weekly_consumption(day, weekday_mah, weekend_mah)
-        return _estimate_from_consumption(profile, consumed, constants)[1]
+        return _estimate_from_consumption(model_profile, consumed, constants)[1]
 
     # The average seeds the search. Threshold checks use the actual days elapsed.
     daily_average = weekly_mah / 7
-    ok_budget = profile.capacity_mah * (100 - constants.level_ok_min) / 100
-    low_budget = profile.capacity_mah * (100 - constants.level_low_min) / 100
+    ok_budget = model_profile.capacity_mah * (100 - constants.level_ok_min) / 100
+    low_budget = model_profile.capacity_mah * (100 - constants.level_low_min) / 100
     low_day = _first_day_matching(lambda day: level_on_day(day) != Level.OK, daily_average, ok_budget)
     replace_day = _first_day_matching(lambda day: level_on_day(day) == Level.REPLACE, daily_average, low_budget)
     return f"{low_day} / {replace_day}"
@@ -1293,8 +1297,9 @@ def _weekly_rhythms(constants, sleep_ma, divider_drain_ma):
     }
 
 
-def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
+def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma, *, derating_by_profile=None):
     timer_wakes = _fmt_num(constants.default_timer_wakes_per_day)
+    rhythms = tuple(_weekly_rhythms(constants, sleep_ma, divider_drain_ma).values())
     lines = [
         "Weekly usage rhythm (estimates only, based on placeholder event costs) — Low / Replace (days)",
         "  Each week starts Monday with five weekdays followed by two weekend days.",
@@ -1304,12 +1309,44 @@ def _format_weekly_rhythm(constants, profiles, sleep_ma, divider_drain_ma):
         "    Rhythm | Presses/weekday | Presses/weekend day | Presses/week | "
         + " | ".join(profile.label for profile in profiles),
     ]
-    for name, weekday, weekend in _weekly_rhythms(constants, sleep_ma, divider_drain_ma).values():
+    nominal_by_rhythm = []
+    for name, weekday, weekend in rhythms:
         weekday_presses = weekday.light_presses_per_day
         weekend_presses = weekend.light_presses_per_day
         weekly_presses = 5 * weekday_presses + 2 * weekend_presses
         days = [_weekly_transition_days(profile, weekday, weekend, constants) for profile in profiles]
+        nominal_by_rhythm.append(days)
         lines.append(f"    {name} | {weekday_presses} | {weekend_presses} | {weekly_presses} | " + " | ".join(days))
+
+    show_temperature = derating_by_profile and any(any(rates) for rates in derating_by_profile.values())
+    if show_temperature:
+        winter, summer = DERATING_TEMPERATURES_C
+        lines.extend([
+            "  Temperature sensitivity (capacity derating assumptions) — Low / Replace (days)",
+            "    Uses the same weekday/weekend press counts, timer, sleep, divider and "
+            "nominal-capacity self-discharge assumptions; derating scales usable capacity only.",
+        ])
+        for profile in profiles:
+            rates = derating_by_profile[profile.key]
+            assumptions = ", ".join(
+                f"{_fmt_num(rate)}% at {temperature} °C"
+                for temperature, rate in zip(DERATING_TEMPERATURES_C, rates)
+            )
+            lines.append(f"    {profile.label}: {assumptions}")
+        lines.append(
+            f"    Rhythm | Profile | Nominal (20–25 °C) | Winter ({winter} °C) | Summer ({summer} °C)"
+        )
+        for (name, weekday, weekend), nominal_days in zip(rhythms, nominal_by_rhythm):
+            for profile, nominal in zip(profiles, nominal_days):
+                days = [nominal]
+                for rate in derating_by_profile[profile.key]:
+                    days.append(
+                        _weekly_transition_days(
+                            profile, weekday, weekend, constants, temperature_derating_pct=rate,
+                        )
+                        if rate else nominal
+                    )
+                lines.append("    " + " | ".join([name, profile.label, *days]))
     return "\n".join(lines)
 
 
@@ -1810,7 +1847,8 @@ def main(argv=None):
                         help="append side-by-side estimates and a light-press crossover summary for both profiles "
                              "at the report's usage, sleep and temperature inputs")
     parser.add_argument("--weekly-rhythm", action="store_true",
-                        help="append weekday/weekend usage estimates for both profiles at nominal capacity")
+                        help="append weekday/weekend usage estimates for both profiles "
+                             "(with temperature derating when configured)")
     parser.add_argument("--year-profile", action="store_true",
                         help="append month-end estimates and first Low/Replace months for both profiles")
     parser.add_argument("--storage-months", action="append", default=[], metavar="MONTHS",
@@ -1942,7 +1980,10 @@ def main(argv=None):
     if args.profile_compare:
         print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
     if args.weekly_rhythm:
-        print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
+        print("\n" + _format_weekly_rhythm(
+            constants, configured_profiles, sleep_ma, divider_drain_ma,
+            derating_by_profile=derating_by_profile,
+        ))
     if args.year_profile or any(away_days):
         seasons_by_month = {
             month: temperature

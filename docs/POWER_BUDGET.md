@@ -144,6 +144,12 @@ self-discharge (0.25% / 1.25% per month), temperature derating (20% / 5% and
 longer across 0–5 presses/day, both packs are equal across 6–9 presses/day,
 and NiMH AA x5 is longer across 10–100 presses/day (crossover at 10).
 
+Add `--weekly-rhythm` with any nonzero temperature derating input to append a
+temperature sensitivity table for the built-in weekday/weekend press rhythms
+for both packs (reusing the same capacity-derating model, with nominal-capacity
+self-discharge held fixed). When all derating inputs are 0% (neutral
+temperature), `--weekly-rhythm` keeps the nominal-only table unchanged.
+
 ### Year-profile estimate
 
 Use `--year-profile` for 12 month-end percentage estimates and the first
