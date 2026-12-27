@@ -16,6 +16,7 @@
   python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
+  python3 tools/arm_sensitivity.py --horn-flex-sweep [--swing DEG] [--horn-twists DEG,...]
   python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
@@ -121,6 +122,7 @@ DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nomin
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
+DEFAULT_HORN_TWISTS = "0,1,2,3"
 DEFAULT_LAG_FRACTIONS = "0,0.10,0.25,0.50"
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
@@ -132,8 +134,8 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
-                    "--flex-deflections", "--lag-fractions", "--pivot-offsets", "--dome-heights",
-                    "--creep-months", "--creep-drifts")
+                    "--flex-deflections", "--horn-twists", "--lag-fractions", "--pivot-offsets",
+                    "--dome-heights", "--creep-months", "--creep-drifts")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -255,6 +257,8 @@ def normalize_argv(argv):
             arg = f"--arm-radius-sweep{separator}{value}"
         if option == "--c":
             arg = f"--command-lag-sweep{separator}{value}"
+        if option == "--h":
+            arg = f"--help{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
                 and argv[i + 1].startswith("-")
                 and not argv[i + 1].startswith("--")
@@ -916,6 +920,43 @@ def print_arm_flex_sweep(nominal, swing, deflections):
                 table_rows)
 
 
+def print_horn_flex_sweep(nominal, swing, twists):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --horn-flex-sweep")
+    nominal_depth = TILTED_FACE - front_y(nominal, swing)
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --horn-flex-sweep")
+
+    touch = swing_for_front_y(nominal, TILTED_FACE)
+    touch_margin = swing - touch if touch is not None else None
+    touch_margin_change = 0.0 if touch is not None else None
+    table_rows = []
+    for twist in twists:
+        twist = 0.0 if twist == 0 else twist
+        # The full-press target is the depth reached at the reference swing without horn twist.
+        effective_swing = swing - twist
+        required_swing = swing + twist
+        table_rows.append((f"{twist:g}", *map(_fmt_num, (
+            effective_swing, twist, touch, required_swing,
+            touch_margin, touch_margin_change, -twist,
+        ))))
+
+    print("Servo horn torsional flex at nominal geometry (descriptive analysis).")
+    print("Horn twist angles at the reference press load are illustrative analysis inputs, "
+          "not measurements.")
+    print(f"The full-press target is {nominal_depth:.2f} mm of depth into the out-tilted half, "
+          f"reached at {swing:g} deg without horn twist.")
+    print("First touch uses the unloaded geometry. At full press, effective swing equals "
+          "commanded swing minus the stated horn twist, giving an effective swing loss equal to the twist.")
+    print(f"Margins subtract each threshold from the {swing:g} deg reference command. "
+          "Margin changes are relative to zero twist, where the full-press margin is zero. "
+          "Negative margins are shortfalls. n/a means the threshold is unreachable.\n")
+    print_table(("horn twist (deg)", "effective swing (deg)", "effective swing loss (deg)",
+                 "first touch (deg)", "required swing (deg)", "first-touch margin (deg)",
+                 "first-touch margin change (deg)", "full-press margin change (deg)"),
+                table_rows)
+
+
 def print_command_lag_sweep(nominal, swing, lag_fractions):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --command-lag-sweep")
@@ -1059,6 +1100,11 @@ def main(argv=None):
     parser.add_argument("--flex-deflections",
                         help="comma-separated angular deflection analysis inputs at the reference press load, "
                              f"deg >= 0 (default {DEFAULT_FLEX_DEFLECTIONS})")
+    parser.add_argument("--horn-flex-sweep", action="store_true",
+                        help="compare nominal effective swing loss and margin changes for assumed servo-horn twist")
+    parser.add_argument("--horn-twists",
+                        help="comma-separated horn twist angle analysis inputs at the reference press load, "
+                             f"deg >= 0 (default {DEFAULT_HORN_TWISTS})")
     parser.add_argument("--command-lag-sweep", action="store_true",
                         help="compare nominal travel and margins at hold start for assumed servo lag")
     parser.add_argument("--lag-fractions",
@@ -1094,6 +1140,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --bracket-creep-sweep is a standalone study mode\n")
     if not args.bracket_creep_sweep and any(getattr(args, name) is not None for name in creep_inputs):
         parser.exit(2, "INVALID: --creep-months and --creep-drifts require --bracket-creep-sweep\n")
+    if args.horn_flex_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("horn_flex_sweep", "swing", "horn_twists")
+    ):
+        parser.exit(2, "INVALID: --horn-flex-sweep is a standalone study mode\n")
+    if args.horn_twists is not None and not args.horn_flex_sweep:
+        parser.exit(2, "INVALID: --horn-twists requires --horn-flex-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1227,7 +1280,8 @@ def main(argv=None):
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
             or args.rocker_stiffness_sweep or args.torque_scale_sweep
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
-            or args.command_lag_sweep or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
+            or args.horn_flex_sweep or args.command_lag_sweep
+            or args.rocker_pivot_offset_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.bracket_creep_sweep:
         months = parse_number_list(
@@ -1276,6 +1330,16 @@ def main(argv=None):
         )
         try:
             print_arm_flex_sweep(nominal, swing, deflections)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.horn_flex_sweep:
+        twists = parse_number_list(
+            DEFAULT_HORN_TWISTS if args.horn_twists is None else args.horn_twists,
+            "--horn-twists", parser, allow_negative=False,
+        )
+        try:
+            print_horn_flex_sweep(nominal, swing, twists)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0

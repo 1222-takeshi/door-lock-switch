@@ -490,6 +490,35 @@ and `--swing DEG` to change both the reference command and its zero-flex
 target depth. The reference swing must reach past first touch and can go
 up to the nominal spoke angle.
 
+## Servo horn torsional flex (Issue #362)
+
+```sh
+python3 tools/arm_sensitivity.py --horn-flex-sweep
+```
+
+The 0°, 1°, 2° and 3° horn twist angles are illustrative analysis inputs at
+the reference press load, not measurements. Under torsional flex at full
+press, the horn loses effective swing equal to the stated twist angle
+(effective swing equals commanded swing minus horn twist). The full-press
+target is the same 1.75 mm depth reached at the nominal 11° swing with zero
+twist, so reaching that depth requires one additional degree of commanded
+swing per degree of horn twist. First touch uses the unloaded geometry, so
+its threshold and margin stay fixed.
+
+| Horn twist input (deg) | Effective swing at 11° command (deg) | Effective swing loss (deg) | First touch (deg) | Required swing (deg) | First-touch margin (deg) | First-touch margin change (deg) | Full-press margin change (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 11.00 | 0.00 | 4.60 | 11.00 | 6.40 | 0.00 | 0.00 |
+| 1 | 10.00 | 1.00 | 4.60 | 12.00 | 6.40 | 0.00 | -1.00 |
+| 2 | 9.00 | 2.00 | 4.60 | 13.00 | 6.40 | 0.00 | -2.00 |
+| 3 | 8.00 | 3.00 | 4.60 | 14.00 | 6.40 | 0.00 | -3.00 |
+
+Each margin is the reference command minus the corresponding threshold, and
+margin changes are relative to zero twist (where the first-touch margin is
+6.40° and the full-press margin is 0.00°). Use `--horn-twists DEG,...` to
+supply other nonnegative analysis inputs and `--swing DEG` to change both
+the reference command and its zero-twist target depth. The reference swing
+must reach past first touch and can go up to the nominal spoke angle.
+
 ## Servo command lag (Issue #323)
 
 ```sh
