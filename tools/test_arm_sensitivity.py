@@ -21,8 +21,8 @@ def parse_sweep_table(text):
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
                         "torque scale (x)", "arm flex (deg)", "horn twist (deg)", "lag (%)",
-                        "pivot offset (mm)", "dome height (mm)", "elapsed (months)",
-                        "radius diff (mm)") or set(cells[0]) == {"-"}:
+                        "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
+                        "elapsed (months)", "radius diff (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -144,6 +144,71 @@ class ArmSensitivityTest(unittest.TestCase):
             (mode, "--swing", "46"),
         ]
         cases.extend((mode, "--pivot-offsets", value) for value in ("", "0,", "nan", "inf", "1e999"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_vertical_offset_sweep_at_nominal_geometry(self):
+        out = run("--vertical-offset-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs, not measurements", out.stdout)
+        self.assertIn("above rocker-centre height", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, out.stdout)
+        for pad in ("upper", "lower"):
+            for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)"):
+                self.assertIn(f"{pad} {metric}", out.stdout)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows, [
+            ["-3", "2.62", "1.61", "5.27", "11.78", "2.62", "1.22", "3.94", "10.24"],
+            ["-1.5", "2.62", "1.51", "4.93", "11.39", "2.62", "1.32", "4.27", "10.62"],
+            ["0", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["+1.5", "2.62", "1.32", "4.27", "10.62", "2.62", "1.51", "4.93", "11.39"],
+            ["+3", "2.62", "1.22", "3.94", "10.24", "2.62", "1.61", "5.27", "11.78"],
+        ])
+        # Opposite vertical offsets swap upper and lower pad results.
+        for neg_row, pos_row in zip(rows, reversed(rows)):
+            self.assertEqual(neg_row[1:5], pos_row[5:9])
+        # Positive servo vertical offset matches an equal and opposite rocker pivot offset.
+        pivot = run("--rocker-pivot-offset-sweep", "--pivot-offsets", "3,1.5,0,-1.5,-3")
+        self.assertEqual(pivot.returncode, 0, pivot.stderr)
+        self.assertEqual([row[1:] for row in rows], [row[1:] for row in parse_sweep_table(pivot.stdout)])
+
+    def test_vertical_offset_sweep_custom_inputs_and_unreachable_target(self):
+        out = run("--vertical-offset-sweep", "--vertical-offsets", "-2,0,+2,100", "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual([row[0] for row in rows], ["-2", "0", "+2", "+100"])
+        self.assertEqual(rows[1], ["0", "2.62", "1.42", "4.60", "12.00", "2.62", "1.42", "4.60", "12.00"])
+        self.assertEqual(rows[0][1:5], rows[2][5:9])
+        self.assertEqual(rows[0][5:9], rows[2][1:5])
+        # Large positive offset shifts the lower out-tilted face beyond reach while
+        # pushing the upper out-tilted face past the rest pad position.
+        self.assertLess(float(rows[3][2]), 0)
+        self.assertEqual(rows[3][7:9], ["n/a", "n/a"])
+
+    def test_vertical_offset_sweep_rejects_invalid_inputs(self):
+        mode = "--vertical-offset-sweep"
+        cases = [
+            ("--vertical-offsets", "0"),
+            (mode, "--sweep"),
+            (mode, "--rocker-pivot-offset-sweep"),
+            (mode, "--asymmetric-pad-radius-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--pivot-offsets", "0"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend((mode, "--vertical-offsets", value)
+                     for value in ("", "0,", "nan", "inf", "1e999", "abc"))
         for args in cases:
             with self.subTest(args=args):
                 out = run(*args)
