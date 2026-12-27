@@ -670,6 +670,7 @@ after STOP.
 - [Servo command lag sweep (#323)](OFFSET_MITIGATION.md#servo-command-lag-issue-323) shows how modeled lag reduces effective swing and press depth at hold start, with every tested nonzero lag case beyond first touch and short of full press.
 - [Rocker pivot offset sweep (#331)](BENCH_TOOLS.md#bench-setup-commands) shows how moving the modeled pivot toward the upper pad increases its tilted rest clearance, first-touch swing, and full-press swing while decreasing all three for the lower pad and keeping both flat rest clearances fixed.
 - [Wall plate dome sweep (#338)](BENCH_TOOLS.md#bench-setup-commands) shows how greater modeled outward rise reduces flat and out-tilted rest clearances and first-touch swing equally for both pads.
+- [Adhesive bracket creep sweep (#346)](OFFSET_MITIGATION.md#adhesive-bracket-creep-issue-346) shows how greater modeled outward drift increases the swing required for full press and reduces first-touch and full-press margins at each sampled month.
 
 ### Exit evidence
 
