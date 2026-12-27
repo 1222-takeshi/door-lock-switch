@@ -222,3 +222,33 @@ At the default target of 1.75 mm into the out-tilted half, both pads need
 target, every nonzero error in the grid takes one pad below the existing
 11–15° tuning range. Use `--swing DEG` to set the nominal target depth
 for both pads.
+
+## Adhesive pad tilt and seating offset (Issue #254)
+
+```sh
+python3 tools/arm_sensitivity.py --pad-tilt-sweep
+```
+
+The model tilts the wall bracket's adhesive pad across its 80 mm CAD height.
+At height `z` from the pad midpoint, tilt `θ` adds an equivalent wall-normal
+seating offset of `z * tan(θ)` to the existing shaft displacement `dx`.
+Positive displacement moves the shaft away from the wall. The analysis holds
+the arm angles fixed and applies the local offset as a Y translation. With
+full #216 seating cancellation, `s = -dx` removes the displacement at the
+midpoint and the tilt term remains. At 1° the tilt term spans −0.70 to +0.70 mm.
+
+Each edge uses all 81 original grid rows at zero rest-angle offset and the
+same 1.75 mm nominal target depth. For this target, both edges are reachable
+throughout the grid and bound the required swing across the pad because swing
+increases with displacement. At 0° the edges have the same offset, so the
+tool evaluates the grid once per cancellation case. A different `--swing DEG`
+sets a different nominal target. If an edge cannot reach that target, the
+tool counts it as unreachable and reports the range among the reachable samples.
+
+| Pad tilt (deg) | Required swing without cancellation (deg) | Required swing with cancellation (deg) |
+|---:|---:|---:|
+| 0 | 5.47–22.70 | 11.00–11.00 |
+| 0.25 | 4.87–23.73 | 10.32–11.69 |
+| 0.50 | 4.28–24.82 | 9.65–12.40 |
+| 0.75 | 3.69–25.97 | 8.99–13.12 |
+| 1 | 3.12–27.18 | 8.34–13.86 |
