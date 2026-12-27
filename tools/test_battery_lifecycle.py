@@ -1696,6 +1696,7 @@ int main() {
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         _, table = result.stdout.split("\nStarting charge at installation", 1)
+        self.assertIn("Day 0 means the estimator reports that level or a more severe level at installation.", table)
         rows = [line.strip() for line in table.splitlines() if "% |" in line]
         self.assertEqual(rows, [
             "100% | 429 / 608 (+0 / +0) | 408 / 577 (+0 / +0)",

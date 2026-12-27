@@ -611,8 +611,8 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
     With an assumed load-collapse threshold, the profile curve maps counted
     charge to the modeled loaded voltage after subtracting a fixed drop.
     With a starting charge below 100%, counted consumption starts at the
-    corresponding initial offset; day 0 indicates a pack already at or below
-    a threshold at installation.
+    corresponding initial offset. Day 0 means the estimator reports that level
+    or a more severe level at installation.
     """
     for name, raw in (
         ("light_presses_per_day", scenario.light_presses_per_day),
@@ -1390,7 +1390,8 @@ def _format_starting_charge(constants, profiles, sleep_ma, divider_drain_ma, sta
         f"{timer_wakes} timer wakes/day from firmware, zero notifications and zero lock cycles.",
         "  Uses the report's sleep and divider inputs and both profiles' configured "
         "self-discharge at nominal capacity (20–25 °C).",
-        "  Starting charge offsets counted consumption at installation; day 0 means already at or below a level.",
+        "  Starting charge offsets counted consumption at installation.",
+        "  Day 0 means the estimator reports that level or a more severe level at installation.",
         "  Parentheses show day shifts from 100% starting charge.",
         "    Starting charge (%) | " + " | ".join(profile.label for profile in profiles),
     ]
