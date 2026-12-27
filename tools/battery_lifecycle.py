@@ -9,7 +9,7 @@
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
-                                     [--weekly-rhythm] [--held-button-drain]
+                                     [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--light-presses N] [--timer-wakes N]
                                      [--notifications N] [--lock-cycles N]
                                      [--root DIR]
@@ -69,6 +69,10 @@ through the first day that crosses each threshold, including partial weeks.
 profiles. It adds 0, 10 or 60 extra light-press wake cycles per day to the
 moderate-use pattern, using the parsed placeholder light-press cost and the
 same timer, sleep, divider and self-discharge assumptions as --weekly-rhythm.
+
+--notification-cadence compares 0, 1, 4 and 24 notification attempts per day
+once Low/Replace, using the parsed placeholder notification cost. It uses the
+moderate-use pattern and the same profile assumptions as --weekly-rhythm.
 
 All reported day counts are estimates based on placeholder event costs, not
 measured battery lifetime. Notifications apply only once the estimator level
@@ -1107,6 +1111,33 @@ def _format_held_button_drain(constants, profiles, sleep_ma, divider_drain_ma):
     return "\n".join(lines)
 
 
+def _format_notification_cadence(constants, profiles, sleep_ma, divider_drain_ma):
+    _, _, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
+    timer_wakes = _fmt_num(moderate.timer_wakes_per_day)
+    notify_cost = constants.mah_per_notify
+    baseline = [simulate_lifecycle(profile, moderate, constants) for profile in profiles]
+    lines = [
+        "Notification cadence (estimates only, based on placeholder event costs) — Low / Replace (days)",
+        f"  Each assumed attempt adds {_fmt_num(notify_cost)} mAh from the placeholder notification cost, "
+        "starting on the day the estimator reaches Low.",
+        f"  Moderate use: {moderate.light_presses_per_day} light presses/day, "
+        f"{timer_wakes} timer wakes/day from firmware and zero lock cycles.",
+        "  Uses the report's sleep and divider inputs and both profiles' configured "
+        "self-discharge at nominal capacity (20–25 °C).",
+        "  Parentheses show the day shifts from zero attempts/day.",
+        "    Assumed attempts/day | Added drain once Low/Replace (mAh/day) | "
+        + " | ".join(profile.label for profile in profiles),
+    ]
+    for attempts in map(Decimal, (0, 1, 4, 24)):
+        scenario = replace(moderate, notifications_per_day=attempts)
+        days = [
+            _format_transition_shift(simulate_lifecycle(profile, scenario, constants), nominal)
+            for profile, nominal in zip(profiles, baseline)
+        ]
+        lines.append(f"    {attempts} | {_fmt_num(attempts * notify_cost)} | " + " | ".join(days))
+    return "\n".join(lines)
+
+
 def _format_combined_spread(results_by_scenario, constants, profiles):
     high_sleep = max(SLEEP_SENSITIVITY_MA)
     low_sleep = min(SLEEP_SENSITIVITY_MA)
@@ -1325,6 +1356,8 @@ def main(argv=None):
                         help="append weekday/weekend usage estimates for both profiles at nominal capacity")
     parser.add_argument("--held-button-drain", action="store_true",
                         help="append held-button drain what-if estimates for both profiles (limitation #117)")
+    parser.add_argument("--notification-cadence", action="store_true",
+                        help="append notification attempts/day drain and lifecycle estimates for both profiles")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="repository root containing firmware/ sources")
     args = parser.parse_args(argv)
@@ -1406,6 +1439,8 @@ def main(argv=None):
         print("\n" + _format_weekly_rhythm(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if args.held_button_drain:
         print("\n" + _format_held_button_drain(constants, configured_profiles, sleep_ma, divider_drain_ma))
+    if args.notification_cadence:
+        print("\n" + _format_notification_cadence(constants, configured_profiles, sleep_ma, divider_drain_ma))
     if any(ratio_errors):
         print("\n" + _format_divider_ratio_sensitivity(results_by_scenario, constants, profiles, ratio_errors))
     if any(value != constants.load_cell_min_v for value in collapse_thresholds):
