@@ -666,6 +666,7 @@ after STOP.
 - [Servo torque scale sweep (#300)](OFFSET_MITIGATION.md#servo-torque-scale-issue-300) shows how tangential pad force and its wall-directed projection scale linearly with servo torque at fixed geometry and swing.
 - [Worst-case corner summary (#306)](BENCH_TOOLS.md#bench-setup-commands) compares modeled required swing and tuning margins for nominal, adverse, and favourable cases, with full press unreachable at the combined adverse corner.
 - [Per-axis contribution ranking (#310)](BENCH_TOOLS.md#bench-setup-commands) ranks modeled full-press margin loss one adverse input at a time, with shaft offset, foam thickness, felt compression, and plate protrusion tied for the largest loss.
+- [Printed arm flex sweep (#318)](OFFSET_MITIGATION.md#printed-arm-flex-issue-318) shows how each degree of modeled arm deflection adds one degree of commanded swing to reach full press, while the first-touch threshold stays fixed.
 
 ### Exit evidence
 
