@@ -671,6 +671,8 @@ after STOP.
 - [Rocker pivot offset sweep (#331)](BENCH_TOOLS.md#bench-setup-commands) shows how moving the modeled pivot toward the upper pad increases its tilted rest clearance, first-touch swing, and full-press swing while decreasing all three for the lower pad and keeping both flat rest clearances fixed.
 - [Wall plate dome sweep (#338)](BENCH_TOOLS.md#bench-setup-commands) shows how greater modeled outward rise reduces flat and out-tilted rest clearances and first-touch swing equally for both pads.
 - [Adhesive bracket creep sweep (#346)](OFFSET_MITIGATION.md#adhesive-bracket-creep-issue-346) shows how greater modeled outward drift increases the swing required for full press and reduces first-touch and full-press margins at each sampled month.
+- [Unmitigated Monte Carlo distribution (#351)](BENCH_TOOLS.md#bench-setup-commands) reports a median modeled full-press swing of 15.10° across reachable draws.
+- [Mitigated Monte Carlo variant (#354)](BENCH_TOOLS.md#bench-setup-commands) applies bracket seating cancellation to the same draws, with 39.73% in the tuning window and a median modeled full-press swing of 12.97° across reachable draws.
 
 ### Exit evidence
 
