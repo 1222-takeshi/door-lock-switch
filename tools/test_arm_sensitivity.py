@@ -20,7 +20,7 @@ def parse_sweep_table(text):
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
                         "plate offset (mm)", "R (mm)", "stiffness scale (x)",
-                        "torque scale (x)", "arm flex (deg)", "lag (%)",
+                        "torque scale (x)", "arm flex (deg)", "horn twist (deg)", "lag (%)",
                         "pivot offset (mm)", "dome height (mm)", "elapsed (months)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
@@ -212,6 +212,50 @@ class ArmSensitivityTest(unittest.TestCase):
             ["0.5", "11.50", "4.60", "12.50", "7.40", "-0.50"],
             ["1.25", "10.75", "4.60", "13.25", "7.40", "-1.25"],
         ])
+
+    def test_horn_flex_reduces_loaded_swing_at_nominal_geometry(self):
+        out = run("--horn-flex-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs, not measurements", out.stdout)
+        self.assertIn("reference press load", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["0", "11.00", "0.00", "4.60", "11.00", "6.40", "0.00", "0.00"],
+            ["1", "10.00", "1.00", "4.60", "12.00", "6.40", "0.00", "-1.00"],
+            ["2", "9.00", "2.00", "4.60", "13.00", "6.40", "0.00", "-2.00"],
+            ["3", "8.00", "3.00", "4.60", "14.00", "6.40", "0.00", "-3.00"],
+        ])
+
+    def test_horn_flex_custom_inputs(self):
+        out = run("--horn-flex-sweep", "--swing", "12", "--horn-twists", "0.5,1.25")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["0.5", "11.50", "0.50", "4.60", "12.50", "7.40", "0.00", "-0.50"],
+            ["1.25", "10.75", "1.25", "4.60", "13.25", "7.40", "0.00", "-1.25"],
+        ])
+
+    def test_horn_flex_rejects_invalid_inputs(self):
+        mode = "--horn-flex-sweep"
+        cases = [
+            ("--horn-twists", "0"),
+            (mode, "--sweep"),
+            (mode, "--arm-flex-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--flex-deflections", "1"),
+            (mode, "--delta", "1"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend((mode, "--horn-twists", value)
+                     for value in ("", "0,", "-1,0", "nan", "inf", "1e999"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
 
     def test_worst_corner_combines_studied_endpoints(self):
         out = run("--worst-corner")

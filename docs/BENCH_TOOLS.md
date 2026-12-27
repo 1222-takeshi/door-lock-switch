@@ -134,6 +134,11 @@ to report effective swing, first touch, required swing and both angular
 margins at nominal geometry for illustrative printed-arm deflections.
 See the [printed arm flex study](OFFSET_MITIGATION.md#printed-arm-flex-issue-318).
 
+Run `python3 tools/arm_sensitivity.py --horn-flex-sweep [--swing DEG] [--horn-twists DEG,...]`
+to report effective swing loss, required swing and first-touch and full-press
+margin changes at nominal geometry for illustrative servo-horn torsional twists.
+See the [servo horn torsional flex study](OFFSET_MITIGATION.md#servo-horn-torsional-flex-issue-362).
+
 Run `python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]`
 to compare effective swing, first touch and travel margins at hold start
 for assumed servo lag at nominal geometry. The
