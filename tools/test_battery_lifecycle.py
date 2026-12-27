@@ -647,6 +647,45 @@ int main() {
             self.assertEqual(zero.returncode, 0, zero.stderr)
             self.assertEqual(zero.stdout, baseline.stdout)
 
+    def test_cli_temperature_derating_compares_profiles_and_seasons(self):
+        out = run_cli("--light-presses", "0", "--sleep-ma", "0.2",
+                      "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+                      "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("Temperature derating assumptions (analysis inputs, not measurements)", out.stdout)
+        self.assertIn("Alkaline AA x4: 20% at 0 °C, 5% at 40 °C", out.stdout)
+        self.assertIn("NiMH AA x5: 10% at 0 °C, 3% at 40 °C", out.stdout)
+        self.assertIn("Profile | Nominal (20–25 °C) | Winter (0 °C) | Summer (40 °C)", out.stdout)
+        self.assertIn("Alkaline AA x4 | 201 / 284 | 161 / 227 | 191 / 270", out.stdout)
+        self.assertIn("NiMH AA x5 | 191 / 270 | 172 / 243 | 185 / 262", out.stdout)
+        self.assertIn("0.2 | 4.8 | 201 / 284 | 191 / 270", out.stdout)
+
+    def test_cli_temperature_derating_preserves_nominal_self_discharge(self):
+        out = run_cli("--timer-wakes", "0", "--alkaline-self-discharge-pct-per-month", "3",
+                      "--derating-alkaline-pct-at-0c", "20")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("Alkaline AA x4: 3%/month (2 mAh/day)", out.stdout)
+        self.assertIn("Alkaline AA x4 | 601 / 851 | 481 / 681 | 601 / 851", out.stdout)
+        self.assertIn("NiMH AA x5 | " + " | ".join(["unbounded / unbounded"] * 3), out.stdout)
+
+    def test_cli_zero_derating_and_unselected_profile_preserve_output(self):
+        args = ("--profile", "nimh", "--sleep-ma", "0.2", "--divider-drain",
+                "--nimh-self-discharge-pct-per-month", "1.25")
+        baseline = run_cli(*args)
+        zero = run_cli(*args, "--derating-nimh-pct-at-0c", "0", "--derating-nimh-pct-at-40c", "0",
+                       "--derating-alkaline-pct-at-0c", "20")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(zero.returncode, 0, zero.stderr)
+        self.assertEqual(zero.stdout, baseline.stdout)
+
+    def test_temperature_derating_rejects_invalid_percentages(self):
+        for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
+            with self.subTest(bad=bad):
+                option = "--derating-alkaline-pct-at-40c"
+                out = run_cli(f"{option}={bad}")
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn(f"INVALID: {option}", out.stderr)
+
     def test_cli_invalid_inputs_and_corrupt_root(self):
         for opt in ("--sleep-ma", "--divider-drain-ma", "--light-presses", "--timer-wakes", "--notifications", "--lock-cycles"):
             for bad in ("-1", "abc", "nan", "inf", "1e12"):
