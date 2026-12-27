@@ -1,11 +1,20 @@
-from math import cos, radians
+import importlib.util
+from math import cos, radians, sqrt
 from pathlib import Path
+from statistics import correlation, mean, stdev
 import subprocess
 import sys
 import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("arm_sensitivity.py")
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("arm_sensitivity_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run(*args):
@@ -398,6 +407,137 @@ class ArmSensitivityTest(unittest.TestCase):
             ["2.76", "10.45", "12.97", "15.58", "25.87"],
         ])
 
+    def test_monte_carlo_correlated_draws_reproduces_zero_and_preserves_baseline(self):
+        independent = run("--monte-carlo")
+        correlated = run("--monte-carlo", "--correlated-draws")
+        self.assertEqual(independent.returncode, 0, independent.stderr)
+        self.assertEqual(correlated.returncode, 0, correlated.stderr)
+        self.assertEqual(run("--monte-carlo", "--correlated-draws").stdout, correlated.stdout)
+        self.assertEqual(
+            run("--monte-carlo", "--shaft-tilt-correlations", "0,0.5,0.9").stdout,
+            correlated.stdout,
+        )
+        self.assertTrue(correlated.stdout.startswith(independent.stdout))
+        section = correlated.stdout[len(independent.stdout):]
+        self.assertIn("descriptive analysis", section)
+        self.assertIn("analysis inputs, not measurements", section)
+        self.assertIn("#216", section)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, correlated.stdout)
+        header, *rows = parse_sweep_table(section)
+        self.assertEqual(header, [
+            "Correlation (input)", "In 11-15 deg window", "Unreachable",
+            "Min", "Q1", "Median", "Q3", "Max",
+        ])
+        self.assertEqual(rows, [
+            ["0", "3035/10000 (30.35%)", "0/10000", "0.17", "11.98", "15.10", "18.59", "36.76"],
+            ["0.5", "3213/10000 (32.13%)", "0/10000", "1.10", "12.28", "15.19", "18.15", "32.10"],
+            ["0.9", "3489/10000 (34.89%)", "0/10000", "4.37", "12.55", "15.17", "17.77", "27.66"],
+        ])
+        baseline = independent.stdout.split("\nMitigated Monte Carlo reach", 1)[0]
+        self.assertEqual(rows[0][3:], parse_sweep_table(baseline)[-1])
+
+    def test_monte_carlo_correlated_draws_custom_negative_and_boundary_inputs(self):
+        independent = run("--monte-carlo")
+        out = run("--monte-carlo", "--shaft-tilt-correlations", "-1,-0.9,-0.5,-0,0.5,1")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith(independent.stdout))
+        _, *rows = parse_sweep_table(out.stdout[len(independent.stdout):])
+        self.assertEqual([row[0] for row in rows], ["-1", "-0.9", "-0.5", "0", "0.5", "1"])
+        # -0 normalizes to 0 and reproduces the independent case.
+        self.assertEqual(
+            rows[3],
+            ["0", "3035/10000 (30.35%)", "0/10000", "0.17", "11.98", "15.10", "18.59", "36.76"],
+        )
+        # Positive correlation narrows the unmitigated spread; negative correlation widens it.
+        iqrs = [float(row[6]) - float(row[4]) for row in rows]
+        self.assertGreater(iqrs[0], iqrs[3])
+        self.assertGreater(iqrs[1], iqrs[3])
+        self.assertLess(iqrs[4], iqrs[3])
+        self.assertLess(iqrs[5], iqrs[3])
+        # Combining --correlated-draws with --shaft-tilt-correlations uses the explicit list.
+        combined = run("--monte-carlo", "--correlated-draws",
+                       "--shaft-tilt-correlations", "-0.5,0,0.5")
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        _, *combined_rows = parse_sweep_table(combined.stdout[len(independent.stdout):])
+        self.assertEqual(combined_rows, [rows[2], rows[3], rows[4]])
+
+    def test_monte_carlo_correlated_draws_labels_preserve_input_precision(self):
+        out = run("--monte-carlo", "--shaft-tilt-correlations", "0.9999999,1")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        section = out.stdout.split("\nCorrelated Monte Carlo reach", 1)[1]
+        _, *rows = parse_sweep_table(section)
+        self.assertEqual([row[0] for row in rows], ["0.9999999", "1"])
+
+    def test_monte_carlo_correlated_draws_statistics_and_mitigated_invariance(self):
+        mod = load_module()
+        nominal = mod.read_inputs(sweep=False, pad_tilt=True)
+        target_y = mod.front_y(nominal, mod.TUNED_SWING_MIN)
+        tilt = max(mod.PAD_TILTS)
+        axes = (
+            ("Shaft offset (mm)", -1.0, 1.0),
+            ("Foam thickness (mm)", 0.0, 1.0),
+            ("Remaining felt after compression (mm)", min(mod.COMPRESSED_FELT_THICKNESSES), nominal["felt"]),
+            ("Pad tilt edge (deg)", -tilt, tilt),
+            ("Plate protrusion offset (mm)", -1.0, 1.0),
+            ("Upper rest-angle error (deg)", min(mod.SEATING_ERRORS), max(mod.SEATING_ERRORS)),
+        )
+        base_draws = mod.monte_carlo_draws(axes)
+        self.assertEqual(mod.monte_carlo_draws(axes, shaft_tilt_corr=0.0), base_draws)
+        base_mitigated = [
+            mod.combined_reach(nominal, target_y, *inputs, cancel_seating=True)["req_swing"]
+            for inputs in base_draws
+        ]
+        for target_corr in (-1.0, -0.9, -0.5, 0.5, 0.9, 1.0):
+            with self.subTest(corr=target_corr):
+                draws = mod.monte_carlo_draws(axes, shaft_tilt_corr=target_corr)
+                shafts = [row[0] for row in draws]
+                tilts = [row[3] for row in draws]
+                self.assertTrue(all(-1.0 <= value <= 1.0 for value in shafts))
+                # Other five axes stay bit-for-bit identical to the base draws.
+                for idx in (1, 2, 3, 4, 5):
+                    self.assertEqual([row[idx] for row in draws], [row[idx] for row in base_draws])
+                emp_corr = correlation(shafts, tilts)
+                if abs(target_corr) == 1.0:
+                    self.assertAlmostEqual(emp_corr, target_corr, places=12)
+                else:
+                    self.assertAlmostEqual(emp_corr, target_corr, delta=0.025)
+                # Marginal distribution of shaft offset remains U(-1, 1).
+                self.assertAlmostEqual(mean(shafts), 0.0, delta=0.03)
+                self.assertAlmostEqual(stdev(shafts), 1.0 / sqrt(3.0), delta=0.03)
+                # #216 seating cancellation removes shaft offset, so mitigated swings stay identical.
+                mitigated = [
+                    mod.combined_reach(nominal, target_y, *inputs, cancel_seating=True)["req_swing"]
+                    for inputs in draws
+                ]
+                self.assertEqual(mitigated, base_mitigated)
+
+    def test_monte_carlo_correlated_draws_rejects_invalid_inputs(self):
+        cases = [
+            ("--correlated-draws",),
+            ("--correlated-draws", "--sweep"),
+            ("--correlated-draws", "--worst-corner"),
+            ("--shaft-tilt-correlations", "0.5"),
+            ("--shaft-tilt-correlations", "0.5", "--sweep"),
+            ("--monte-carlo", "--correlated-draws", "--worst-corner"),
+            ("--monte-carlo", "--correlated-draws", "--swing", "12"),
+            ("--monte-carlo", "--correlated-draws", "--foam-tapes", "0"),
+            ("--monte-carlo", "--shaft-tilt-correlations", "0.5", "--swing", "12"),
+        ]
+        cases.extend(
+            ("--monte-carlo", "--shaft-tilt-correlations", value)
+            for value in (
+                "", "0,", "-1.5", "1.5", "-1.00000000000000001", "1.00000000000000001",
+                "nan", "inf", "-inf", "1e999", "1e-999", "abc",
+            )
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_documented_nominals(self):
         out = run()
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -784,6 +924,20 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout, run("--help").stdout)
         self.assertEqual(out.stderr, "")
+
+    def test_correlated_options_preserve_legacy_abbreviations(self):
+        cases = [(("--co",), ("--command-lag-sweep",))]
+        cases.extend(
+            (("--sweep", f"{option}=0"), ("--sweep", "--shaft-offsets=0"))
+            for option in ("--sh", "--sha", "--shaf", "--shaft", "--shaft-")
+        )
+        for args, full_args in cases:
+            with self.subTest(args=args):
+                expected = run(*full_args)
+                out = run(*args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")

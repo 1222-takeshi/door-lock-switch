@@ -194,6 +194,16 @@ print displacement at the bracket center (print offset is nominal in this
 view). Sampled felt compression, pad tilt, plate protrusion and rest-angle
 error still contribute to required swing.
 
+Add `--correlated-draws` (or `--shaft-tilt-correlations CORR,...`, values from
+−1 to 1, default `0,0.5,0.9`) to append a correlated shaft-offset vs pad-tilt
+table alongside the independent case. The stated correlations are descriptive
+analysis inputs, not measurements. Each correlation uses the same seed 351 base
+draws and preserves both uniform marginals via a Gaussian copula while keeping
+the other four axes independent; correlation `0` uses the base draws unchanged
+and reproduces the independent Monte Carlo output exactly. Under `#216` full
+seating cancellation, shaft offset is removed at the bracket center, so the
+mitigated distribution is unchanged across stated shaft-tilt correlations.
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print
