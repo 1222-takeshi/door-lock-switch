@@ -24,7 +24,7 @@
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
-  python3 tools/arm_sensitivity.py --monte-carlo
+  python3 tools/arm_sensitivity.py --monte-carlo [--correlated-draws] [--shaft-tilt-correlations CORR,...]
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -95,11 +95,11 @@ is written or rendered. Exit 0 on success, 2 on unreadable CAD or invalid option
 import argparse
 from decimal import Decimal, DecimalException
 from itertools import product
-from math import acos, asin, cos, degrees, isfinite, radians, sin, tan
+from math import acos, asin, cos, degrees, isfinite, pi, radians, sin, sqrt, tan
 from pathlib import Path
 from random import Random
 import re
-from statistics import quantiles
+from statistics import NormalDist, quantiles
 import sys
 
 CAD = Path(__file__).resolve().parent.parent / "cad/light_switch"
@@ -134,13 +134,15 @@ PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 COMPRESSED_FELT_THICKNESSES = (1.5, 1.0)
 MONTE_CARLO_SEED = 351
 MONTE_CARLO_DRAWS = 10_000
+DEFAULT_SHAFT_TILT_CORRELATIONS = "0,0.5,0.9"  # shaft-offset vs pad-tilt correlation analysis inputs
+_STANDARD_NORMAL = NormalDist()
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
                     "--flex-deflections", "--horn-twists", "--lag-fractions", "--pivot-offsets",
                     "--vertical-offsets", "--dome-heights", "--creep-months", "--creep-drifts",
-                    "--radius-diffs")
+                    "--radius-diffs", "--shaft-tilt-correlations")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -214,7 +216,8 @@ def positive(text, what, parser):
     return value
 
 
-def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=True, maximum=None):
+def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=True,
+                      minimum=None, maximum=None):
     parts = text.split(",")
     values = []
     for raw in parts:
@@ -232,6 +235,8 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
             value = float(number)
             if not isfinite(value) or (value == 0 and number != 0):
                 raise ValueError
+            if minimum is not None and number < minimum:
+                raise ValueError
             if maximum is not None and number > maximum:
                 raise ValueError
         except (DecimalException, ValueError):
@@ -241,7 +246,11 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
                 need = "finite values >= 0"
             else:
                 need = "finite values"
-            if maximum is not None:
+            if minimum is not None and maximum is not None:
+                need += f" from {minimum:g} to {maximum:g}"
+            elif minimum is not None:
+                need += f" and >= {minimum:g}"
+            elif maximum is not None:
                 need += f" and <= {maximum:g}"
             parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated {need})\n")
         values.append(value)
@@ -859,7 +868,7 @@ def print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets, *, axi
                      "Full-press margin loss (deg)"), [row for _, row in contributions])
 
 
-def print_monte_carlo_summary(swings):
+def monte_carlo_summary_stats(swings):
     reachable = [swing for swing in swings if swing is not None]
     in_window = sum(map(in_tuned_range, reachable))
     draws = len(swings)
@@ -869,15 +878,54 @@ def print_monte_carlo_summary(swings):
         summary = (min(reachable), *quantiles(reachable, method="inclusive"), max(reachable))
     elif reachable:
         summary = (reachable[0],) * 5
+    return in_window, draws - len(reachable), summary
+
+
+def print_monte_carlo_summary(swings):
+    draws = len(swings)
+    in_window, unreachable, summary = monte_carlo_summary_stats(swings)
 
     print(f"Inside the {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg tuning window: "
           f"{in_window}/{draws} draws ({in_window / draws:.2%}).")
-    print(f"Unreachable target: {draws - len(reachable)}/{draws} draws.")
+    print(f"Unreachable target: {unreachable}/{draws} draws.")
     print("Required swing (deg) across reachable draws, with linearly interpolated quartiles:")
     print_table(("Min", "Q1", "Median", "Q3", "Max"), [tuple(map(_fmt_num, summary))])
 
 
-def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
+def monte_carlo_draws(axes, *, shaft_tilt_corr=0.0):
+    rng = Random(MONTE_CARLO_SEED)
+    if shaft_tilt_corr == 0.0:
+        return [[rng.uniform(low, high) for _, low, high in axes]
+                for _ in range(MONTE_CARLO_DRAWS)]
+    shaft_low, shaft_high = axes[0][1], axes[0][2]
+    tilt_low, tilt_high = axes[3][1], axes[3][2]
+    shaft_span = shaft_high - shaft_low
+    tilt_span = tilt_high - tilt_low
+    # Gaussian copula parameter matching Pearson/Spearman correlation on uniform marginals.
+    rho_g = 2.0 * sin(pi * shaft_tilt_corr / 6.0)
+    scale = sqrt(max(0.0, 1.0 - rho_g * rho_g))
+    draws = []
+    for _ in range(MONTE_CARLO_DRAWS):
+        inputs = [rng.uniform(low, high) for _, low, high in axes]
+        if shaft_span > 0 and tilt_span > 0:
+            u_shaft = (inputs[0] - shaft_low) / shaft_span
+            u_tilt = (inputs[3] - tilt_low) / tilt_span
+            if shaft_tilt_corr == 1.0:
+                v_shaft = u_tilt
+            elif shaft_tilt_corr == -1.0:
+                v_shaft = 1.0 - u_tilt
+            else:
+                u_shaft = min(max(u_shaft, 1e-15), 1.0 - 1e-15)
+                u_tilt = min(max(u_tilt, 1e-15), 1.0 - 1e-15)
+                z_tilt = _STANDARD_NORMAL.inv_cdf(u_tilt)
+                z_shaft = _STANDARD_NORMAL.inv_cdf(u_shaft)
+                v_shaft = _STANDARD_NORMAL.cdf(rho_g * z_tilt + scale * z_shaft)
+            inputs[0] = shaft_low + shaft_span * v_shaft
+        draws.append(inputs)
+    return draws
+
+
+def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *, correlations=None):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
     target_y = front_y(nominal, TUNED_SWING_MIN)
@@ -890,10 +938,8 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
         ("Plate protrusion offset (mm)", min(plate_offsets), max(plate_offsets)),
         ("Upper rest-angle error (deg)", min(SEATING_ERRORS), max(SEATING_ERRORS)),
     )
-    rng = Random(MONTE_CARLO_SEED)
     baseline, mitigated = [], []
-    for _ in range(MONTE_CARLO_DRAWS):
-        inputs = [rng.uniform(low, high) for _, low, high in axes]
+    for inputs in monte_carlo_draws(axes):
         for cancel_seating, swings in ((False, baseline), (True, mitigated)):
             row = combined_reach(nominal, target_y, *inputs, cancel_seating=cancel_seating)
             swings.append(row["req_swing"])
@@ -915,6 +961,46 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets):
           "at the bracket center, with nominal print offset. Felt compression, pad tilt, "
           "plate protrusion and rest-angle error still contribute to required swing.")
     print_monte_carlo_summary(mitigated)
+
+    if correlations is None:
+        return
+
+    table_rows = []
+    for raw_corr in correlations:
+        corr = 0.0 if raw_corr == 0 else raw_corr
+        swings = [
+            combined_reach(nominal, target_y, *inputs, cancel_seating=False)["req_swing"]
+            for inputs in monte_carlo_draws(axes, shaft_tilt_corr=corr)
+        ]
+        draws = len(swings)
+        in_window, unreachable, summary = monte_carlo_summary_stats(swings)
+        table_rows.append((
+            f"{corr:g}",
+            f"{in_window}/{draws} ({in_window / draws:.2%})",
+            f"{unreachable}/{draws}",
+            *map(_fmt_num, summary),
+        ))
+
+    print("\nCorrelated Monte Carlo reach: shaft offset vs pad tilt edge (descriptive analysis).")
+    print("Stated correlations are illustrative analysis inputs, not measurements.")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws per correlation using the same "
+          "base uniform draws as the independent case above.")
+    print("Shaft offset and pad tilt edge keep their uniform marginals via a Gaussian copula; "
+          "the other four axes stay independent.")
+    print("Correlation 0 uses the base draws unchanged and reproduces the independent case exactly.")
+    print("Positive correlation pairs positive shaft offset (toward the wall) with positive pad "
+          "tilt edge (away from the wall), partially cancelling their wall-normal shifts; "
+          "negative correlation pairs them in the reinforcing direction.")
+    print("Under #216 full seating cancellation, shaft offset is removed at the bracket center, "
+          "so the mitigated distribution above is unchanged across stated shaft-tilt correlations.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {TUNED_SWING_MIN:g} deg swing); required swing (deg) uses linearly "
+          "interpolated quartiles across reachable draws:")
+    print_table(
+        ("Correlation (input)", f"In {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window",
+         "Unreachable", "Min", "Q1", "Median", "Q3", "Max"),
+        table_rows,
+    )
 
 
 def print_arm_radius_sweep(nominal, swing):
@@ -1236,13 +1322,22 @@ def main(argv=None):
                         help="append individual adverse-endpoint contributions to --worst-corner")
     parser.add_argument("--monte-carlo", action="store_true",
                         help="sample required swing with all six studied reach inputs varied together")
+    parser.add_argument("--correlated-draws", action="store_true",
+                        help="append correlated shaft-offset and pad-tilt draws to --monte-carlo")
+    parser.add_argument("--shaft-tilt-correlations", default=None,
+                        help="comma-separated shaft-offset/pad-tilt correlation analysis inputs from -1 to 1 "
+                             f"for --monte-carlo (default {DEFAULT_SHAFT_TILT_CORRELATIONS})")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
         parser.exit(2, "INVALID: --axis-ranking requires --worst-corner\n")
+    if args.correlated_draws and not args.monte_carlo:
+        parser.exit(2, "INVALID: --correlated-draws requires --monte-carlo\n")
+    if args.shaft_tilt_correlations is not None and not args.monte_carlo:
+        parser.exit(2, "INVALID: --shaft-tilt-correlations requires --monte-carlo\n")
     if args.monte_carlo and any(
         value is not None and value is not False for name, value in vars(args).items()
-        if name != "monte_carlo"
+        if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations")
     ):
         parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
@@ -1488,7 +1583,15 @@ def main(argv=None):
         plate_offsets = parse_number_list(DEFAULT_PLATE_OFFSETS, "--plate-offsets", parser)
         try:
             if args.monte_carlo:
-                print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets)
+                correlations = None
+                if args.correlated_draws or args.shaft_tilt_correlations is not None:
+                    correlations = parse_number_list(
+                        (DEFAULT_SHAFT_TILT_CORRELATIONS if args.shaft_tilt_correlations is None
+                         else args.shaft_tilt_correlations),
+                        "--shaft-tilt-correlations", parser, minimum=-1, maximum=1,
+                    )
+                print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets,
+                                  correlations=correlations)
             else:
                 print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets,
                                    axis_ranking=args.axis_ranking)
