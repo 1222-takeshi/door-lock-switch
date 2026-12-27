@@ -778,20 +778,23 @@ void reachLowWithLightPresses() {
 }
 
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
-// Run a timer wake at Low with the send-only notification stub configured.
+// Run a timer wake with the send-only notification stub configured.
 // The firmware charges MAH_PER_NOTIFY whenever the Wi-Fi connection is
 // established, even if HTTP begin or POST fails; a connection timeout returns
 // before charging it. Both behaviors are pinned as current firmware limits.
-void runTimerWakeAtLow(bool connects, bool httpBeginOk, int postCode) {
+void runTimerWakeWithNotification(battery::Level expectedLevel, bool connects,
+                                  bool httpBeginOk, int postCode) {
   const float restVolts = fixtureRestVolts();
   const float expectedCharge = g_consumedMah + MAH_PER_TIMER_WAKE;
   const float expectedPct = battery::estimatePercent(
       activeProfile(), restVolts, -1.0f, expectedCharge, LOAD_CELL_MIN_V);
-  assert(batteryLevel(expectedPct) == battery::Level::Low);
+  assert(expectedLevel == battery::Level::Low || expectedLevel == battery::Level::Replace);
+  assert(batteryLevel(expectedPct) == expectedLevel);
   const int roundedPct = static_cast<int>(expectedPct + 0.5f);
+  const char* level = expectedLevel == battery::Level::Low ? "low" : "replace";
   const std::string payload =
       std::string("{\"device\":\"door-lock-switch\",\"battery_percent\":") +
-      std::to_string(roundedPct) + ",\"level\":\"low\"}";
+      std::to_string(roundedPct) + ",\"level\":\"" + level + "\"}";
 
   network = StubNetwork();
   network.expectCalls = true;
@@ -818,7 +821,7 @@ void runTimerWakeAtLow(bool connects, bool httpBeginOk, int postCode) {
   assert(adcReads > adcBefore && ledBlinks == blinksBefore);
   assert(g_consumedMah == expectedChargeAfter);
   assert(g_lastBatteryPct == expectedPct);
-  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(batteryLevel(g_lastBatteryPct) == expectedLevel);
   assert(g_lightNextUpper == nextUpper && g_lockCycleCount == lockCyclesBefore);
   assert(!railEnabledThisWake && commands.empty());
   const uint32_t elapsed = nowMs - timeBefore;
@@ -847,21 +850,44 @@ void assertNextLightPressStillWorks() {
 }
 
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
-void testNotificationAttemptAtLowStubSuccess() {
-  reachLowWithLightPresses();
-  runTimerWakeAtLow(true, true, 200);
+void assertSuccessfulNotification() {
   assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
   assert(network.beginCalls == 1 && network.statusCalls == 2);
   assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
   assert(network.httpBeginCalls == 1 && network.headerCalls == 1);
   assert(network.postCalls == 1 && network.endCalls == 1);
   assert(!network.staMode && !network.httpStarted && network.clientInsecure);
+}
+
+void testTimerWakeCrossesBatteryThreshold(float chargeBefore, battery::Level levelBefore,
+                                          battery::Level expectedLevel) {
+  resetFixture();
+  // Seed the accumulator and take a reading at the fixture's steady rest voltage.
+  // The next timer charge is enough to cross the threshold at that same voltage.
+  g_consumedMah = chargeBefore;
+  runWake();
+  assert(g_consumedMah == chargeBefore);
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_lastBatteryPct == pctBefore && batteryLevel(pctBefore) == levelBefore);
+  assertNoNetworkCalls();
+
+  runTimerWakeWithNotification(expectedLevel, true, true, 200);
+  assertSuccessfulNotification();
+  // The cache holds the timer wake estimate. The POST adds charge for the next estimate.
+  assert(g_consumedMah == chargeBefore + 0.3f + 1.5f);
+}
+
+void testNotificationAttemptAtLowStubSuccess() {
+  reachLowWithLightPresses();
+  runTimerWakeWithNotification(battery::Level::Low, true, true, 200);
+  assertSuccessfulNotification();
   assertNextLightPressStillWorks();
 }
 
 void testNotificationAttemptAtLowPostFailure() {
   reachLowWithLightPresses();
-  runTimerWakeAtLow(true, true, 500);
+  runTimerWakeWithNotification(battery::Level::Low, true, true, 500);
   // A failed POST status is logged only; the attempt is still charged.
   assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
   assert(network.beginCalls == 1 && network.statusCalls == 2);
@@ -873,7 +899,7 @@ void testNotificationAttemptAtLowPostFailure() {
 
 void testNotificationAttemptAtLowHttpBeginFailure() {
   reachLowWithLightPresses();
-  runTimerWakeAtLow(true, false, 0);
+  runTimerWakeWithNotification(battery::Level::Low, true, false, 0);
   // HTTP begin failure skips addHeader/POST/end but the connected attempt is
   // still charged MAH_PER_NOTIFY and the connection is torn down.
   assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
@@ -886,7 +912,7 @@ void testNotificationAttemptAtLowHttpBeginFailure() {
 
 void testNotificationAttemptAtLowConnectTimeout() {
   reachLowWithLightPresses();
-  runTimerWakeAtLow(false, false, 0);
+  runTimerWakeWithNotification(battery::Level::Low, false, false, 0);
   // Current limit: the connection timeout skips HTTP and returns before
   // charging MAH_PER_NOTIFY; the device still enters deep sleep.
   assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
@@ -947,6 +973,9 @@ int main() {
   testNotificationAttemptAtLowPostFailure();
   testNotificationAttemptAtLowHttpBeginFailure();
   testNotificationAttemptAtLowConnectTimeout();
+  // The 2000 mAh pack reaches 40% at 1200 mAh and 15% at 1700 mAh.
+  testTimerWakeCrossesBatteryThreshold(1199.875f, battery::Level::Ok, battery::Level::Low);
+  testTimerWakeCrossesBatteryThreshold(1699.875f, battery::Level::Low, battery::Level::Replace);
 #else
   testNotificationAttemptAtLowDisabled();
 #endif
