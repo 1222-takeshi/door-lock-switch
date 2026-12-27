@@ -379,6 +379,81 @@ int main() {
                     python_level = bl.level_from_percent(percent, c.level_ok_min, c.level_low_min)
                     self.assertEqual(python_level.value, firmware_level, f"Python estimate {percent}%")
 
+    def test_seeded_long_run_consumption_parity(self):
+        harness = r"""
+int main() {
+  const battery::Profile profiles[] = {
+      battery::alkalineAaX4Profile(), battery::nimhAaX5Profile()};
+  float consumed[] = {0.0f, 0.0f};
+  float lightCost, timerCost, notifyCost, loadMin;
+  if (std::scanf("%f %f %f %f", &lightCost, &timerCost, &notifyCost, &loadMin) != 4) {
+    return 1;
+  }
+  char event;
+  int checkpoint, fields;
+  while ((fields = std::scanf(" %c %d", &event, &checkpoint)) == 2) {
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& profile = profiles[i];
+      const float rest = profile.cells * profile.curve[0].cellVolts;
+      consumed[i] += event == 'L' ? lightCost : timerCost;
+      if (event == 'N') {
+        const float pct = battery::estimatePercent(profile, rest, -1.0f, consumed[i], loadMin);
+        if (battery::levelFromPercent(pct) != battery::Level::Ok) {
+          consumed[i] += notifyCost;
+        }
+      }
+      if (checkpoint) {
+        const float pct = battery::estimatePercent(profile, rest, -1.0f, consumed[i], loadMin);
+        std::printf("%a %a %s\n", consumed[i], pct, lvName(battery::levelFromPercent(pct)));
+      }
+    }
+  }
+  return fields == EOF ? 0 : 1;
+}
+"""
+        c = self.constants
+        profiles = (c.alkaline, c.nimh)
+        seed = 307
+        rng = random.Random(seed)
+        event_count = 6000
+        # L is a light press, T is a timer wake, and N is a timer wake with a
+        # configured notification that reaches the charge accounting step if eligible.
+        events = [rng.choice("LTN") for _ in range(event_count)]
+        checkpoints = {1, event_count, *range(64, event_count, 64)}
+        rows = [f"{c.mah_per_light_push} {c.mah_per_timer_wake} {c.mah_per_notify} {c.load_cell_min_v}"]
+        rows.extend(f"{event} {int(step in checkpoints)}" for step, event in enumerate(events, 1))
+        output = run_estimator_host(harness, "\n".join(rows) + "\n")
+        self.assertEqual(len(output), len(checkpoints) * len(profiles))
+        firmware = iter(output)
+
+        light_cost, timer_cost, notify_cost = map(
+            bl._float32, (c.mah_per_light_push, c.mah_per_timer_wake, c.mah_per_notify),
+        )
+        consumed = [0.0 for _ in profiles]
+        seen_levels = [set() for _ in profiles]
+        # Use full rest voltage and skip the load gate to isolate consumption.
+        rest_volts = [profile.cells * profile.curve[0].cell_volts for profile in profiles]
+        for step, event in enumerate(events, 1):
+            for i, (profile, rest) in enumerate(zip(profiles, rest_volts)):
+                cost = light_cost if event == "L" else timer_cost
+                consumed[i] = bl._float32(consumed[i] + cost)
+                if event == "N":
+                    percent = bl.estimate_percent(profile, rest, -1, consumed[i], c.load_cell_min_v)
+                    if bl.level_from_percent(percent, c.level_ok_min, c.level_low_min) != bl.Level.OK:
+                        consumed[i] = bl._float32(consumed[i] + notify_cost)
+                if step in checkpoints:
+                    percent = bl.estimate_percent(profile, rest, -1, consumed[i], c.load_cell_min_v)
+                    level = bl.level_from_percent(percent, c.level_ok_min, c.level_low_min)
+                    seen_levels[i].add(level)
+                    cpp_mah, cpp_percent, cpp_level = next(firmware).split()
+                    with self.subTest(seed=seed, step=step, event=event, profile=profile.key):
+                        self.assertEqual(consumed[i], float.fromhex(cpp_mah), "consumed mAh")
+                        self.assertEqual(float(percent), float.fromhex(cpp_percent), "remaining percent")
+                        self.assertEqual(level.value, cpp_level)
+
+        for profile, levels in zip(profiles, seen_levels):
+            self.assertEqual(levels, set(bl.Level), profile.key)
+
     def test_mirror_nonfinite_inputs(self):
         alk = self.constants.alkaline
         for bad in (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")):
