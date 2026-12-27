@@ -11,6 +11,7 @@
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
   python3 tools/arm_sensitivity.py --rocker-stiffness-sweep [--swing DEG] [--rocker-stiffness-scales SCALE,...]
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
@@ -107,6 +108,7 @@ DEFAULT_REST_ANGLE_OFFSETS = "0"    # deg delta on CAD spoke_angle (rest angle)
 DEFAULT_PLATE_OFFSETS = "-1,0,1"   # mm delta from the U0-measured plate face
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
+DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
@@ -114,7 +116,8 @@ COMPRESSED_FELT_THICKNESSES = (1.5, 1.0)
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
-                    "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales")
+                    "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
+                    "--flex-deflections")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -219,7 +222,7 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
 
 
 def normalize_argv(argv):
-    """Preserve torque list abbreviations and attach negative-leading list values."""
+    """Preserve existing option abbreviations and attach negative-leading list values."""
     out = []
     i = 0
     while i < len(argv):
@@ -228,6 +231,8 @@ def normalize_argv(argv):
         # These prefixes resolved to --torque-scales before the standalone sweep.
         if option.startswith("--t") and "--torque-scale".startswith(option):
             arg = f"--torque-scales{separator}{value}"
+        if option in ("--ar", "--arm", "--arm-"):
+            arg = f"--arm-radius-sweep{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
                 and argv[i + 1].startswith("-")
                 and not argv[i + 1].startswith("--")
@@ -679,6 +684,37 @@ def print_arm_radius_sweep(nominal, swing):
                  "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
 
 
+def print_arm_flex_sweep(nominal, swing, deflections):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --arm-flex-sweep")
+    nominal_depth = TILTED_FACE - front_y(nominal, swing)
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --arm-flex-sweep")
+
+    touch = swing_for_front_y(nominal, TILTED_FACE)
+    touch_margin = swing - touch if touch is not None else None
+    table_rows = []
+    for deflection in deflections:
+        # The full-press target is the depth reached at the reference swing without flex.
+        effective_swing = swing - deflection
+        required_swing = swing + deflection
+        table_rows.append((f"{deflection:g}", *map(_fmt_num, (
+            effective_swing, touch, required_swing, touch_margin, effective_swing - swing,
+        ))))
+
+    print("Printed arm flex at nominal geometry (descriptive analysis).")
+    print("Angular deflections at the reference press load are illustrative analysis inputs.")
+    print(f"The full-press target is {nominal_depth:.2f} mm of depth into the out-tilted half, "
+          f"reached at {swing:g} deg without flex.")
+    print("First touch uses the unloaded geometry. At full press, effective swing equals "
+          "commanded swing minus the stated deflection.")
+    print(f"Margins subtract each threshold from the {swing:g} deg reference command. "
+          "Negative margins are shortfalls. n/a means the threshold is unreachable.\n")
+    print_table(("arm flex (deg)", "effective swing at reference (deg)", "first touch (deg)",
+                 "required swing (deg)", "first-touch margin (deg)", "full-press margin (deg)"),
+                table_rows)
+
+
 def print_rocker_stiffness_sweep(nominal, swing, scales):
     nominal_depth = TILTED_FACE - front_y(nominal, swing)
     if nominal_depth <= 0:
@@ -771,6 +807,11 @@ def main(argv=None):
                         help=f"comma-separated deltas from the U0 plate face, mm (default {DEFAULT_PLATE_OFFSETS})")
     parser.add_argument("--arm-radius-sweep", action="store_true",
                         help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
+    parser.add_argument("--arm-flex-sweep", action="store_true",
+                        help="compare nominal swing margins for assumed printed-arm deflections")
+    parser.add_argument("--flex-deflections",
+                        help="comma-separated angular deflection analysis inputs at the reference press load, "
+                             f"deg >= 0 (default {DEFAULT_FLEX_DEFLECTIONS})")
     parser.add_argument("--rocker-stiffness-sweep", action="store_true",
                         help="scale required rocker press depth at nominal geometry and torque")
     parser.add_argument("--rocker-stiffness-scales",
@@ -790,6 +831,17 @@ def main(argv=None):
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
     sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
+    if args.flex_deflections is not None and not args.arm_flex_sweep:
+        parser.exit(2, "INVALID: --flex-deflections requires --arm-flex-sweep\n")
+    if args.arm_flex_sweep and (
+        args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
+        or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
+        or args.arm_radius_sweep or args.rocker_stiffness_sweep or args.torque_scale_sweep
+        or args.worst_corner or sweep_opts_given or args.shaft_offsets is not None
+        or args.plate_offsets is not None or args.rocker_stiffness_scales is not None
+        or args.delta is not None or args.delta_deg is not None
+    ):
+        parser.exit(2, "INVALID: --arm-flex-sweep is a standalone study mode\n")
     if args.worst_corner and (
         args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
         or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
@@ -868,8 +920,18 @@ def main(argv=None):
     if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.arm_radius_sweep
             or args.rocker_stiffness_sweep or args.torque_scale_sweep
-            or args.worst_corner) and swing > nominal["spoke_angle"]:
+            or args.worst_corner or args.arm_flex_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
+    if args.arm_flex_sweep:
+        deflections = parse_number_list(
+            DEFAULT_FLEX_DEFLECTIONS if args.flex_deflections is None else args.flex_deflections,
+            "--flex-deflections", parser, allow_negative=False,
+        )
+        try:
+            print_arm_flex_sweep(nominal, swing, deflections)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
     if args.worst_corner:
         if swing != TUNED_SWING_MIN:
             parser.exit(2, f"INVALID: --worst-corner uses the fixed {TUNED_SWING_MIN:g} deg nominal swing\n")
