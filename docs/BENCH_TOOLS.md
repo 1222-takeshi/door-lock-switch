@@ -102,6 +102,14 @@ Positive protrusion shifts the whole servo assembly toward the rocker in
 the model, with the same effect on these outputs as a positive shaft-offset
 delta. See the [wall plate protrusion study](OFFSET_MITIGATION.md#wall-plate-protrusion-issue-280).
 
+Run `python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]`
+to compare flat and out-tilted rest clearances and first-touch swing for both
+pads at nominal arm geometry. The default analysis inputs are 0, 0.5, 1.0 and
+1.5 mm of outward rise at the rocker centre. The model adds the rise to each
+pad's flat and out-tilted contact faces while holding the bracket and arm
+fixed. Parentheses show changes from zero dome. A negative first-touch swing
+means the pad is already past the out-tilted face at rest in the model.
+
 Run `python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]`
 to report flat and out-tilted rest clearances, first-touch swing and required
 swing for both pads at nominal arm geometry. The default analysis inputs are
