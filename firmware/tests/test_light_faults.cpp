@@ -716,7 +716,6 @@ void testTimerWakeWithDoorOpenThenLightPress() {
 }
 
 void runLockShortPressWake(uint32_t releaseAfterMs) {
-  assert(releaseAfterMs <= 5000);
   assert(digitalRead(PIN_DOOR_SENSOR) == LOW);
   assert(digitalRead(PIN_LOCK_STATE) == HIGH);
   assert(g_consumedMah > 0.0f && g_lastBatteryPct < 100.0f);
@@ -760,9 +759,9 @@ void runLockShortPressWake(uint32_t releaseAfterMs) {
 }
 
 void testLockShortPressWithDoorOpenThenLightPress() {
-  // Cover a tap already released before setup polls, a typical short hold,
-  // and the 5 s boundary that must not trigger the > 5 s battery reset.
-  for (const uint32_t releaseAfterMs : {0u, 200u, 5000u}) {
+  // At 5001 ms the button is still high at the 5000 ms poll and already
+  // low at the 5020 ms poll. This exercises the strict > 5000 comparison.
+  for (const uint32_t releaseAfterMs : {0u, 200u, 5000u, 5001u}) {
     resetFixture();
     assert(digitalRead(35) == LOW);
     assert(digitalRead(PIN_LOCK_STATE) == HIGH);
