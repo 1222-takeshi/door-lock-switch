@@ -159,6 +159,52 @@ moves Alkaline from 158 / 224 to 158 / 211 days and NiMH from 151 / 213 to
 126 / 126 days (Low / Replace). These illustrative estimates use placeholder
 event costs. The firmware threshold and verification criteria still apply.
 
+### Timer wake duration assumptions
+
+Repeat `--timer-wake-duration-s` to compare assumed active timer wake
+durations (in seconds, from 0 to 86400) against the firmware placeholder timer
+event cost. When omitted (the default setting), the lifecycle report is
+unchanged.
+
+```sh
+python3 tools/battery_lifecycle.py --light-presses 4 --sleep-ma 0.2 \
+  --timer-wake-duration-s 1 --timer-wake-duration-s 5 --timer-wake-duration-s 20
+```
+
+Because `docs/POWER_BUDGET.md` and `firmware/door_lock.ino` do not specify a
+measured wake current or active wake duration, the analysis does not invent an
+independent active current. Instead, it states the following assumption chain
+explicitly:
+
+1. **Firmware placeholder cost.** Starts from the parsed `MAH_PER_TIMER_WAKE`
+   placeholder (`0.3 mAh` per wake) and timer rate (`TIMER_WAKEUP_US`, 6 h =
+   4 wakes/day by default).
+2. **Assumed baseline duration.** Assumes that `0.3 mAh` placeholder represents
+   a `10 s` active wake duration (analysis assumption, not a measurement),
+   which implies an average active wake current of
+   `0.3 mAh / (10 s / 3600 s/h) = 108 mA`.
+3. **Linear duration scaling.** For any stated wake duration `d`, scales the
+   assumed wake charge linearly as `0.3 mAh × (d / 10 s)`, so `10 s`
+   reproduces the firmware placeholder cost exactly and `0 s` gives zero
+   timer wake drain.
+4. **24 h standing sleep framing.** Keeps deep-sleep standing drain on the
+   tool's existing 24 h basis (`sleep mA × 24 h`, plus separate divider drain
+   if enabled) without subtracting active wake seconds from 24 h, so the 10 s
+   baseline matches the main report identically.
+
+The report appends three tables: timer wake daily drain versus standing
+deep-sleep drain across the U4 sleep-current bands (plus any custom
+`--sleep-ma` input), each scenario's OK-phase daily drain with the timer wake
+share, and estimated Low / Replace days with shifts relative to the 10 s
+baseline. At 4 timer wakes/day and 0.2 mA deep-sleep current (4.8 mAh/day),
+timer wakes account for 2.4% of combined timer + sleep drain at 1 s
+(0.12 mAh/day), 11.1% at 5 s (0.6 mAh/day), 20.0% at the 10 s baseline
+(1.2 mAh/day), and 33.3% at 20 s (2.4 mAh/day). In the moderate-use example
+above, Alkaline Low / Replace moves from 158 / 224 days at 10 s to 185 / 261
+at 1 s and 137 / 194 at 20 s (NiMH from 151 / 213 to 175 / 248 and 130 / 184).
+These are illustrative analysis estimates only; measure actual timer wake
+duration and current at U4 before replacing the firmware placeholder.
+
 ### Held-button drain what-if (#117)
 
 A light button held HIGH can repeatedly wake the board and alternate rocker

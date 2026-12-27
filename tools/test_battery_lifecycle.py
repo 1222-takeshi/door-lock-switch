@@ -1027,6 +1027,95 @@ int main() {
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("INVALID: --load-collapse-threshold-v", out.stderr)
 
+    def test_timer_wake_duration_helpers_derive_from_placeholder_cost(self):
+        self.assertEqual(bl.timer_wake_derived_current_ma(self.constants), Decimal("108"))
+        self.assertEqual(bl.timer_wake_charge_mah(self.constants, 0), Decimal("0"))
+        self.assertEqual(bl.timer_wake_charge_mah(self.constants, 1), Decimal("0.03"))
+        self.assertEqual(bl.timer_wake_charge_mah(self.constants, 5), Decimal("0.15"))
+        self.assertEqual(bl.timer_wake_charge_mah(self.constants, 10), self.constants.mah_per_timer_wake)
+        self.assertEqual(bl.timer_wake_charge_mah(self.constants, 20), Decimal("0.6"))
+        doubled = replace(self.constants, mah_per_timer_wake=Decimal("0.6"))
+        self.assertEqual(bl.timer_wake_derived_current_ma(doubled), Decimal("216"))
+        self.assertEqual(bl.timer_wake_charge_mah(doubled, 5), Decimal("0.3"))
+        for bad in (Decimal("-1"), Decimal("86401"), Decimal("NaN"), Decimal("Infinity")):
+            with self.assertRaises(ValueError):
+                bl.timer_wake_charge_mah(self.constants, bad)
+
+    def test_timer_wake_duration_reports_shares_and_day_shifts(self):
+        args = ("--light-presses", "4", "--sleep-ma", "0.2")
+        option = "--timer-wake-duration-s"
+        baseline = run_cli(*args)
+        sweep = run_cli(*args, option, "20", option, "1", option, "10.0", option, "5", option, "5")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(sweep.returncode, 0, sweep.stderr)
+        report, table = sweep.stdout.split("\nTimer wake duration sensitivity", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("analysis assumptions", table)
+        self.assertIn("derived average wake current: 108 mA = 0.3 mAh / (10 s / 3600 s/h); not a measurement", table)
+        self.assertIn("assumed wake charge = 0.3 mAh × (d / 10 s)", table)
+        self.assertIn("1 s (assumed) | 5 s (assumed) | 10 s (baseline) | 20 s (assumed)", table)
+        self.assertIn("Assumed wake charge (mAh/wake) | | 0.03 | 0.15 | 0.3 | 0.6", table)
+        self.assertIn("Timer wake drain (mAh/day) | | 0.12 | 0.6 | 1.2 | 2.4", table)
+        self.assertIn("0.1 | 2.4 | 4.8% / 95.2% | 20.0% / 80.0% | 33.3% / 66.7% | 50.0% / 50.0%", table)
+        self.assertIn("0.2 | 4.8 | 2.4% / 97.6% | 11.1% / 88.9% | 20.0% / 80.0% | 33.3% / 66.7%", table)
+        self.assertIn("0.5 | 12 | 1.0% / 99.0% | 4.8% / 95.2% | 9.1% / 90.9% | 16.7% / 83.3%", table)
+        self.assertIn("1.0 | 24 | 0.5% / 99.5% | 2.4% / 97.6% | 4.8% / 95.2% | 9.1% / 90.9%", table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | 6.52 (1.8%) | 7 (8.6%) | 7.6 (15.8%) | 8.8 (27.3%)", table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | 185 / 261 (+27 / +37) | 172 / 243 (+14 / +19) "
+                      "| 158 / 224 (+0 / +0) | 137 / 194 (-21 / -30)", table)
+        self.assertIn("Custom scenario | NiMH AA x5 | 175 / 248 (+24 / +35) | 163 / 231 (+12 / +18) "
+                      "| 151 / 213 (+0 / +0) | 130 / 184 (-21 / -29)", table)
+
+    def test_timer_wake_duration_with_divider_custom_sleep_and_parsed_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.6f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            args = ("--root", tmp, "--profile", "alkaline", "--light-presses", "0", "--sleep-ma", "0.35",
+                    "--divider-drain", "--timer-wake-duration-s", "5")
+            result = run_cli(*args)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, table = result.stdout.split("\nTimer wake duration sensitivity", 1)
+        self.assertIn("derived average wake current: 216 mA = 0.6 mAh / (10 s / 3600 s/h); not a measurement", table)
+        self.assertIn("Board sleep input (mA) | Total standing drain incl. divider (mAh/day) | "
+                      "5 s (assumed) | 10 s (baseline)", table)
+        self.assertIn("Assumed wake charge (mAh/wake) | | 0.3 | 0.6", table)
+        self.assertIn("Timer wake drain (mAh/day) | | 1.2 | 2.4", table)
+        self.assertIn("0.35 | 9.054545 | 11.7% / 88.3% | 21.0% / 79.0%", table)
+        self.assertNotIn("NiMH AA x5", table)
+
+    def test_timer_wake_duration_handles_zero_drain_and_zero_duration(self):
+        result = run_cli("--profile", "alkaline", "--light-presses", "0", "--timer-wakes", "4",
+                         "--sleep-ma", "0", "--timer-wake-duration-s", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, table = result.stdout.split("\nTimer wake duration sensitivity", 1)
+        self.assertIn("    0 | 0 | n/a | 100.0% / 0.0%", table)
+        self.assertIn("0.2 | 4.8 | 0.0% / 100.0% | 20.0% / 80.0%", table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | 0 (n/a) | 1.2 (100.0%)", table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | unbounded / unbounded (n/a / n/a) "
+                      "| 1001 / 1417 (+0 / +0)", table)
+
+        zero_wakes = run_cli("--profile", "alkaline", "--light-presses", "0", "--timer-wakes", "0",
+                             "--timer-wake-duration-s", "5")
+        self.assertEqual(zero_wakes.returncode, 0, zero_wakes.stderr)
+        _, zero_table = zero_wakes.stdout.split("\nTimer wake duration sensitivity", 1)
+        self.assertIn("at 0 timer wakes/day", zero_table)
+        self.assertNotIn("    0 | 0 |", zero_table)
+        self.assertIn("0.2 | 4.8 | 0.0% / 100.0% | 0.0% / 100.0%", zero_table)
+        self.assertIn("Custom scenario | Alkaline AA x4 | 0 (n/a) | 0 (n/a)", zero_table)
+
+    def test_timer_wake_duration_rejects_invalid_values(self):
+        for bad in ("-0.1", "86401", "NaN", "Infinity", "abc", "1e12"):
+            with self.subTest(bad=bad):
+                out = run_cli(f"--timer-wake-duration-s={bad}")
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("INVALID: --timer-wake-duration-s", out.stderr)
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):
