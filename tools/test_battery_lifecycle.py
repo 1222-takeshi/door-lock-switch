@@ -1572,6 +1572,170 @@ int main() {
                 self.assertIn("INVALID: --storage-months", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_simulate_lifecycle_start_charge_pct_offsets_initial_consumption(self):
+        _, _, moderate, _ = bl._usage_pattern_scenarios(self.constants, Decimal("0.2"), Decimal(0))
+        for profile in (self.constants.alkaline, self.constants.nimh):
+            base = bl.simulate_lifecycle(profile, moderate, self.constants)
+            self.assertEqual(bl.simulate_lifecycle(profile, moderate, self.constants, start_charge_pct=100), base)
+            self.assertEqual(
+                bl.simulate_lifecycle(profile, moderate, self.constants, start_charge_pct=Decimal("100.0")),
+                base,
+            )
+
+        alk_95 = bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=95)
+        self.assertEqual((alk_95.days_to_low, alk_95.days_to_replace), (145, 211))
+        self.assertEqual(alk_95.consumed_at_low, Decimal("100") + Decimal(145) * Decimal("7.6"))
+        self.assertEqual(alk_95.consumed_at_replace, Decimal("100") + Decimal(211) * Decimal("7.6"))
+
+        nimh_90 = bl.simulate_lifecycle(self.constants.nimh, moderate, self.constants, start_charge_pct=90)
+        self.assertEqual((nimh_90.days_to_low, nimh_90.days_to_replace), (126, 188))
+        self.assertEqual(nimh_90.consumed_at_low, Decimal("190") + Decimal(126) * Decimal("7.6"))
+        self.assertEqual(nimh_90.consumed_at_replace, Decimal("190") + Decimal(188) * Decimal("7.6"))
+
+        # Exact threshold and already-crossed starting charges.
+        alk_40 = bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=40)
+        self.assertEqual((alk_40.days_to_low, alk_40.days_to_replace), (1, 66))
+        alk_39 = bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=39)
+        self.assertEqual((alk_39.days_to_low, alk_39.days_to_replace), (0, 64))
+        self.assertEqual(alk_39.consumed_at_low, Decimal("1220"))
+        self.assertEqual(alk_39.percent_at_low, Decimal("39"))
+        alk_15 = bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=15)
+        self.assertEqual((alk_15.days_to_low, alk_15.days_to_replace), (0, 1))
+        alk_14 = bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=14)
+        self.assertEqual((alk_14.days_to_low, alk_14.days_to_replace), (0, 0))
+        alk_0 = bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=0)
+        self.assertEqual((alk_0.days_to_low, alk_0.days_to_replace), (0, 0))
+
+        # Already Low with notifications applies Low notifications starting on day 1.
+        with_notify = replace(moderate, notifications_per_day=Decimal(1))
+        alk_39_notify = bl.simulate_lifecycle(self.constants.alkaline, with_notify, self.constants, start_charge_pct=39)
+        self.assertEqual((alk_39_notify.days_to_low, alk_39_notify.days_to_replace), (0, 53))
+
+        # Zero daily drain handles OK, already-Low, and already-Replace starting charges cleanly.
+        zero_drain = bl.Scenario("Zero", Decimal(0), Decimal(0), Decimal(0))
+        self.assertEqual(
+            (lambda r: (r.days_to_low, r.days_to_replace))(
+                bl.simulate_lifecycle(self.constants.alkaline, zero_drain, self.constants, start_charge_pct=95)
+            ),
+            (None, None),
+        )
+        self.assertEqual(
+            (lambda r: (r.days_to_low, r.days_to_replace))(
+                bl.simulate_lifecycle(self.constants.alkaline, zero_drain, self.constants, start_charge_pct=39)
+            ),
+            (0, None),
+        )
+        self.assertEqual(
+            (lambda r: (r.days_to_low, r.days_to_replace))(
+                bl.simulate_lifecycle(self.constants.alkaline, zero_drain, self.constants, start_charge_pct=10)
+            ),
+            (0, 0),
+        )
+
+        for bad in (Decimal("-0.1"), Decimal("100.1"), Decimal("NaN"), Decimal("Infinity")):
+            with self.assertRaises(ValueError):
+                bl.simulate_lifecycle(self.constants.alkaline, moderate, self.constants, start_charge_pct=bad)
+
+    def test_start_charge_pct_reports_moderate_usage_for_both_profiles(self):
+        args = ("--profile", "nimh", "--sleep-ma", "0.2",
+                "--alkaline-self-discharge-pct-per-month", "0",
+                "--nimh-self-discharge-pct-per-month", "0")
+        baseline = run_cli(*args)
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+
+        # 100%-only requests reproduce existing outputs byte-for-byte.
+        for hundred_flags in (("--start-charge-pct", "100"), ("--start-charge-pct", "100", "--start-charge-pct", "100.0")):
+            with self.subTest(hundred_flags=hundred_flags):
+                same = run_cli(*args, *hundred_flags)
+                self.assertEqual(same.returncode, 0, same.stderr)
+                self.assertEqual(same.stdout, baseline.stdout)
+
+        # Unsorted/duplicate inputs are deduplicated descending from 100%, showing both profiles.
+        result = run_cli(*args, "--start-charge-pct", "90", "--start-charge-pct", "95.0",
+                         "--start-charge-pct", "95", "--start-charge-pct", "100")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report, table = result.stdout.split("\nStarting charge at installation", 1)
+        self.assertEqual(report, baseline.stdout)
+        self.assertIn("estimates only, from existing assumptions", table)
+        self.assertIn("Moderate use: 4 light presses/day, 4 timer wakes/day from firmware", table)
+        self.assertIn("Starting charge (%) | Alkaline AA x4 | NiMH AA x5", table)
+        rows = [line.strip() for line in table.splitlines() if "% |" in line]
+        self.assertEqual(rows, [
+            "100% | 158 / 224 (+0 / +0) | 151 / 213 (+0 / +0)",
+            "95% | 145 / 211 (-13 / -13) | 138 / 201 (-13 / -12)",
+            "90% | 132 / 198 (-26 / -26) | 126 / 188 (-25 / -25)",
+        ])
+
+        # Verify 100% row matches direct moderate-use simulation and composes with divider/self-discharge/storage.
+        composed = run_cli(
+            "--sleep-ma", "0.2", "--divider-drain",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--storage-months", "3",
+            "--start-charge-pct", "95", "--start-charge-pct", "90",
+        )
+        self.assertEqual(composed.returncode, 0, composed.stderr)
+        self.assertLess(composed.stdout.index("\nStorage period"),
+                        composed.stdout.index("\nStarting charge at installation"))
+        _, composed_table = composed.stdout.split("\nStarting charge at installation", 1)
+        alk_sd = replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh_sd = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        _, _, mod_div, _ = bl._usage_pattern_scenarios(
+            self.constants, Decimal("0.2"), bl.divider_standing_drain_ma(),
+        )
+        expected_100 = "100% | " + " | ".join(
+            f"{r.days_to_low} / {r.days_to_replace} (+0 / +0)"
+            for r in (bl.simulate_lifecycle(p, mod_div, self.constants) for p in (alk_sd, nimh_sd))
+        )
+        self.assertIn(expected_100, composed_table)
+
+    def test_start_charge_pct_handles_thresholds_and_zero_drain(self):
+        result = run_cli(
+            "--start-charge-pct", "40", "--start-charge-pct", "39",
+            "--start-charge-pct", "15", "--start-charge-pct", "14", "--start-charge-pct", "0",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, table = result.stdout.split("\nStarting charge at installation", 1)
+        self.assertIn("Day 0 means the estimator reports that level or a more severe level at installation.", table)
+        rows = [line.strip() for line in table.splitlines() if "% |" in line]
+        self.assertEqual(rows, [
+            "100% | 429 / 608 (+0 / +0) | 408 / 577 (+0 / +0)",
+            "40% | 1 / 179 (-428 / -429) | 1 / 170 (-407 / -407)",
+            "39% | 0 / 172 (-429 / -436) | 0 / 163 (-408 / -414)",
+            "15% | 0 / 1 (-429 / -607) | 0 / 1 (-408 / -576)",
+            "14% | 0 / 0 (-429 / -608) | 0 / 0 (-408 / -577)",
+            "0% | 0 / 0 (-429 / -608) | 0 / 0 (-408 / -577)",
+        ])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            ino, n1 = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            ino, n2 = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            self.assertEqual((n1, n2), (1, 1))
+            (fw / "door_lock.ino").write_text(ino, encoding="utf-8")
+            zero = run_cli("--root", tmp, "--start-charge-pct", "95",
+                           "--start-charge-pct", "39", "--start-charge-pct", "10")
+        self.assertEqual(zero.returncode, 0, zero.stderr)
+        _, zero_table = zero.stdout.split("\nStarting charge at installation", 1)
+        zero_rows = [line.strip() for line in zero_table.splitlines() if "% |" in line]
+        self.assertEqual(zero_rows, [
+            "100% | unbounded / unbounded (n/a / n/a) | unbounded / unbounded (n/a / n/a)",
+            "95% | unbounded / unbounded (n/a / n/a) | unbounded / unbounded (n/a / n/a)",
+            "39% | 0 / unbounded (n/a / n/a) | 0 / unbounded (n/a / n/a)",
+            "10% | 0 / 0 (n/a / n/a) | 0 / 0 (n/a / n/a)",
+        ])
+
+    def test_start_charge_pct_rejects_invalid_values(self):
+        for bad in ("-1", "100.1", "101", "NaN", "Infinity", "abc", "1e12"):
+            with self.subTest(bad=bad):
+                result = run_cli(f"--start-charge-pct={bad}")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("INVALID: --start-charge-pct", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_temperature_derating_rejects_invalid_percentages(self):
         for bad in ("-1", "100", "100.1", "NaN", "Infinity", "abc"):
             with self.subTest(bad=bad):

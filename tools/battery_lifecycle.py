@@ -9,6 +9,7 @@
                                      [--alkaline-self-discharge-pct-per-month PCT]
                                      [--nimh-self-discharge-pct-per-month PCT]
                                      [--storage-months MONTHS] ...
+                                     [--start-charge-pct PCT] ...
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
@@ -32,6 +33,12 @@ profiles after storage. Each 30-day month uses the configured self-discharge
 rates and the resistor-based divider standing drain (or --divider-drain-ma).
 The storage estimate starts from full nominal capacity and uses only these
 two drains. A zero-only request produces the usual report.
+
+Repeat --start-charge-pct to compare moderate-use Low/Replace timing for both
+profiles starting from stated installation percentages (0–100) instead of 100%,
+using the existing model and the report's sleep, divider and self-discharge
+inputs at nominal capacity. A 100%-only request reproduces existing outputs
+exactly.
 
 Repeat --away-days to compare holiday away-days per 360-day model year (0–360)
 against 0 away-days next to the year profile for both profiles. Away days
@@ -588,7 +595,8 @@ def _derated_profile(profile, derating):
 
 
 def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct=Decimal(0),
-                       divider_ratio_error_pct=Decimal(0), load_collapse_threshold_v=None):
+                       divider_ratio_error_pct=Decimal(0), load_collapse_threshold_v=None,
+                       start_charge_pct=Decimal(100)):
     """Replay a daily-use scenario through the mirrored battery estimator.
 
     Uses the estimator's coulomb-count path (rest pack voltage at the top of
@@ -602,6 +610,9 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
     charge to resting voltage before applying the ratio error.
     With an assumed load-collapse threshold, the profile curve maps counted
     charge to the modeled loaded voltage after subtracting a fixed drop.
+    With a starting charge below 100%, counted consumption starts at the
+    corresponding initial offset. Day 0 means the estimator reports that level
+    or a more severe level at installation.
     """
     for name, raw in (
         ("light_presses_per_day", scenario.light_presses_per_day),
@@ -620,6 +631,11 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
         raise ValueError("INVALID temperature_derating_pct (need a finite percentage >= 0 and < 100)")
     model_profile = _derated_profile(profile, derating)
 
+    start_charge = _to_decimal(start_charge_pct)
+    if not start_charge.is_finite() or not 0 <= start_charge <= 100:
+        raise ValueError("INVALID start_charge_pct (need a finite percentage from 0 to 100)")
+    initial_consumed = model_profile.capacity_mah * (Decimal(100) - start_charge) / Decimal(100)
+
     voltage_scale = _divider_voltage_scale(_divider_ratio_error(divider_ratio_error_pct))
     base_daily = _base_daily_mah(profile, scenario, constants)
     notify_daily = _to_decimal(scenario.notifications_per_day) * constants.mah_per_notify
@@ -630,61 +646,88 @@ def simulate_lifecycle(profile, scenario, constants, *, temperature_derating_pct
             model_profile, consumed, constants, voltage_scale, load_collapse_threshold_v,
         )
 
-    count_only = voltage_scale >= 1 and load_collapse_threshold_v is None
-    if base_daily <= 0 and (count_only or eval_level(Decimal(0))[1] == Level.OK):
-        return SimulationResult(
-            scenario=scenario,
-            profile=profile,
-            ok_daily_mah=Decimal(0),
-            low_daily_mah=notify_daily,
-            days_to_low=None,
-            days_to_replace=None,
-            percent_at_low=None,
-            percent_at_replace=None,
-            consumed_at_low=None,
-            consumed_at_replace=None,
-        )
+    already_low = False
+    if start_charge < 100:
+        init_pct, init_lv = eval_level(initial_consumed)
+        if init_lv == Level.REPLACE:
+            return SimulationResult(
+                scenario=scenario,
+                profile=profile,
+                ok_daily_mah=base_daily,
+                low_daily_mah=low_daily,
+                days_to_low=0,
+                days_to_replace=0,
+                percent_at_low=init_pct,
+                percent_at_replace=init_pct,
+                consumed_at_low=initial_consumed,
+                consumed_at_replace=initial_consumed,
+            )
+        if init_lv == Level.LOW:
+            already_low = True
+            day_low = 0
+            consumed_at_low = initial_consumed
+            pct_at_low = init_pct
+            consumed_after_low_day = initial_consumed
 
-    # Phase 1: replay days in OK state (no Low/Replace notifications yet).
-    ok_budget = model_profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100)
-    day_low = _first_day_matching(
-        lambda d: eval_level(Decimal(d) * base_daily)[1] != Level.OK,
-        base_daily,
-        ok_budget,
-    )
-    consumed_at_low = Decimal(day_low) * base_daily
-    pct_at_low, lv_at_low = eval_level(consumed_at_low)
+    if not already_low:
+        count_only = voltage_scale >= 1 and load_collapse_threshold_v is None
+        if base_daily <= 0 and (count_only or eval_level(initial_consumed)[1] == Level.OK):
+            return SimulationResult(
+                scenario=scenario,
+                profile=profile,
+                ok_daily_mah=Decimal(0),
+                low_daily_mah=notify_daily,
+                days_to_low=None,
+                days_to_replace=None,
+                percent_at_low=None,
+                percent_at_replace=None,
+                consumed_at_low=None,
+                consumed_at_replace=None,
+            )
 
-    if lv_at_low == Level.REPLACE:
-        return SimulationResult(
-            scenario=scenario,
-            profile=profile,
-            ok_daily_mah=base_daily,
-            low_daily_mah=low_daily,
-            days_to_low=day_low,
-            days_to_replace=day_low,
-            percent_at_low=pct_at_low,
-            percent_at_replace=pct_at_low,
-            consumed_at_low=consumed_at_low,
-            consumed_at_replace=consumed_at_low,
+        # Phase 1: replay days in OK state (no Low/Replace notifications yet).
+        ok_budget = max(
+            Decimal(0),
+            model_profile.capacity_mah * (Decimal(100) - constants.level_ok_min) / Decimal(100) - initial_consumed,
         )
+        day_low = _first_day_matching(
+            lambda d: eval_level(initial_consumed + Decimal(d) * base_daily)[1] != Level.OK,
+            base_daily,
+            ok_budget,
+        )
+        consumed_at_low = initial_consumed + Decimal(day_low) * base_daily
+        pct_at_low, lv_at_low = eval_level(consumed_at_low)
 
-    # Same-day Low notifications after crossing into Low (mirroring door_lock.ino).
-    consumed_after_low_day = consumed_at_low + notify_daily
-    pct_after_low_day, lv_after_low_day = eval_level(consumed_after_low_day)
-    if lv_after_low_day == Level.REPLACE:
-        return SimulationResult(
-            scenario=scenario,
-            profile=profile,
-            ok_daily_mah=base_daily,
-            low_daily_mah=low_daily,
-            days_to_low=day_low,
-            days_to_replace=day_low,
-            percent_at_low=pct_at_low,
-            percent_at_replace=pct_after_low_day,
-            consumed_at_low=consumed_at_low,
-            consumed_at_replace=consumed_after_low_day,
-        )
+        if lv_at_low == Level.REPLACE:
+            return SimulationResult(
+                scenario=scenario,
+                profile=profile,
+                ok_daily_mah=base_daily,
+                low_daily_mah=low_daily,
+                days_to_low=day_low,
+                days_to_replace=day_low,
+                percent_at_low=pct_at_low,
+                percent_at_replace=pct_at_low,
+                consumed_at_low=consumed_at_low,
+                consumed_at_replace=consumed_at_low,
+            )
+
+        # Same-day Low notifications after crossing into Low (mirroring door_lock.ino).
+        consumed_after_low_day = consumed_at_low + notify_daily
+        pct_after_low_day, lv_after_low_day = eval_level(consumed_after_low_day)
+        if lv_after_low_day == Level.REPLACE:
+            return SimulationResult(
+                scenario=scenario,
+                profile=profile,
+                ok_daily_mah=base_daily,
+                low_daily_mah=low_daily,
+                days_to_low=day_low,
+                days_to_replace=day_low,
+                percent_at_low=pct_at_low,
+                percent_at_replace=pct_after_low_day,
+                consumed_at_low=consumed_at_low,
+                consumed_at_replace=consumed_after_low_day,
+            )
 
     if low_daily <= 0:
         return SimulationResult(
@@ -1336,6 +1379,35 @@ def _format_storage_period(profiles, storage_months, divider_ma):
     return "\n".join(lines)
 
 
+def _format_starting_charge(constants, profiles, sleep_ma, divider_drain_ma, start_charge_pcts):
+    _, _, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
+    timer_wakes = _fmt_num(moderate.timer_wakes_per_day)
+    baseline = [simulate_lifecycle(profile, moderate, constants) for profile in profiles]
+    lines = [
+        "Starting charge at installation (estimates only, from existing assumptions and placeholder event costs) "
+        "— Low / Replace (days)",
+        f"  Moderate use: {moderate.light_presses_per_day} light presses/day, "
+        f"{timer_wakes} timer wakes/day from firmware, zero notifications and zero lock cycles.",
+        "  Uses the report's sleep and divider inputs and both profiles' configured "
+        "self-discharge at nominal capacity (20–25 °C).",
+        "  Starting charge offsets counted consumption at installation.",
+        "  Day 0 means the estimator reports that level or a more severe level at installation.",
+        "  Parentheses show day shifts from 100% starting charge.",
+        "    Starting charge (%) | " + " | ".join(profile.label for profile in profiles),
+    ]
+    for pct in sorted({Decimal(100), *start_charge_pcts}, reverse=True):
+        cells = [
+            _format_transition_shift(
+                nominal if pct == 100
+                else simulate_lifecycle(profile, moderate, constants, start_charge_pct=pct),
+                nominal,
+            )
+            for profile, nominal in zip(profiles, baseline)
+        ]
+        lines.append(f"    {_fmt_num(pct)}% | " + " | ".join(cells))
+    return "\n".join(lines)
+
+
 def _format_held_button_drain(constants, profiles, sleep_ma, divider_drain_ma):
     _, _, moderate, _ = _usage_pattern_scenarios(constants, sleep_ma, divider_drain_ma)
     timer_wakes = _fmt_num(moderate.timer_wakes_per_day)
@@ -1630,6 +1702,10 @@ def main(argv=None):
     parser.add_argument("--storage-months", action="append", default=[], metavar="MONTHS",
                         help="estimate starting percentages after storage (>= 0; repeat to compare durations; "
                              "zero alone keeps the usual report)")
+    parser.add_argument("--start-charge-pct", action="append", default=[], metavar="PCT",
+                        help="assumed starting battery charge percentage at installation (0–100, repeatable; "
+                             "compares moderate-use Low/Replace timing for both profiles; "
+                             "100 alone keeps the usual report)")
     parser.add_argument("--year-rhythm", choices=("flat", "weekend-heavy", "same-total"), default="flat",
                         help="existing weekly rhythm to use in --year-profile (default: flat moderate)")
     months = range(1, YEAR_PROFILE_MONTHS + 1)
@@ -1683,6 +1759,10 @@ def main(argv=None):
         for raw in args.timer_wake_duration_s
     ]
     storage_months = [_nonnegative_decimal(raw, "--storage-months", parser) for raw in args.storage_months]
+    start_charge_pcts = [
+        _nonnegative_decimal(raw, "--start-charge-pct", parser, maximum=100)
+        for raw in args.start_charge_pct
+    ]
     away_days = [
         _nonnegative_decimal(raw, "--away-days", parser, maximum=YEAR_PROFILE_DAYS)
         for raw in args.away_days
@@ -1783,6 +1863,10 @@ def main(argv=None):
     if any(storage_months):
         storage_divider_ma = estimated_divider_ma if args.divider_drain_ma is None else divider_drain_ma
         print("\n" + _format_storage_period(configured_profiles, storage_months, storage_divider_ma))
+    if any(pct != 100 for pct in start_charge_pcts):
+        print("\n" + _format_starting_charge(
+            constants, configured_profiles, sleep_ma, divider_drain_ma, start_charge_pcts,
+        ))
     return 0
 
 
