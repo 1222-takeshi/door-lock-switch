@@ -112,6 +112,11 @@ first touch, required swing and wall-directed force projection at nominal
 geometry and torque for illustrative press-depth multipliers.
 See the [rocker stiffness study](OFFSET_MITIGATION.md#rocker-stiffness-issue-293).
 
+Run `python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]`
+to report scaled torque, tangential pad force and wall-directed force
+projection at nominal geometry for illustrative servo torque scales.
+See the [servo torque scale study](OFFSET_MITIGATION.md#servo-torque-scale-issue-300).
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print

@@ -406,3 +406,32 @@ The 1.5× case requires 14.63° of swing, 0.37° below the top of the existing
 wall-directed component of the tangential pad force at each required swing
 with nominal servo torque. These travel scales are illustrative. The
 2–4 N rocker force estimate remains unverified.
+
+## Servo torque scale (Issue #300)
+
+```sh
+python3 tools/arm_sensitivity.py --torque-scale-sweep
+```
+
+At nominal geometry (`spoke_angle` 45°, `pad_radius` 26 mm) and the 11°
+reference swing (`phi` = 34°), each torque scale multiplies the nominal
+1.8 kg cm (177 N mm) servo torque while geometry and swing stay fixed.
+Tangential force is `T / R` along the arc at the pad centre, and wall-directed
+projection is `(T / R) × sin(phi)`, not the contact normal force. Use
+`--torque-scales SCALE,...` to supply other positive multipliers and
+`--swing DEG` to evaluate another swing up to the nominal spoke angle.
+
+| Torque scale | Torque (kg cm) | Tangential force (N) | Wall-directed projection (N) |
+|---:|---:|---:|---:|
+| 0.7 | 1.26 | 4.75 | 2.66 |
+| 0.85 | 1.53 | 5.77 | 3.23 |
+| 1.0 | 1.80 | 6.79 | 3.80 |
+| 1.15 | 2.07 | 7.81 | 4.37 |
+
+Both force quantities scale linearly with torque scale at a fixed swing:
+each 15% torque change shifts tangential force by 1.02 N and wall-directed
+projection by 0.57 N at 11° swing. At 0.7× nominal torque, the wall-directed
+projection is 2.66 N (1.14 N below the 3.80 N nominal projection). These
+torque scales are illustrative. The legacy 5.5 N figure in
+[`LIGHT_SWITCH.md`](LIGHT_SWITCH.md) remains unreconciled and the 2–4 N
+rocker force estimate remains unverified.

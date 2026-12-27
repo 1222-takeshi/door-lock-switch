@@ -19,7 +19,8 @@ def parse_sweep_table(text):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if cells[0] in ("shaft_off (mm)", "error (deg)", "tilt (deg)", "Case", "felt (mm)",
-                        "plate offset (mm)", "R (mm)", "stiffness scale (x)") or set(cells[0]) == {"-"}:
+                        "plate offset (mm)", "R (mm)", "stiffness scale (x)",
+                        "torque scale (x)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -341,6 +342,91 @@ class ArmSensitivityTest(unittest.TestCase):
                  (mode, "--torque-scales", "1"), (mode, "--delta", "1"),
                  (mode, "--swing", "2"), (mode, "--swing", "50")]
         cases.extend((mode, scales, value) for value in ("", "1,", "0", "-1,1", "nan", "inf", "1.1e308"))
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
+        expected = run("--sweep", "--torque-scales", "1")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for args in (("--t", "1"), ("--torque-s=1",), ("--torque-scale", "1")):
+            with self.subTest(args=args):
+                out = run("--sweep", *args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
+
+    def test_torque_scale_sweep_default_range_and_discrepancy_preserved(self):
+        out = run("--torque-scale-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("spoke_angle 45 deg, pad_radius 26 mm, swing 11 deg (spoke angle phi = 34 deg)", text)
+        self.assertIn("not the contact normal force", text)
+        self.assertIn("At nominal torque (scale 1), docs/LIGHT_SWITCH.md quotes", text)
+        self.assertIn("would need phi = 54 deg, above the rest angle 45", text)
+        self.assertIn("along-face projection at phi = 36 deg (swing 9 deg)", text)
+        self.assertIn("unreconciled, not confirmed or replaced here", text)
+        self.assertIn("2-4 N rocker force estimate remains unverified", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["0.7", "1.26", "4.75", "2.66"],
+            ["0.85", "1.53", "5.77", "3.23"],
+            ["1", "1.80", "6.79", "3.80"],
+            ["1.15", "2.07", "7.81", "4.37"],
+        ])
+        sweep = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                    "--print-tols", "0", "--torque-scales", "0.7,0.85,1,1.15")
+        self.assertEqual(sweep.returncode, 0, sweep.stderr)
+        sweep_rows = parse_sweep_table(sweep.stdout)
+        self.assertEqual([row[3] for row in rows], [row[9] for row in sweep_rows])
+
+    def test_torque_scale_sweep_custom_scales_and_swing(self):
+        out = run("--torque-scale-sweep", "--torque-scales", "1.2,1,0.5", "--swing", "15")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("swing 15 deg (spoke angle phi = 30 deg)", out.stdout)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["1.2", "2.16", "8.15", "4.07"],
+            ["1", "1.80", "6.79", "3.39"],
+            ["0.5", "0.90", "3.39", "1.70"],
+        ])
+        zero_wall = run("--torque-scale-sweep", "--swing", "45")
+        self.assertEqual(zero_wall.returncode, 0, zero_wall.stderr)
+        self.assertEqual(parse_sweep_table(zero_wall.stdout), [
+            ["0.7", "1.26", "4.75", "0.00"],
+            ["0.85", "1.53", "5.77", "0.00"],
+            ["1", "1.80", "6.79", "0.00"],
+            ["1.15", "2.07", "7.81", "0.00"],
+        ])
+
+    def test_torque_scale_sweep_invalid_options(self):
+        mode = "--torque-scale-sweep"
+        scales = "--torque-scales"
+        cases = [
+            (mode, "--sweep"),
+            (mode, "--seating-error-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--inverse-tuning"),
+            (mode, "--felt-compression-sweep"),
+            (mode, "--spline-offset-sweep"),
+            (mode, "--plate-protrusion-sweep"),
+            (mode, "--arm-radius-sweep"),
+            (mode, "--rocker-stiffness-sweep"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--foam-tapes", "0"),
+            (mode, "--print-tols", "0"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--rocker-stiffness-scales", "1"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "50"),
+        ]
+        cases.extend((mode, scales, value) for value in ("", "1,", "0", "-1,1", "nan", "inf", "1e-999", "1e308"))
         for argv in cases:
             with self.subTest(argv=argv):
                 out = run(*argv)
