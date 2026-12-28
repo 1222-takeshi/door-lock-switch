@@ -33,6 +33,7 @@
   python3 tools/arm_sensitivity.py --inverse-tuning
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
   python3 tools/arm_sensitivity.py --monte-carlo [--correlated-draws] [--shaft-tilt-correlations CORR,...]
+      [--tolerance-axes] [--horn-tolerances MM,...] [--tape-thicknesses MM,...]
 
 Reads shaft_y (wall_bracket.scad) and spoke_angle, pad_radius, pad_r
 (arm_two_spoke.scad). The sweep also reads shaft_offset_y. Felt 2 mm, rocker
@@ -150,6 +151,7 @@ DEFAULT_HORN_TWISTS = "0,1,2,3"
 DEFAULT_LAG_FRACTIONS = "0,0.10,0.25,0.50"
 DEFAULT_SEATING_FRACTIONS = "0,0.25,0.5,0.75,1"  # seating-cancellation fractions (0% to 100%), analysis inputs
 DEFAULT_TAPE_THICKNESSES = "0.8,0.9,1,1.1,1.2"  # mm adhesive tape thickness around nominal 1 mm foam case, analysis inputs
+NOMINAL_TAPE_THICKNESS = 1.0  # mm nominal adhesive foam tape case (#424)
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
@@ -996,16 +998,27 @@ def print_dome_vertical_sweep(nominal, swing, dome_heights, vertical_offsets):
     print_table(headers, table_rows)
 
 
-def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest, *, cancel_seating=False):
+def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest,
+                   horn_tol=0.0, tape_tol=0.0, *, cancel_seating=False):
     edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
-    varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
+    pad_radius = nominal["pad_radius"] + horn_tol
+    if not isfinite(pad_radius) or pad_radius <= 0:
+        raise ValueError(f"effective pad_radius must be finite and positive (got {pad_radius:g})")
+    if not isfinite(tape_tol):
+        raise ValueError("tape thickness tolerance must be finite")
+    varied = dict(
+        nominal,
+        shaft_y=nominal["shaft_y"] + edge_shift,
+        pad_radius=pad_radius,
+        felt=felt,
+    )
     # Plate protrusion has the same effect on spacing as shaft offset.
     if cancel_seating:
         # Apply plate protrusion outside the bracket displacement cancelled by #216.
         varied["shaft_y"] -= plate
     else:
         shaft += plate
-    row, = sweep_rows(varied, target_y, (shaft,), (foam,), (0,), (1,), (rest,),
+    row, = sweep_rows(varied, target_y, (shaft,), (foam + tape_tol,), (0,), (1,), (rest,),
                       cancel_seating=cancel_seating)
     return row
 
@@ -1101,42 +1114,83 @@ def print_monte_carlo_summary(swings):
     print_table(("Min", "Q1", "Median", "Q3", "Max"), [tuple(map(_fmt_num, summary))])
 
 
-def monte_carlo_draws(axes, *, shaft_tilt_corr=0.0):
+def _fmt_bound(value):
+    return f"{0.0 if value == 0 else value:g}"
+
+
+def monte_carlo_draws(axes, *, shaft_tilt_corr=0.0, extra_axes=()):
     rng = Random(MONTE_CARLO_SEED)
     if shaft_tilt_corr == 0.0:
-        return [[rng.uniform(low, high) for _, low, high in axes]
-                for _ in range(MONTE_CARLO_DRAWS)]
-    shaft_low, shaft_high = axes[0][1], axes[0][2]
-    tilt_low, tilt_high = axes[3][1], axes[3][2]
-    shaft_span = shaft_high - shaft_low
-    tilt_span = tilt_high - tilt_low
-    # Gaussian copula parameter matching Pearson/Spearman correlation on uniform marginals.
-    rho_g = 2.0 * sin(pi * shaft_tilt_corr / 6.0)
-    scale = sqrt(max(0.0, 1.0 - rho_g * rho_g))
-    draws = []
-    for _ in range(MONTE_CARLO_DRAWS):
-        inputs = [rng.uniform(low, high) for _, low, high in axes]
-        if shaft_span > 0 and tilt_span > 0:
-            u_shaft = (inputs[0] - shaft_low) / shaft_span
-            u_tilt = (inputs[3] - tilt_low) / tilt_span
-            if shaft_tilt_corr == 1.0:
-                v_shaft = u_tilt
-            elif shaft_tilt_corr == -1.0:
-                v_shaft = 1.0 - u_tilt
-            else:
-                u_shaft = min(max(u_shaft, 1e-15), 1.0 - 1e-15)
-                u_tilt = min(max(u_tilt, 1e-15), 1.0 - 1e-15)
-                z_tilt = _STANDARD_NORMAL.inv_cdf(u_tilt)
-                z_shaft = _STANDARD_NORMAL.inv_cdf(u_shaft)
-                v_shaft = _STANDARD_NORMAL.cdf(rho_g * z_tilt + scale * z_shaft)
-            inputs[0] = shaft_low + shaft_span * v_shaft
-        draws.append(inputs)
+        draws = [[rng.uniform(low, high) for _, low, high in axes]
+                 for _ in range(MONTE_CARLO_DRAWS)]
+    else:
+        shaft_low, shaft_high = axes[0][1], axes[0][2]
+        tilt_low, tilt_high = axes[3][1], axes[3][2]
+        shaft_span = shaft_high - shaft_low
+        tilt_span = tilt_high - tilt_low
+        # Gaussian copula parameter matching Pearson/Spearman correlation on uniform marginals.
+        rho_g = 2.0 * sin(pi * shaft_tilt_corr / 6.0)
+        scale = sqrt(max(0.0, 1.0 - rho_g * rho_g))
+        draws = []
+        for _ in range(MONTE_CARLO_DRAWS):
+            inputs = [rng.uniform(low, high) for _, low, high in axes]
+            if shaft_span > 0 and tilt_span > 0:
+                u_shaft = (inputs[0] - shaft_low) / shaft_span
+                u_tilt = (inputs[3] - tilt_low) / tilt_span
+                if shaft_tilt_corr == 1.0:
+                    v_shaft = u_tilt
+                elif shaft_tilt_corr == -1.0:
+                    v_shaft = 1.0 - u_tilt
+                else:
+                    u_shaft = min(max(u_shaft, 1e-15), 1.0 - 1e-15)
+                    u_tilt = min(max(u_tilt, 1e-15), 1.0 - 1e-15)
+                    z_tilt = _STANDARD_NORMAL.inv_cdf(u_tilt)
+                    z_shaft = _STANDARD_NORMAL.inv_cdf(u_shaft)
+                    v_shaft = _STANDARD_NORMAL.cdf(rho_g * z_tilt + scale * z_shaft)
+                inputs[0] = shaft_low + shaft_span * v_shaft
+            draws.append(inputs)
+    if extra_axes:
+        for inputs in draws:
+            inputs.extend(rng.uniform(low, high) for _, low, high in extra_axes)
     return draws
 
 
-def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *, correlations=None):
+def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
+                      correlations=None, horn_tolerances=None, tape_thicknesses=None):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
+    if not isfinite(nominal["shaft_y"]):
+        raise ValueError("nominal shaft_y must be finite for --monte-carlo")
+    include_tolerances = horn_tolerances is not None or tape_thicknesses is not None
+    extra_axes = ()
+    if include_tolerances:
+        if horn_tolerances is None:
+            horn_tolerances = (0.0,)
+        if tape_thicknesses is None:
+            tape_thicknesses = (NOMINAL_TAPE_THICKNESS,)
+        if not horn_tolerances:
+            raise ValueError("--horn-tolerances must not be empty for --monte-carlo")
+        if not tape_thicknesses:
+            raise ValueError("--tape-thicknesses must not be empty for --monte-carlo")
+        for tol in horn_tolerances:
+            if not isfinite(tol):
+                raise ValueError(f"--horn-tolerances value {tol:g} must be finite")
+            radius = nominal["pad_radius"] + tol
+            if not isfinite(radius) or radius <= 0:
+                raise ValueError(
+                    f"--horn-tolerances value {tol:g} gives non-positive or non-finite effective radius"
+                )
+        for thickness in tape_thicknesses:
+            if not isfinite(thickness) or thickness < 0:
+                raise ValueError(
+                    f"--tape-thicknesses value {thickness:g} must be finite and >= 0"
+                )
+            if not isfinite(nominal["shaft_y"] + (thickness - NOMINAL_TAPE_THICKNESS)):
+                raise ValueError(f"shaft_y overflows at tape thickness {thickness:g}")
+        extra_axes = (
+            ("Horn length tolerance (mm)", min(horn_tolerances), max(horn_tolerances)),
+            ("Adhesive tape thickness (mm)", min(tape_thicknesses), max(tape_thicknesses)),
+        )
     target_y = front_y(nominal, TUNED_SWING_MIN)
     tilt = max(PAD_TILTS)
     axes = (
@@ -1171,44 +1225,127 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *, corr
           "plate protrusion and rest-angle error still contribute to required swing.")
     print_monte_carlo_summary(mitigated)
 
+    if correlations is not None:
+        table_rows = []
+        for raw_corr in correlations:
+            corr = 0.0 if raw_corr == 0 else raw_corr
+            swings = [
+                combined_reach(nominal, target_y, *inputs, cancel_seating=False)["req_swing"]
+                for inputs in monte_carlo_draws(axes, shaft_tilt_corr=corr)
+            ]
+            draws = len(swings)
+            in_window, unreachable, summary = monte_carlo_summary_stats(swings)
+            table_rows.append((
+                str(corr).removesuffix(".0"),
+                f"{in_window}/{draws} ({in_window / draws:.2%})",
+                f"{unreachable}/{draws}",
+                *map(_fmt_num, summary),
+            ))
+
+        print("\nCorrelated Monte Carlo reach: shaft offset vs pad tilt edge (descriptive analysis).")
+        print("Stated correlations are illustrative analysis inputs, not measurements.")
+        print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws per correlation using the same "
+              "base uniform draws as the independent case above.")
+        print("Shaft offset and pad tilt edge keep their uniform marginals via a Gaussian copula; "
+              "the other four axes stay independent.")
+        print("Correlation 0 uses the base draws unchanged and reproduces the independent case exactly.")
+        print("Positive correlation pairs positive shaft offset (toward the wall) with positive pad "
+              "tilt edge (away from the wall), partially cancelling their wall-normal shifts; "
+              "negative correlation pairs them in the reinforcing direction.")
+        print("Under #216 full seating cancellation, shaft offset is removed at the bracket center, "
+              "so the mitigated distribution above is unchanged across stated shaft-tilt correlations.")
+        print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+              f"(nominal depth at {TUNED_SWING_MIN:g} deg swing); required swing (deg) uses linearly "
+              "interpolated quartiles across reachable draws:")
+        print_table(
+            ("Correlation (input)", f"In {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window",
+             "Unreachable", "Min", "Q1", "Median", "Q3", "Max"),
+            table_rows,
+        )
+
+    if not include_tolerances:
+        return
+
+    extended_axes = axes + extra_axes
+    ext_baseline, ext_mitigated = [], []
+    for inputs in monte_carlo_draws(axes, extra_axes=extra_axes):
+        shaft, foam, felt, tilt_edge, plate, rest, horn_tol, tape = inputs
+        tape_tol = tape - NOMINAL_TAPE_THICKNESS
+        for cancel_seating, swings in ((False, ext_baseline), (True, ext_mitigated)):
+            row = combined_reach(
+                nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest,
+                horn_tol, tape_tol, cancel_seating=cancel_seating,
+            )
+            swings.append(row["req_swing"])
+
+    print("\nExtended Monte Carlo reach with horn length (#416) and tape thickness (#424) tolerances "
+          "(descriptive analysis).")
+    print("Horn length and adhesive tape thickness ranges are stated analysis inputs, not measurements.")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws using the same six-axis base uniform "
+          "draws above plus independent uniform draws for the two tolerance axes.")
+    print("Analysis inputs across all eight axes:")
+    print_table(("Axis", "Minimum", "Maximum"),
+                [(label, _fmt_bound(low), _fmt_bound(high)) for label, low, high in extended_axes])
+    print(f"\nHorn length tolerance shifts effective pad_radius around nominal {nominal['pad_radius']:g} mm "
+          "for both spokes (#416). Adhesive tape thickness contributes its deviation from the nominal "
+          f"{NOMINAL_TAPE_THICKNESS:g} mm foam tape case (tape - {NOMINAL_TAPE_THICKNESS:g} mm) to shaft_y "
+          "alongside the foam axis (#424). Holding horn length tolerance at 0 mm and tape thickness at "
+          f"{NOMINAL_TAPE_THICKNESS:g} mm reproduces the six-axis distribution above.")
+    print("Positive pad tilt edge adds to shaft distance. Print offset and torque are nominal; "
+          "the model uses no seating cancellation.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {TUNED_SWING_MIN:g} deg swing).")
+    print_monte_carlo_summary(ext_baseline)
+
+    print("\nMitigated extended Monte Carlo reach with #216 bracket seating cancellation (same draws).")
+    print("Full seating cancellation removes the shaft offset, foam thickness and adhesive tape thickness "
+          "tolerance displacement at the bracket center, with nominal print offset. Felt compression, "
+          "pad tilt, plate protrusion, rest-angle error and horn length tolerance still contribute to "
+          "required swing.")
+    print_monte_carlo_summary(ext_mitigated)
+
     if correlations is None:
         return
 
-    table_rows = []
+    ext_corr_rows = []
     for raw_corr in correlations:
         corr = 0.0 if raw_corr == 0 else raw_corr
         swings = [
-            combined_reach(nominal, target_y, *inputs, cancel_seating=False)["req_swing"]
-            for inputs in monte_carlo_draws(axes, shaft_tilt_corr=corr)
+            combined_reach(
+                nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest,
+                horn_tol, tape - NOMINAL_TAPE_THICKNESS, cancel_seating=False,
+            )["req_swing"]
+            for shaft, foam, felt, tilt_edge, plate, rest, horn_tol, tape in monte_carlo_draws(
+                axes, shaft_tilt_corr=corr, extra_axes=extra_axes,
+            )
         ]
         draws = len(swings)
         in_window, unreachable, summary = monte_carlo_summary_stats(swings)
-        table_rows.append((
+        ext_corr_rows.append((
             str(corr).removesuffix(".0"),
             f"{in_window}/{draws} ({in_window / draws:.2%})",
             f"{unreachable}/{draws}",
             *map(_fmt_num, summary),
         ))
 
-    print("\nCorrelated Monte Carlo reach: shaft offset vs pad tilt edge (descriptive analysis).")
+    print("\nCorrelated extended Monte Carlo reach: shaft offset vs pad tilt edge "
+          "(descriptive analysis).")
     print("Stated correlations are illustrative analysis inputs, not measurements.")
     print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws per correlation using the same "
-          "base uniform draws as the independent case above.")
-    print("Shaft offset and pad tilt edge keep their uniform marginals via a Gaussian copula; "
-          "the other four axes stay independent.")
-    print("Correlation 0 uses the base draws unchanged and reproduces the independent case exactly.")
-    print("Positive correlation pairs positive shaft offset (toward the wall) with positive pad "
-          "tilt edge (away from the wall), partially cancelling their wall-normal shifts; "
-          "negative correlation pairs them in the reinforcing direction.")
+          "eight-axis base draws above (Gaussian copula on shaft offset and pad tilt edge; "
+          "the other six axes stay independent).")
+    print("Correlation 0 uses the base draws unchanged and reproduces the extended independent "
+          "case above exactly.")
     print("Under #216 full seating cancellation, shaft offset is removed at the bracket center, "
-          "so the mitigated distribution above is unchanged across stated shaft-tilt correlations.")
+          "so the mitigated extended distribution above is unchanged across stated shaft-tilt "
+          "correlations.")
     print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
           f"(nominal depth at {TUNED_SWING_MIN:g} deg swing); required swing (deg) uses linearly "
           "interpolated quartiles across reachable draws:")
     print_table(
         ("Correlation (input)", f"In {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window",
          "Unreachable", "Min", "Q1", "Median", "Q3", "Max"),
-        table_rows,
+        ext_corr_rows,
     )
 
 
@@ -1651,6 +1788,9 @@ def main(argv=None):
     parser.add_argument("--shaft-tilt-correlations", default=None,
                         help="comma-separated shaft-offset/pad-tilt correlation analysis inputs from -1 to 1 "
                              f"for --monte-carlo (default {DEFAULT_SHAFT_TILT_CORRELATIONS})")
+    parser.add_argument("--tolerance-axes", action="store_true",
+                        help="append extended --monte-carlo results adding #416 horn length and "
+                             "#424 tape thickness tolerance axes")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
@@ -1659,9 +1799,12 @@ def main(argv=None):
         parser.exit(2, "INVALID: --correlated-draws requires --monte-carlo\n")
     if args.shaft_tilt_correlations is not None and not args.monte_carlo:
         parser.exit(2, "INVALID: --shaft-tilt-correlations requires --monte-carlo\n")
+    if args.tolerance_axes and not args.monte_carlo:
+        parser.exit(2, "INVALID: --tolerance-axes requires --monte-carlo\n")
     if args.monte_carlo and any(
         value is not None and value is not False for name, value in vars(args).items()
-        if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations")
+        if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations",
+                        "tolerance_axes", "horn_tolerances", "tape_thicknesses")
     ):
         parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
@@ -1691,8 +1834,8 @@ def main(argv=None):
         if name not in ("horn_tolerance_sweep", "swing", "horn_tolerances")
     ):
         parser.exit(2, "INVALID: --horn-tolerance-sweep is a standalone study mode\n")
-    if args.horn_tolerances is not None and not args.horn_tolerance_sweep:
-        parser.exit(2, "INVALID: --horn-tolerances requires --horn-tolerance-sweep\n")
+    if args.horn_tolerances is not None and not (args.horn_tolerance_sweep or args.monte_carlo):
+        parser.exit(2, "INVALID: --horn-tolerances requires --horn-tolerance-sweep or --monte-carlo\n")
     if args.vertical_offset_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("vertical_offset_sweep", "swing", "vertical_offsets")
@@ -1724,8 +1867,8 @@ def main(argv=None):
         if name not in ("tape_tolerance_sweep", "swing", "tape_thicknesses")
     ):
         parser.exit(2, "INVALID: --tape-tolerance-sweep is a standalone study mode\n")
-    if args.tape_thicknesses is not None and not args.tape_tolerance_sweep:
-        parser.exit(2, "INVALID: --tape-thicknesses requires --tape-tolerance-sweep\n")
+    if args.tape_thicknesses is not None and not (args.tape_tolerance_sweep or args.monte_carlo):
+        parser.exit(2, "INVALID: --tape-thicknesses requires --tape-tolerance-sweep or --monte-carlo\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1966,8 +2109,24 @@ def main(argv=None):
                          else args.shaft_tilt_correlations),
                         "--shaft-tilt-correlations", parser, minimum=-1, maximum=1,
                     )
+                horn_tolerances = None
+                tape_thicknesses = None
+                if (args.tolerance_axes or args.horn_tolerances is not None
+                        or args.tape_thicknesses is not None):
+                    horn_tolerances = parse_number_list(
+                        (DEFAULT_HORN_TOLERANCES if args.horn_tolerances is None
+                         else args.horn_tolerances),
+                        "--horn-tolerances", parser,
+                    )
+                    tape_thicknesses = parse_number_list(
+                        (DEFAULT_TAPE_THICKNESSES if args.tape_thicknesses is None
+                         else args.tape_thicknesses),
+                        "--tape-thicknesses", parser, allow_negative=False,
+                    )
                 print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets,
-                                  correlations=correlations)
+                                  correlations=correlations,
+                                  horn_tolerances=horn_tolerances,
+                                  tape_thicknesses=tape_thicknesses)
             else:
                 print_worst_corner(nominal, shaft_offsets, foam_tapes, plate_offsets,
                                    axis_ranking=args.axis_ranking)

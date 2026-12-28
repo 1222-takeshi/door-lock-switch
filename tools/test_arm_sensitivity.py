@@ -687,6 +687,229 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertIn("INVALID", out.stderr)
                 self.assertEqual(out.stdout, "")
 
+    def test_monte_carlo_tolerance_axes_reproducible_and_preserves_baseline(self):
+        independent = run("--monte-carlo")
+        extended = run("--monte-carlo", "--tolerance-axes")
+        self.assertEqual(independent.returncode, 0, independent.stderr)
+        self.assertEqual(extended.returncode, 0, extended.stderr)
+        self.assertEqual(run("--monte-carlo", "--tolerance-axes").stdout, extended.stdout)
+        self.assertEqual(
+            run(
+                "--monte-carlo",
+                "--horn-tolerances", "-0.5,-0.25,0,0.25,0.5",
+                "--tape-thicknesses", "0.8,0.9,1,1.1,1.2",
+            ).stdout,
+            extended.stdout,
+        )
+        self.assertTrue(extended.stdout.startswith(independent.stdout))
+        section = extended.stdout[len(independent.stdout):]
+        self.assertIn("descriptive analysis", section)
+        self.assertIn("analysis inputs, not measurements", section)
+        self.assertIn("#416", section)
+        self.assertIn("#424", section)
+        self.assertIn("#216", section)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, extended.stdout)
+        ext_unmitigated, heading, ext_mitigated = section.partition(
+            "\nMitigated extended Monte Carlo reach"
+        )
+        self.assertTrue(heading)
+        self.assertIn("Seed 351, 10000 draws", ext_unmitigated)
+        self.assertIn("Inside the 11-15 deg tuning window: 2922/10000 draws (29.22%)", ext_unmitigated)
+        self.assertIn("Unreachable target: 1/10000 draws", ext_unmitigated)
+        self.assertEqual(parse_sweep_table(ext_unmitigated), [
+            ["Axis", "Minimum", "Maximum"],
+            ["Shaft offset (mm)", "-1", "1"],
+            ["Foam thickness (mm)", "0", "1"],
+            ["Remaining felt after compression (mm)", "1", "2"],
+            ["Pad tilt edge (deg)", "-1", "1"],
+            ["Plate protrusion offset (mm)", "-1", "1"],
+            ["Upper rest-angle error (deg)", "-3", "3"],
+            ["Horn length tolerance (mm)", "-0.5", "0.5"],
+            ["Adhesive tape thickness (mm)", "0.8", "1.2"],
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["0.75", "11.85", "15.13", "18.69", "39.83"],
+        ])
+        self.assertIn("Inside the 11-15 deg tuning window: 3888/10000 draws (38.88%)", ext_mitigated)
+        self.assertIn("Unreachable target: 0/10000 draws", ext_mitigated)
+        self.assertEqual(parse_sweep_table(ext_mitigated), [
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["1.83", "10.38", "12.98", "15.67", "28.48"],
+        ])
+
+    def test_monte_carlo_tolerance_axes_at_nominal_matches_existing_distribution(self):
+        independent = run("--monte-carlo")
+        nominal_ext = run("--monte-carlo", "--horn-tolerances", "-0", "--tape-thicknesses", "1")
+        self.assertEqual(independent.returncode, 0, independent.stderr)
+        self.assertEqual(nominal_ext.returncode, 0, nominal_ext.stderr)
+        self.assertEqual(
+            run("--monte-carlo", "--tolerance-axes", "--horn-tolerances", "0", "--tape-thicknesses", "1").stdout,
+            nominal_ext.stdout,
+        )
+        base_unmit, _, base_mit = independent.stdout.partition("\nMitigated Monte Carlo reach")
+        ext_section = nominal_ext.stdout[len(independent.stdout):]
+        ext_unmit, _, ext_mit = ext_section.partition("\nMitigated extended Monte Carlo reach")
+        self.assertIn("Inside the 11-15 deg tuning window: 3035/10000 draws (30.35%)", ext_unmit)
+        self.assertIn("Unreachable target: 0/10000 draws", ext_unmit)
+        self.assertEqual(parse_sweep_table(ext_unmit)[-2:], parse_sweep_table(base_unmit)[-2:])
+        self.assertEqual(parse_sweep_table(ext_unmit)[7:9], [
+            ["Horn length tolerance (mm)", "0", "0"],
+            ["Adhesive tape thickness (mm)", "1", "1"],
+        ])
+        self.assertIn("Inside the 11-15 deg tuning window: 3973/10000 draws (39.73%)", ext_mit)
+        self.assertIn("Unreachable target: 0/10000 draws", ext_mit)
+        self.assertEqual(parse_sweep_table(ext_mit), parse_sweep_table(base_mit))
+
+        # Varying tape thickness alone changes unmitigated reach, while #216 cancels it.
+        tape_only = run("--monte-carlo", "--horn-tolerances", "0")
+        self.assertEqual(tape_only.returncode, 0, tape_only.stderr)
+        tape_unmit, _, tape_mit = tape_only.stdout[len(independent.stdout):].partition(
+            "\nMitigated extended Monte Carlo reach"
+        )
+        self.assertNotEqual(parse_sweep_table(tape_unmit)[-1], parse_sweep_table(base_unmit)[-1])
+        self.assertIn("Inside the 11-15 deg tuning window: 3973/10000 draws (39.73%)", tape_mit)
+        self.assertEqual(parse_sweep_table(tape_mit), parse_sweep_table(base_mit))
+
+        # Varying horn tolerance alone changes both unmitigated and #216 mitigated reach,
+        # and gives the same #216 mitigated distribution as the full 8-axis study.
+        horn_only = run("--monte-carlo", "--tape-thicknesses", "1")
+        self.assertEqual(horn_only.returncode, 0, horn_only.stderr)
+        _, _, horn_mit = horn_only.stdout[len(independent.stdout):].partition(
+            "\nMitigated extended Monte Carlo reach"
+        )
+        self.assertIn("Inside the 11-15 deg tuning window: 3888/10000 draws (38.88%)", horn_mit)
+        self.assertEqual(parse_sweep_table(horn_mit), [
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["1.83", "10.38", "12.98", "15.67", "28.48"],
+        ])
+
+    def test_monte_carlo_tolerance_axes_combines_with_correlated_draws(self):
+        correlated = run("--monte-carlo", "--correlated-draws")
+        combined = run("--monte-carlo", "--correlated-draws", "--tolerance-axes")
+        self.assertEqual(correlated.returncode, 0, correlated.stderr)
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        self.assertTrue(combined.stdout.startswith(correlated.stdout))
+        _, heading, corr_ext = combined.stdout.partition("\nCorrelated extended Monte Carlo reach")
+        self.assertTrue(heading)
+        header, *rows = parse_sweep_table(corr_ext)
+        self.assertEqual(header, [
+            "Correlation (input)", "In 11-15 deg window", "Unreachable",
+            "Min", "Q1", "Median", "Q3", "Max",
+        ])
+        self.assertEqual(rows, [
+            ["0", "2922/10000 (29.22%)", "1/10000", "0.75", "11.85", "15.13", "18.69", "39.83"],
+            ["0.5", "3155/10000 (31.55%)", "0/10000", "1.81", "12.19", "15.15", "18.24", "35.72"],
+            ["0.9", "3388/10000 (33.88%)", "0/10000", "3.67", "12.45", "15.16", "17.99", "30.14"],
+        ])
+        # Holding both tolerance axes at nominal reproduces the 6-axis correlated table exactly.
+        nominal_corr = run(
+            "--monte-carlo", "--correlated-draws",
+            "--horn-tolerances", "0", "--tape-thicknesses", "1",
+        )
+        self.assertEqual(nominal_corr.returncode, 0, nominal_corr.stderr)
+        base_corr = correlated.stdout.split("\nCorrelated Monte Carlo reach", 1)[1]
+        nom_corr_ext = nominal_corr.stdout.split("\nCorrelated extended Monte Carlo reach", 1)[1]
+        self.assertEqual(parse_sweep_table(nom_corr_ext), parse_sweep_table(base_corr))
+
+    def test_monte_carlo_tolerance_axes_draws_and_validation(self):
+        mod = load_module()
+        nominal = mod.read_inputs(sweep=False, pad_tilt=True)
+        target_y = mod.front_y(nominal, mod.TUNED_SWING_MIN)
+        tilt = max(mod.PAD_TILTS)
+        axes = (
+            ("Shaft offset (mm)", -1.0, 1.0),
+            ("Foam thickness (mm)", 0.0, 1.0),
+            ("Remaining felt after compression (mm)", min(mod.COMPRESSED_FELT_THICKNESSES), nominal["felt"]),
+            ("Pad tilt edge (deg)", -tilt, tilt),
+            ("Plate protrusion offset (mm)", -1.0, 1.0),
+            ("Upper rest-angle error (deg)", min(mod.SEATING_ERRORS), max(mod.SEATING_ERRORS)),
+        )
+        extra_axes = (
+            ("Horn length tolerance (mm)", -0.5, 0.5),
+            ("Adhesive tape thickness (mm)", 0.8, 1.2),
+        )
+        base_draws = mod.monte_carlo_draws(axes)
+        ext_draws = mod.monte_carlo_draws(axes, extra_axes=extra_axes)
+        self.assertEqual(len(ext_draws), len(base_draws))
+        # First six axes remain bit-for-bit identical to the 6-axis base draws.
+        self.assertEqual([row[:6] for row in ext_draws], base_draws)
+        horns = [row[6] for row in ext_draws]
+        tapes = [row[7] for row in ext_draws]
+        self.assertTrue(all(-0.5 <= value <= 0.5 for value in horns))
+        self.assertTrue(all(0.8 <= value <= 1.2 for value in tapes))
+        self.assertAlmostEqual(mean(horns), 0.0, delta=0.02)
+        self.assertAlmostEqual(stdev(horns), 0.5 / sqrt(3.0), delta=0.02)
+        self.assertAlmostEqual(mean(tapes), 1.0, delta=0.01)
+        self.assertAlmostEqual(stdev(tapes), 0.2 / sqrt(3.0), delta=0.01)
+        # Nominal extra axes reproduce every draw's required swing bit-for-bit.
+        nominal_draws = mod.monte_carlo_draws(
+            axes,
+            extra_axes=(("Horn length tolerance (mm)", 0.0, 0.0), ("Adhesive tape thickness (mm)", 1.0, 1.0)),
+        )
+        for cancel_seating in (False, True):
+            base_swings = [
+                mod.combined_reach(nominal, target_y, *inputs, cancel_seating=cancel_seating)["req_swing"]
+                for inputs in base_draws
+            ]
+            nom_swings = [
+                mod.combined_reach(
+                    nominal, target_y, *inputs[:6], inputs[6], inputs[7] - mod.NOMINAL_TAPE_THICKNESS,
+                    cancel_seating=cancel_seating,
+                )["req_swing"]
+                for inputs in nominal_draws
+            ]
+            self.assertEqual(nom_swings, base_swings)
+        # Direct validation of invalid inputs.
+        for kwargs in (
+            {"horn_tolerances": ()},
+            {"tape_thicknesses": ()},
+            {"horn_tolerances": (-26.0, 0.0)},
+            {"horn_tolerances": (float("nan"),)},
+            {"tape_thicknesses": (-0.1, 1.0)},
+            {"tape_thicknesses": (float("inf"),)},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    mod.print_monte_carlo(nominal, (-1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), **kwargs)
+        with self.assertRaises(ValueError):
+            mod.print_monte_carlo(
+                dict(nominal, shaft_y=1e308), (-1.0, 1.0), (0.0, 1.0), (-1.0, 1.0),
+                horn_tolerances=(0.0,), tape_thicknesses=(1e308,),
+            )
+
+    def test_monte_carlo_tolerance_axes_rejects_invalid_inputs(self):
+        cases = [
+            ("--tolerance-axes",),
+            ("--tolerance-axes", "--sweep"),
+            ("--tolerance-axes", "--worst-corner"),
+            ("--tolerance-axes", "--horn-tolerance-sweep"),
+            ("--tolerance-axes", "--tape-tolerance-sweep"),
+            ("--monte-carlo", "--tolerance-axes", "--worst-corner"),
+            ("--monte-carlo", "--tolerance-axes", "--sweep"),
+            ("--monte-carlo", "--tolerance-axes", "--swing", "12"),
+            ("--monte-carlo", "--tolerance-axes", "--foam-tapes", "0"),
+            ("--monte-carlo", "--tolerance-axes", "--horn-tolerance-sweep"),
+            ("--monte-carlo", "--tolerance-axes", "--tape-tolerance-sweep"),
+            ("--monte-carlo", "--horn-tolerances", "0", "--swing", "12"),
+            ("--monte-carlo", "--tape-thicknesses", "1", "--swing", "12"),
+            ("--monte-carlo", "--horn-tolerances", "0", "--foam-tapes", "0"),
+            ("--monte-carlo", "--tape-thicknesses", "1", "--foam-tapes", "0"),
+        ]
+        cases.extend(
+            ("--monte-carlo", "--horn-tolerances", value)
+            for value in ("", "0,", "nan", "inf", "-inf", "1e999", "abc", "-26", "-30", "0,-26")
+        )
+        cases.extend(
+            ("--monte-carlo", "--tape-thicknesses", value)
+            for value in ("", "1,", "-0.1", "-0.1,1", "nan", "inf", "-inf", "1e999", "1e-999", "abc")
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
     def test_documented_nominals(self):
         out = run()
         self.assertEqual(out.returncode, 0, out.stderr)
