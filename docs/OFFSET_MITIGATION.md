@@ -468,6 +468,56 @@ rest clearance to both modeled faces. At 0 and +1 mm shaft-offset delta,
 that pad is already past the press target at rest, shown as negative swing.
 The other pad requires 21.64–29.57° across the same three shaft offsets.
 
+## Horn spline tooth count (Issue #456)
+
+```sh
+python3 tools/arm_sensitivity.py --spline-teeth-sweep
+```
+
+The 20-, 25- and 30-tooth horn splines are stated analysis inputs bracketing
+the [`#266` 25-tooth 9 g servo-class assumption](#horn-spline-seating-and-shaft-offset-issue-266),
+not measurements. This sweep evaluates a one-tooth seating error in either
+direction at nominal arm and bracket geometry (`shaft_y` 37 mm, `spoke_angle`
+45°, `pad_radius` 26 mm, `pad_r` 5 mm, felt 2 mm, zero shaft, foam and print
+offsets, and nominal torque).
+
+Each tooth count sets the angular step per tooth to `360° / teeth` (18.00° at
+20 teeth, 14.40° at 25 teeth and 12.00° at 30 teeth). As in `#266`, a `+1`
+tooth seating offset adds one step to the upper spoke's angle from the
+wall-pointing direction and subtracts one step from the lower spoke's angle,
+rotating the upper pad away from the wall and the lower pad toward it; `−1`
+tooth swaps the two pads (the physical upper/lower direction depends on horn
+mounting). First touch is at each pad's out-tilted half, and required swing
+targets the nominal 1.75 mm press depth from the 11° reference swing,
+measured from the seated rest position toward the wall.
+
+| Teeth input | Step (deg) | Horn seating (teeth) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 18.00 | −1 | −2.17 | −3.37 | −13.40 | −7.00 | 9.20 | 8.00 | 22.60 | 29.00 |
+| 20 | 18.00 | +1 | 9.20 | 8.00 | 22.60 | 29.00 | −2.17 | −3.37 | −13.40 | −7.00 |
+| 25 | 14.40 | −1 | −1.38 | −2.58 | −9.80 | −3.40 | 7.76 | 6.56 | 19.00 | 25.40 |
+| 25 | 14.40 | +1 | 7.76 | 6.56 | 19.00 | 25.40 | −1.38 | −2.58 | −9.80 | −3.40 |
+| 30 | 12.00 | −1 | −0.81 | −2.01 | −7.40 | −1.00 | 6.84 | 5.64 | 16.60 | 23.00 |
+| 30 | 12.00 | +1 | 6.84 | 5.64 | 16.60 | 23.00 | −0.81 | −2.01 | −7.40 | −1.00 |
+
+At 25 teeth (14.40° per tooth), both `−1` and `+1` tooth rows match the
+existing `#266` `--spline-offset-sweep` rest clearances and required swings
+at zero shaft offset (`−1.38 mm` flat, `−2.58 mm` out-tilted and `−3.40°`
+required swing on the closer pad; `7.76 mm` flat, `6.56 mm` out-tilted and
+`25.40°` required swing on the farther pad), with first touch at `−9.80°` and
+`19.00°`. Across 20–30 teeth, the pad rotated toward the wall keeps negative
+rest clearance to both faces (`−2.17` to `−0.81 mm` flat, `−3.37` to
+`−2.01 mm` out-tilted), negative first touch (`−13.40°` to `−7.40°`), and
+negative required swing (`−7.00°` to `−1.00°`, already past the 1.75 mm press
+target at rest). The pad rotated away from the wall spans `6.84–9.20 mm` flat
+rest clearance, `5.64–8.00 mm` out-tilted rest clearance, `16.60°–22.60°`
+first touch and `23.00°–29.00°` required swing — remaining above the existing
+11–15° tuning window throughout the sweep. Use `--spline-teeth COUNT,...` to
+supply other positive integer tooth counts (keeping both spokes on the
+modelled 0–180° cosine branch, i.e. at least 8 teeth at nominal `spoke_angle`
+45°) and `--swing DEG` to change the nominal press-depth target (past nominal
+first touch up to the nominal spoke angle).
+
 ## Adhesive pad tilt and seating offset (Issue #254)
 
 ```sh
