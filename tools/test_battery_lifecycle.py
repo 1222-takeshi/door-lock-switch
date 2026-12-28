@@ -3295,6 +3295,452 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_notification_cadences=(bad,),
                     )
 
+    def test_cli_profile_compare_held_button_default_and_without_flag_reproduce_existing_outputs(self):
+        # Omitting or stating only 0 reproduces the default comparison output byte-identically.
+        for base_args, zero_flags in (
+            (("--profile-compare",),
+             (("--compare-held-button-drain", "0"), ("--compare-held-button-drain", "0.0"),
+              ("--compare-held-button-drain", "0", "--compare-held-button-drain", "0.0"))),
+            (("--profile-compare", "--light-presses", "4"),
+             (("--compare-held-button-drain", "0"), ("--compare-held-button-drain", "0.0"))),
+            (("--profile-compare", "--compare-usage-pattern", "moderate"),
+             (("--compare-held-button-drain", "0"),)),
+            (("--profile-compare", "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+              "--compare-sleep-ma", "0.2", "--compare-divider-drain",
+              "--compare-temperature", "winter", "--compare-start-charge-pct", "90",
+              "--compare-notification-cadence", "4",
+              "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+             (("--compare-held-button-drain", "0"), ("--compare-held-button-drain", "0.0"))),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for held_flags in zero_flags:
+                with self.subTest(base_args=base_args, held_flags=held_flags):
+                    repeated = run_cli(*base_args, *held_flags)
+                    self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                    self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or zero-only compare_held_button_cycles match default calls.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_usage_patterns": ("moderate",)},
+            {"compare_start_charge_pcts": (Decimal(90),)},
+            {"compare_divider_drain_ma": (Decimal("0.05"),)},
+            {"compare_notification_cadences": (Decimal(4),)},
+            {
+                "compare_sleep_ma": (Decimal("0.2"),),
+                "compare_temperatures": ("winter",),
+                "compare_usage_patterns": ("moderate",),
+                "compare_start_charge_pcts": (Decimal(90),),
+                "compare_divider_drain_ma": (Decimal("0.05"),),
+                "compare_notification_cadences": (Decimal(4),),
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                for zero_arg in ((), (Decimal(0),), (Decimal(0), Decimal("0.0"))):
+                    self.assertEqual(
+                        bl._format_profile_comparison(
+                            scenarios, self.constants, profiles, derating,
+                            compare_held_button_cycles=zero_arg, **kwargs,
+                        ),
+                        default_text,
+                    )
+
+        # Without --profile-compare, --compare-held-button-drain leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+            ("--sleep-ma", "0.2", "--held-button-drain"),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for extra in (
+                ("--compare-held-button-drain", "10"),
+                ("--compare-held-button-drain", "10", "--compare-held-button-drain", "60"),
+            ):
+                with self.subTest(without_compare=base_args, extra=extra):
+                    with_held = run_cli(*base_args, *extra)
+                    self.assertEqual(with_held.returncode, 0, with_held.stderr)
+                    self.assertEqual(with_held.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_held_button_compares_stated_drains_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        compared = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-held-button-drain", "60",
+            "--compare-held-button-drain", "10",
+            "--compare-held-button-drain", "10.0",
+            "--compare-held-button-drain", "0",
+        )
+        self.assertEqual(main_only.returncode, 0, main_only.stderr)
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+
+        report, combined = compared.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn(
+            "Held-button drains compared (extra light-press wake cycles/day, limitation #117): "
+            "0/day (baseline), 10/day, 60/day.",
+            table,
+        )
+        self.assertIn(
+            "Each assumed extra wake cycle adds 0.4 mAh from the placeholder light-press cost "
+            "on top of each baseline scenario's light presses/day.",
+            table,
+        )
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, notify 0/day on Low/Replace, lock 0/day, "
+            "and the compared held-button drains plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs.",
+            crossover,
+        )
+        self.assertIn(
+            "Each row adds the stated extra held-button wake cycles/day on top of the swept light presses/day.",
+            crossover,
+        )
+        lower = combined.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        got_table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(
+            got_table_rows[0],
+            ["Baseline scenario", "Extra light-press wake cycles/day", "Extra drain (mAh/day)",
+             "Temperature", "Alkaline AA x4", "NiMH AA x5"],
+        )
+        self.assertEqual(
+            got_cross_rows[0],
+            [
+                "Extra light-press wake cycles/day", "Temperature",
+                "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+                "Equal (presses/day)", "Crossover (presses/day)",
+            ],
+        )
+        self.assertEqual(len(got_table_rows), 1 + 3 * 3)
+        self.assertEqual(len(got_cross_rows), 1 + 3 * 3)
+        self.assertEqual(
+            [(row[1], row[2]) for row in got_table_rows[1::3]],
+            [("0", "0"), ("10", "4"), ("60", "24")],
+        )
+
+        # Cross-check every compared held-button drain row against standalone --light-presses (4 + extra).
+        for index, extra in enumerate((0, 10, 60)):
+            standalone_args = (
+                "--profile", "alkaline", "--light-presses", str(4 + extra), "--sleep-ma", "0.2",
+                "--alkaline-self-discharge-pct-per-month", "0.25",
+                "--nimh-self-discharge-pct-per-month", "1.25",
+                "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+                "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+                "--profile-compare",
+            )
+            standalone = run_cli(*standalone_args)
+            self.assertEqual(standalone.returncode, 0, standalone.stderr)
+            _, st_combined = standalone.stdout.split("\nBattery profile comparison", 1)
+            st_table, st_cross = st_combined.split("\n\nProfile crossover summary", 1)
+            st_table_rows = [line.strip().split(" | ") for line in st_table.splitlines() if " | " in line][1:]
+            slice_table = got_table_rows[1 + 3 * index:1 + 3 * (index + 1)]
+            for got, expected in zip(slice_table, st_table_rows):
+                self.assertEqual([got[0], got[3], got[4], got[5]], expected)
+            if extra == 0:
+                st_cross_rows = [line.strip().split(" | ") for line in st_cross.splitlines() if " | " in line][1:]
+                for got, expected in zip(got_cross_rows[1:4], st_cross_rows):
+                    self.assertEqual(got[1:], expected)
+
+        # Verify crossover shifts by the exact extra wake cycle count at Winter (0 C).
+        shifted = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-temperature", "winter",
+            "--compare-held-button-drain", "5",
+            "--compare-held-button-drain", "10",
+        )
+        self.assertEqual(shifted.returncode, 0, shifted.stderr)
+        _, sh_cross = shifted.stdout.split("\n\nProfile crossover summary", 1)
+        sh_cross_rows = [line.strip().split(" | ") for line in sh_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(sh_cross_rows, [
+            ["0", "Winter (0 °C)", "0–5", "10–100", "6–9", "10 (equal at 6–9)"],
+            ["5", "Winter (0 °C)", "0", "5–100", "1–4", "5 (equal at 1–4)"],
+            ["10", "Winter (0 °C)", "none", "0–100", "none", "none"],
+        ])
+
+        # Cross-check built-in moderate usage + #284 inputs (0, 10, 60) against --held-button-drain.
+        held_284 = run_cli("--held-button-drain")
+        cmp_284 = run_cli(
+            "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-temperature", "nominal",
+            "--compare-held-button-drain", "10",
+            "--compare-held-button-drain", "60",
+        )
+        self.assertEqual(held_284.returncode, 0, held_284.stderr)
+        self.assertEqual(cmp_284.returncode, 0, cmp_284.stderr)
+        _, table_284 = held_284.stdout.split("\nHeld-button drain", 1)
+        rows_284 = [line.strip().split(" | ") for line in table_284.splitlines() if " | " in line][1:]
+        _, cmp_284_body = cmp_284.stdout.split("\nBattery profile comparison", 1)
+        cmp_284_tbl, _ = cmp_284_body.split("\n\nProfile crossover summary", 1)
+        cmp_284_rows = [line.strip().split(" | ") for line in cmp_284_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(cmp_284_rows), len(rows_284))
+        for got, ref in zip(cmp_284_rows, rows_284):
+            self.assertEqual(got[1], ref[0])
+            self.assertEqual(got[2], ref[1])
+            self.assertEqual(got[4], ref[2])
+            self.assertEqual(got[5], ref[3])
+
+    def test_cli_profile_compare_held_button_combines_with_all_compare_options_unbounded_and_parsed_costs(self):
+        # Exact docs/POWER_BUDGET.md example combining all seven --compare-* options.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        six_flags = (
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-divider-drain", "--compare-divider-drain-ma", "0.05",
+            "--compare-temperature", "winter",
+            "--compare-start-charge-pct", "90",
+            "--compare-notification-cadence", "1", "--compare-notification-cadence", "4",
+        )
+        without_held = run_cli(*base_args, *six_flags)
+        combined_cmp = run_cli(
+            *base_args, *six_flags,
+            "--compare-held-button-drain", "10",
+            "--compare-held-button-drain", "60",
+        )
+        self.assertEqual(without_held.returncode, 0, without_held.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Baseline usage patterns compared: Moderate use (4 presses/day, notify off), "
+            "Heavy use (10 presses/day, notify off).",
+            table,
+        )
+        self.assertIn(
+            "Held-button drains compared (extra light-press wake cycles/day, limitation #117): "
+            "0/day (baseline), 10/day, 60/day.",
+            table,
+        )
+        self.assertIn("Temperature compared: Winter (0 °C).", table)
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, lock 0/day, "
+            "and the compared sleep currents, divider drains, starting charges, notification cadences "
+            "and held-button drains plus the report's self-discharge and temperature derating inputs "
+            "at the compared temperature.",
+            crossover,
+        )
+
+        table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(table_rows[0], [
+            "Baseline scenario", "Board sleep input (mA)", "Divider drain (mA)",
+            "Total standing drain incl. divider (mAh/day)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
+            "Extra light-press wake cycles/day", "Extra drain (mAh/day)",
+            "Temperature", "Alkaline AA x4", "NiMH AA x5",
+        ])
+        self.assertEqual(cross_rows[0], [
+            "Board sleep input (mA)", "Divider drain (mA)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Extra light-press wake cycles/day",
+            "Temperature",
+            "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+            "Equal (presses/day)", "Crossover (presses/day)",
+        ])
+        self.assertEqual(len(table_rows), 1 + 2 * 3 * 3 * 2 * 3 * 3)
+        self.assertEqual(len(cross_rows), 1 + 3 * 3 * 2 * 3 * 3)
+
+        # Every 0-extra-cycle row matches the 6-option run without --compare-held-button-drain identically.
+        _, wh_comb = without_held.stdout.split("\nBattery profile comparison", 1)
+        wh_tbl, wh_cross = wh_comb.split("\n\nProfile crossover summary", 1)
+        wh_tbl_rows = [line.strip().split(" | ") for line in wh_tbl.splitlines() if " | " in line][1:]
+        wh_cross_rows = [line.strip().split(" | ") for line in wh_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [[*r[:7], *r[9:]] for r in table_rows[1:] if r[7] == "0"],
+            wh_tbl_rows,
+        )
+        self.assertEqual(
+            [[*r[:4], *r[5:]] for r in cross_rows[1:] if r[4] == "0"],
+            wh_cross_rows,
+        )
+
+        # Pairwise combinations verify crossover prose and headers.
+        sleep_held = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-sleep-ma", "0.2", "--compare-held-button-drain", "10",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(sleep_held.returncode, 0, sleep_held.stderr)
+        self.assertIn(
+            "and the compared sleep currents and held-button drains plus the report's "
+            "divider, self-discharge and temperature derating inputs at the compared temperature.",
+            sleep_held.stdout,
+        )
+        self.assertIn(
+            "Baseline scenario | Sleep input (mA) | Sleep drain (mAh/day) | "
+            "Extra light-press wake cycles/day | Extra drain (mAh/day) | "
+            "Temperature | Alkaline AA x4 | NiMH AA x5",
+            sleep_held.stdout,
+        )
+
+        div_held = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-divider-drain", "--compare-held-button-drain", "10",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(div_held.returncode, 0, div_held.stderr)
+        self.assertIn(
+            "and the compared divider drains and held-button drains plus the report's "
+            "sleep, self-discharge and temperature derating inputs at the compared temperature.",
+            div_held.stdout,
+        )
+
+        start_held = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-start-charge-pct", "90", "--compare-held-button-drain", "10",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(start_held.returncode, 0, start_held.stderr)
+        self.assertIn(
+            "and the compared starting charges and held-button drains plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs at the compared temperature.",
+            start_held.stdout,
+        )
+
+        cad_held = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-notification-cadence", "4", "--compare-held-button-drain", "10",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(cad_held.returncode, 0, cad_held.stderr)
+        self.assertIn(
+            "and the compared notification cadences and held-button drains plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs at the compared temperature.",
+            cad_held.stdout,
+        )
+
+        # Preserves --compare-s abbreviation alongside --compare-held-button-drain.
+        abbrev = run_cli(
+            "--profile-compare", "--compare-s=0.2",
+            "--compare-held-button-drain", "10", "--compare-temperature", "nominal",
+        )
+        full_opt = run_cli(
+            "--profile-compare", "--compare-sleep-ma", "0.2",
+            "--compare-held-button-drain", "10", "--compare-temperature", "nominal",
+        )
+        self.assertEqual(abbrev.returncode, 0, abbrev.stderr)
+        self.assertEqual(abbrev.stdout, full_opt.stdout)
+
+        # Zero base drain stays unbounded at 0 extra cycles and becomes finite at 10 extra cycles.
+        zero_drain = run_cli(
+            "--timer-wakes", "0", "--profile-compare",
+            "--compare-held-button-drain", "10",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(zero_drain.returncode, 0, zero_drain.stderr)
+        _, zd_comb = zero_drain.stdout.split("\nBattery profile comparison", 1)
+        zd_tbl, zd_cross = zd_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Custom scenario | 0 | 0 | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            zd_tbl,
+        )
+        zero_scen = bl.Scenario("Custom scenario", Decimal(10), Decimal(0), Decimal(0))
+        alk_10 = bl.simulate_lifecycle(self.constants.alkaline, zero_scen, self.constants)
+        nimh_10 = bl.simulate_lifecycle(self.constants.nimh, zero_scen, self.constants)
+        self.assertIn(
+            f"Custom scenario | 10 | 4 | Nominal (20–25 °C) | "
+            f"{alk_10.days_to_low} / {alk_10.days_to_replace} | "
+            f"{nimh_10.days_to_low} / {nimh_10.days_to_replace}",
+            zd_tbl,
+        )
+        zd_cross_rows = [line.strip().split(" | ") for line in zd_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(zd_cross_rows, [
+            ["0", "Nominal (20–25 °C)", "1–100", "none", "0", "none"],
+            ["10", "Nominal (20–25 °C)", "0–100", "none", "none", "none"],
+        ])
+
+        # All 10 default scenarios each get 0, 10 and 60 extra cycles across all 3 temperatures.
+        all_sc = run_cli(
+            "--profile-compare",
+            "--compare-held-button-drain", "10",
+            "--compare-held-button-drain", "60",
+        )
+        self.assertEqual(all_sc.returncode, 0, all_sc.stderr)
+        _, all_comb = all_sc.stdout.split("\nBattery profile comparison", 1)
+        all_tbl, _ = all_comb.split("\n\nProfile crossover summary", 1)
+        all_rows = [line.strip().split(" | ") for line in all_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(all_rows), 10 * 3 * 3)
+
+        # Recomputes dynamically from parsed firmware MAH_PER_LIGHT_PUSH constant.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>2.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--compare-usage-pattern", "moderate",
+                "--compare-temperature", "nominal",
+                "--compare-held-button-drain", "10",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        c_mod = replace(self.constants, mah_per_light_push=Decimal("2.0"))
+        _, _, mod_s, _ = bl._usage_pattern_scenarios(c_mod, Decimal(0), Decimal(0))
+        mod_14 = replace(mod_s, light_presses_per_day=mod_s.light_presses_per_day + Decimal(10))
+        alk_held = bl.simulate_lifecycle(c_mod.alkaline, mod_14, c_mod)
+        nimh_held = bl.simulate_lifecycle(c_mod.nimh, mod_14, c_mod)
+        self.assertIn("Each assumed extra wake cycle adds 2 mAh", parsed.stdout)
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 10 | 20 | Nominal (20–25 °C) | "
+            f"{alk_held.days_to_low} / {alk_held.days_to_replace} | "
+            f"{nimh_held.days_to_low} / {nimh_held.days_to_replace}",
+            parsed.stdout,
+        )
+
+    def test_cli_profile_compare_held_button_rejects_invalid_values(self):
+        for bad in ("-1", "-0.1", "abc", "nan", "inf", "-inf", "1e12", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-held-button-drain={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("INVALID: --compare-held-button-drain", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            bl.MAX_CLI_VALUE + 1, True, False, "abc", "", None,
+        ):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_held_button_cycles=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")

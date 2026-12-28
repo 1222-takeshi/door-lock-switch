@@ -17,6 +17,7 @@
                                      [--compare-start-charge-pct PCT] ...
                                      [--compare-divider-drain] [--compare-divider-drain-ma MA] ...
                                      [--compare-notification-cadence ATTEMPTS] ...
+                                     [--compare-held-button-drain CYCLES] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -146,6 +147,15 @@ estimator reaches Low, standalone or alongside --compare-sleep-ma,
 --compare-notification-cadence (or stating only a cadence matching every
 compared scenario's notification rate) reproduces the default comparison output
 exactly.
+Repeat --compare-held-button-drain (assumed extra light-press wake cycles/day
+from limitation #117, >= 0, e.g. 0, 10 or 60 from --held-button-drain) with
+--profile-compare to also compare both profiles across stated held-button
+drain(s), adding each extra wake cycle at the placeholder light-press cost on
+top of each baseline scenario's light presses/day, standalone or alongside
+--compare-sleep-ma, --compare-temperature, --compare-usage-pattern,
+--compare-start-charge-pct, --compare-divider-drain/--compare-divider-drain-ma
+and --compare-notification-cadence. Omitting --compare-held-button-drain (or
+stating only 0) reproduces the default comparison output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1190,7 +1200,8 @@ def _format_int_ranges(values):
 def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by_profile,
                                  press_range=CROSSOVER_LIGHT_PRESS_RANGE,
                                  temperature_indices=(0, 1, 2),
-                                 start_charge_pct=Decimal(100)):
+                                 start_charge_pct=Decimal(100),
+                                 extra_light_presses_per_day=Decimal(0)):
     alkaline, nimh = profiles
     presses = tuple(press_range)
     cache = {}
@@ -1201,7 +1212,10 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
             cache[key] = [
                 simulate_lifecycle(
                     profile,
-                    replace(base_scenario, light_presses_per_day=Decimal(count)),
+                    replace(
+                        base_scenario,
+                        light_presses_per_day=Decimal(count) + extra_light_presses_per_day,
+                    ),
                     constants,
                     temperature_derating_pct=rate,
                     start_charge_pct=start_charge_pct,
@@ -1281,7 +1295,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                compare_usage_patterns=(),
                                compare_start_charge_pcts=(),
                                compare_divider_drain_ma=(),
-                               compare_notification_cadences=()):
+                               compare_notification_cadences=(),
+                               compare_held_button_cycles=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1373,6 +1388,22 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_cadences.append(val)
 
+    validated_held_button = []
+    for raw in compare_held_button_cycles:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_held_button_cycles: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID compare_held_button_cycles: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_held_button.append(val)
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1405,6 +1436,9 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         for scenario in compared_scenarios
         for val in validated_cadences
     )
+    held_button_cycles = sorted({Decimal(0), *validated_held_button})
+    has_extra_held_button = len(held_button_cycles) > 1
+    has_scenario_override = has_extra_cadence or has_extra_held_button
     usage_notification_note = "" if has_extra_cadence else ", zero notifications"
 
     lines = [
@@ -1421,7 +1455,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     ]
     if has_usage_patterns:
         usage_heading = "Usage pattern compared" if len(compared_scenarios) == 1 else "Usage patterns compared"
-        if has_extra_cadence:
+        if has_scenario_override:
             usage_heading = f"Baseline {usage_heading.lower()}"
         lines.append(f"  {usage_heading}: {', '.join(scenario.name for scenario in compared_scenarios)}.")
     if has_extra_sleep:
@@ -1497,6 +1531,19 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             "from the placeholder notification cost, starting on the day the estimator reaches Low."
         )
         lines.append("  The cadence column gives the notification rate used for each row.")
+    if has_extra_held_button:
+        held_list = ", ".join(
+            f"{_fmt_num(cycles)}/day (baseline)" if cycles == 0 else f"{_fmt_num(cycles)}/day"
+            for cycles in held_button_cycles
+        )
+        lines.append(
+            "  Held-button drains compared (extra light-press wake cycles/day, limitation #117): "
+            f"{held_list}."
+        )
+        lines.append(
+            f"  Each assumed extra wake cycle adds {_fmt_num(constants.mah_per_light_push)} mAh "
+            "from the placeholder light-press cost on top of each baseline scenario's light presses/day."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1510,7 +1557,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             derating_notes.append(f"{profile.label} {', '.join(parts)}")
         lines.append(f"  Applied temperature derating: {'; '.join(derating_notes)}.")
 
-    table_headers = ["Baseline scenario" if has_extra_cadence else "Scenario"]
+    table_headers = ["Baseline scenario" if has_scenario_override else "Scenario"]
     if has_extra_sleep:
         table_headers.append(sleep_col_header)
     elif has_extra_divider:
@@ -1519,6 +1566,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         table_headers.append("Starting charge (%)")
     if has_extra_cadence:
         table_headers.append("Notification cadence (attempts/day) | Added drain once Low/Replace (mAh/day)")
+    if has_extra_held_button:
+        table_headers.append("Extra light-press wake cycles/day | Extra drain (mAh/day)")
     table_headers.append("Temperature")
     table_headers.extend(profile.label for profile in profiles)
     lines.append("    " + " | ".join(table_headers))
@@ -1536,6 +1585,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             sorted({scenario_notify, *validated_cadences})
             if has_extra_cadence else [scenario_notify]
         )
+        scenario_light = _to_decimal(scenario.light_presses_per_day)
         for current in scenario_currents:
             for divider in scenario_dividers:
                 if has_extra_sleep:
@@ -1543,45 +1593,54 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                     daily_drain = _standing_daily_mah(current) + displayed_divider_daily
                 for pct in start_charges:
                     for cadence in scenario_cadences:
-                        if (current == scenario_sleep_ma and divider == scenario_divider_ma
-                                and cadence == scenario_notify):
-                            variant = scenario
-                        else:
-                            variant = replace(
-                                scenario, sleep_ma=current, divider_drain_ma=divider,
-                                notifications_per_day=cadence,
-                            )
-                        days_by_profile = [
-                            _selected_temperature_days(
-                                variant, profile, constants, derating_by_profile, selected_indices,
-                                start_charge_pct=pct,
-                            )
-                            for profile in profiles
-                        ]
-                        for temperature, *days in zip(temperatures, *days_by_profile):
-                            row = [scenario.name]
-                            if has_extra_sleep and has_extra_divider:
-                                row.extend([
-                                    _fmt_num(current),
-                                    divider_labels[divider],
-                                    _fmt_num(daily_drain),
-                                ])
-                            elif has_extra_sleep:
-                                row.extend([_fmt_num(current), _fmt_num(daily_drain)])
-                            elif has_extra_divider:
-                                row.extend([
-                                    divider_labels[divider],
-                                    _fmt_estimated_drain(_standing_daily_mah(divider)),
-                                ])
-                            if has_extra_start_charge:
-                                row.append(f"{_fmt_num(pct)}%")
-                            if has_extra_cadence:
-                                row.extend([
-                                    _fmt_num(cadence),
-                                    _fmt_num(cadence * constants.mah_per_notify),
-                                ])
-                            row.extend([temperature, *days])
-                            lines.append("    " + " | ".join(row))
+                        for extra_cycles in held_button_cycles:
+                            if (current == scenario_sleep_ma and divider == scenario_divider_ma
+                                    and cadence == scenario_notify and extra_cycles == 0):
+                                variant = scenario
+                            else:
+                                variant = replace(
+                                    scenario,
+                                    light_presses_per_day=scenario_light + extra_cycles,
+                                    sleep_ma=current,
+                                    divider_drain_ma=divider,
+                                    notifications_per_day=cadence,
+                                )
+                            days_by_profile = [
+                                _selected_temperature_days(
+                                    variant, profile, constants, derating_by_profile, selected_indices,
+                                    start_charge_pct=pct,
+                                )
+                                for profile in profiles
+                            ]
+                            for temperature, *days in zip(temperatures, *days_by_profile):
+                                row = [scenario.name]
+                                if has_extra_sleep and has_extra_divider:
+                                    row.extend([
+                                        _fmt_num(current),
+                                        divider_labels[divider],
+                                        _fmt_num(daily_drain),
+                                    ])
+                                elif has_extra_sleep:
+                                    row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                                elif has_extra_divider:
+                                    row.extend([
+                                        divider_labels[divider],
+                                        _fmt_estimated_drain(_standing_daily_mah(divider)),
+                                    ])
+                                if has_extra_start_charge:
+                                    row.append(f"{_fmt_num(pct)}%")
+                                if has_extra_cadence:
+                                    row.extend([
+                                        _fmt_num(cadence),
+                                        _fmt_num(cadence * constants.mah_per_notify),
+                                    ])
+                                if has_extra_held_button:
+                                    row.extend([
+                                        _fmt_num(extra_cycles),
+                                        _fmt_num(extra_cycles * constants.mah_per_light_push),
+                                    ])
+                                row.extend([temperature, *days])
+                                lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1605,6 +1664,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         compared_parts.append("starting charges")
     if has_extra_cadence:
         compared_parts.append("notification cadences")
+    if has_extra_held_button:
+        compared_parts.append("held-button drains")
     report_parts.extend(("self-discharge", "temperature derating"))
     if compared_parts:
         crossover_inputs = (
@@ -1630,6 +1691,11 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         f"(unbounded > finite) and any press count where the longer profile switches "
         f"within {lo}–{hi} presses/day.",
     ])
+    if has_extra_held_button:
+        lines.append(
+            "  Each row adds the stated extra held-button wake cycles/day "
+            "on top of the swept light presses/day."
+        )
     crossover_headers = []
     if has_extra_sleep:
         crossover_headers.append(crossover_sleep_col)
@@ -1639,6 +1705,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         crossover_headers.append("Starting charge (%)")
     if has_extra_cadence:
         crossover_headers.append("Notification cadence (attempts/day)")
+    if has_extra_held_button:
+        crossover_headers.append("Extra light-press wake cycles/day")
     crossover_headers.extend([
         "Temperature",
         f"{alkaline.label} longer (presses/day)",
@@ -1663,23 +1731,27 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                             base, sleep_ma=current, divider_drain_ma=divider,
                             notifications_per_day=cadence,
                         )
-                    summaries = _summarize_profile_crossover(
-                        variant, constants, profiles, derating_by_profile,
-                        temperature_indices=selected_indices,
-                        start_charge_pct=pct,
-                    )
-                    for temperature, summary in zip(temperatures, summaries):
-                        row = []
-                        if has_extra_sleep:
-                            row.append(_fmt_num(current))
-                        if has_extra_divider:
-                            row.append(divider_labels[divider])
-                        if has_extra_start_charge:
-                            row.append(f"{_fmt_num(pct)}%")
-                        if has_extra_cadence:
-                            row.append(_fmt_num(cadence))
-                        row.extend((temperature, *summary))
-                        lines.append("    " + " | ".join(row))
+                    for extra_cycles in held_button_cycles:
+                        summaries = _summarize_profile_crossover(
+                            variant, constants, profiles, derating_by_profile,
+                            temperature_indices=selected_indices,
+                            start_charge_pct=pct,
+                            extra_light_presses_per_day=extra_cycles,
+                        )
+                        for temperature, summary in zip(temperatures, summaries):
+                            row = []
+                            if has_extra_sleep:
+                                row.append(_fmt_num(current))
+                            if has_extra_divider:
+                                row.append(divider_labels[divider])
+                            if has_extra_start_charge:
+                                row.append(f"{_fmt_num(pct)}%")
+                            if has_extra_cadence:
+                                row.append(_fmt_num(cadence))
+                            if has_extra_held_button:
+                                row.append(_fmt_num(extra_cycles))
+                            row.extend((temperature, *summary))
+                            lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2377,6 +2449,11 @@ def main(argv=None):
                              "repeatable) to also compare both profiles under --profile-compare; omitting or "
                              "matching every compared scenario's notification rate keeps the default comparison "
                              "output unchanged")
+    parser.add_argument("--compare-held-button-drain", action="append", default=[], metavar="CYCLES",
+                        help="assumed extra light-press wake cycles per day from a held button "
+                             "(limitation #117; >= 0, e.g. 0, 10, 60; repeatable) to also compare both profiles "
+                             "under --profile-compare; omitting or stating only 0 keeps the default comparison "
+                             "output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2471,6 +2548,10 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--compare-notification-cadence", parser)
         for raw in args.compare_notification_cadence
     ]
+    compare_held_button_cycles = [
+        _nonnegative_decimal(raw, "--compare-held-button-drain", parser)
+        for raw in args.compare_held_button_drain
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2538,6 +2619,7 @@ def main(argv=None):
             compare_start_charge_pcts=compare_start_charge_pcts,
             compare_divider_drain_ma=compare_divider_drains,
             compare_notification_cadences=compare_notification_cadences,
+            compare_held_button_cycles=compare_held_button_cycles,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
