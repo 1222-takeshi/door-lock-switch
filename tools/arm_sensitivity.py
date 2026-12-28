@@ -39,6 +39,7 @@
   python3 tools/arm_sensitivity.py --inverse-tuning
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
   python3 tools/arm_sensitivity.py --monte-carlo --rest-trim-mitigation [--rest-trims DEG,...]
+  python3 tools/arm_sensitivity.py --monte-carlo --mc-axis-ranking
   python3 tools/arm_sensitivity.py --monte-carlo [--correlated-draws] [--shaft-tilt-correlations CORR,...]
       [--tolerance-axes] [--horn-tolerances MM,...] [--tape-thicknesses MM,...]
 
@@ -150,7 +151,7 @@ from math import acos, asin, cos, degrees, isfinite, pi, radians, sin, sqrt, tan
 from pathlib import Path
 from random import Random
 import re
-from statistics import NormalDist, quantiles
+from statistics import NormalDist, pstdev, quantiles
 import sys
 
 CAD = Path(__file__).resolve().parent.parent / "cad/light_switch"
@@ -1702,9 +1703,56 @@ def print_rest_trim_mitigation(nominal, axes, target_y, trim_offsets, baseline, 
     print_monte_carlo_summary(trimmed_cancel)
 
 
+def print_mc_axis_ranking(nominal, axes, target_y, nominal_inputs, draws):
+    """Rank axes by how much of the required-swing spread disappears when held nominal."""
+    def spread(swings):
+        reachable = [swing for swing in swings if swing is not None]
+        if len(reachable) < 2:
+            return None, None
+        q1, _, q3 = quantiles(reachable, method="inclusive")
+        return q3 - q1, pstdev(reachable)
+
+    print("\nMonte Carlo per-axis contribution ranking (descriptive analysis).")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws. Each row re-runs the same seeded "
+          "base draws with one axis held at its nominal value and all other axes still drawn, "
+          "then compares the required-swing spread (reachable draws) with the all-axes-drawn "
+          "spread above. Spread is the interquartile range (IQR) and the population standard "
+          "deviation (SD).")
+    print("Nominal values: " + ", ".join(
+        f"{label} = {_fmt_bound(value)}" for (label, _, _), value in zip(axes, nominal_inputs)) + ".")
+    print("Reduction is the spread removed by holding the axis nominal; the share column is the "
+          "SD reduction divided by the sum of the positive SD reductions. Held-axis reductions need "
+          "not sum to the full spread because axes interact. n/a means too few reachable draws.")
+    for title, cancel in (("Unmitigated", False), ("Seating cancellation (#216)", True)):
+        def required(inputs):
+            return combined_reach(nominal, target_y, *inputs, cancel_seating=cancel)["req_swing"]
+
+        base_iqr, base_sd = spread([required(inputs) for inputs in draws])
+        entries = []
+        for index, (label, _, _) in enumerate(axes):
+            held = []
+            for inputs in draws:
+                inputs = list(inputs)
+                inputs[index] = nominal_inputs[index]
+                held.append(required(inputs))
+            iqr, sd = spread(held)
+            reduction = base_sd - sd if sd is not None and base_sd is not None else None
+            iqr_reduction = base_iqr - iqr if iqr is not None and base_iqr is not None else None
+            entries.append((label, iqr, sd, iqr_reduction, reduction))
+        total = sum(e[4] for e in entries if e[4] is not None and e[4] > 0)
+        entries.sort(key=lambda e: e[4] if e[4] is not None else float("-inf"), reverse=True)
+        print(f"\n{title} (all axes drawn: IQR {_fmt_num(base_iqr)} deg, SD {_fmt_num(base_sd)} deg):")
+        print_table(
+            ("Rank", "Axis held nominal", "IQR (deg)", "SD (deg)", "IQR reduction (deg)",
+             "SD reduction (deg)", "SD reduction share"),
+            [(str(rank), label, _fmt_num(iqr), _fmt_num(sd), _fmt_num(iqr_red), _fmt_num(red),
+              f"{max(red, 0.0) / total:.1%}" if red is not None and total > 0 else "n/a")
+             for rank, (label, iqr, sd, iqr_red, red) in enumerate(entries, 1)])
+
+
 def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
                       correlations=None, horn_tolerances=None, tape_thicknesses=None,
-                      trim_offsets=None):
+                      trim_offsets=None, axis_ranking=False):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
     if not isfinite(nominal["shaft_y"]):
@@ -1750,7 +1798,8 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
         ("Upper rest-angle error (deg)", min(SEATING_ERRORS), max(SEATING_ERRORS)),
     )
     baseline, mitigated = [], []
-    for inputs in monte_carlo_draws(axes):
+    base_draws = monte_carlo_draws(axes)
+    for inputs in base_draws:
         for cancel_seating, swings in ((False, baseline), (True, mitigated)):
             row = combined_reach(nominal, target_y, *inputs, cancel_seating=cancel_seating)
             swings.append(row["req_swing"])
@@ -1775,6 +1824,10 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
 
     if trim_offsets is not None:
         print_rest_trim_mitigation(nominal, axes, target_y, trim_offsets, baseline, mitigated)
+
+    if axis_ranking:
+        print_mc_axis_ranking(nominal, axes, target_y,
+                              (0, 0, nominal["felt"], 0, 0, 0), base_draws)
 
     if correlations is not None:
         table_rows = []
@@ -2364,6 +2417,9 @@ def main(argv=None):
     parser.add_argument("--rest-trim-mitigation", action="store_true",
                         help="append a rest-angle trim mitigation view to --monte-carlo, drawing the "
                              "trim uniformly within the --rest-trims range")
+    parser.add_argument("--mc-axis-ranking", action="store_true",
+                        help="append a per-axis contribution ranking of the required-swing spread "
+                             "to --monte-carlo, holding one axis nominal at a time")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
@@ -2374,13 +2430,15 @@ def main(argv=None):
         parser.exit(2, "INVALID: --shaft-tilt-correlations requires --monte-carlo\n")
     if args.rest_trim_mitigation and not args.monte_carlo:
         parser.exit(2, "INVALID: --rest-trim-mitigation requires --monte-carlo\n")
+    if args.mc_axis_ranking and not args.monte_carlo:
+        parser.exit(2, "INVALID: --mc-axis-ranking requires --monte-carlo\n")
     if args.tolerance_axes and not args.monte_carlo:
         parser.exit(2, "INVALID: --tolerance-axes requires --monte-carlo\n")
     if args.monte_carlo and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations",
                         "tolerance_axes", "horn_tolerances", "tape_thicknesses",
-                        "rest_trim_mitigation", "rest_trims")
+                        "rest_trim_mitigation", "rest_trims", "mc_axis_ranking")
     ):
         parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
@@ -2742,6 +2800,7 @@ def main(argv=None):
                     )
                 print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets,
                                   correlations=correlations, trim_offsets=trim_offsets,
+                                  axis_ranking=args.mc_axis_ranking,
                                   horn_tolerances=horn_tolerances,
                                   tape_thicknesses=tape_thicknesses)
             else:

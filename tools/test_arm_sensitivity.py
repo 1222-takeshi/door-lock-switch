@@ -594,6 +594,33 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 2)
                 self.assertIn("INVALID", out.stderr)
 
+    def test_monte_carlo_axis_ranking_preserves_existing_and_is_reproducible(self):
+        plain = run("--monte-carlo")
+        out = run("--monte-carlo", "--mc-axis-ranking")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith(plain.stdout))
+        self.assertEqual(run("--monte-carlo", "--mc-axis-ranking").stdout, out.stdout)
+        view = out.stdout[len(plain.stdout):]
+        self.assertIn("Monte Carlo per-axis contribution ranking", view)
+        rows = [row for row in parse_sweep_table(view) if row[0].isdigit()]
+        self.assertEqual(len(rows), 12)
+        for block in (rows[:6], rows[6:]):
+            self.assertEqual(sorted(r[0] for r in block), ["1", "2", "3", "4", "5", "6"])
+            reductions = [float(r[5]) for r in block]
+            self.assertEqual(reductions, sorted(reductions, reverse=True))
+        # Seating cancellation removes shaft offset and foam displacement, so they contribute nothing.
+        self.assertEqual({r[1] for r in rows[6:] if r[5] == "0.00"},
+                         {"Shaft offset (mm)", "Foam thickness (mm)"})
+        self.assertEqual(rows[0][1], "Shaft offset (mm)")
+        self.assertEqual(rows[6][1], "Plate protrusion offset (mm)")
+
+    def test_monte_carlo_axis_ranking_rejects_invalid_inputs(self):
+        for args in (("--mc-axis-ranking",), ("--monte-carlo", "--mc-axis-ranking", "--swing", "12")):
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+
     def test_monte_carlo_correlated_draws_reproduces_zero_and_preserves_baseline(self):
         independent = run("--monte-carlo")
         correlated = run("--monte-carlo", "--correlated-draws")
