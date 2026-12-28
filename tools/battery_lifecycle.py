@@ -1414,9 +1414,15 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         else:
             lines.append(f"  Sleep currents compared: {sleep_list}.")
     if has_extra_divider:
+        all_dividers = set(divider_drains)
+        all_dividers.update(_to_decimal(scenario.divider_drain_ma) for scenario in compared_scenarios)
+        divider_labels = {divider: _fmt_estimated_drain(divider) for divider in all_dividers}
+        if len(set(divider_labels.values())) < len(divider_labels):
+            # Distinct inputs must stay distinguishable when estimates round alike.
+            divider_labels = {divider: str(divider) for divider in all_dividers}
         divider_list = ", ".join(
-            f"{_fmt_estimated_drain(divider)} mA (baseline)"
-            if divider == base_divider_ma else f"{_fmt_estimated_drain(divider)} mA"
+            f"{divider_labels[divider]} mA (baseline)"
+            if divider == base_divider_ma else f"{divider_labels[divider]} mA"
             for divider in divider_drains
         )
         lines.append(f"  Divider standing drains compared: {divider_list}.")
@@ -1488,14 +1494,14 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                         if has_extra_sleep and has_extra_divider:
                             row.extend([
                                 _fmt_num(current),
-                                _fmt_estimated_drain(divider),
+                                divider_labels[divider],
                                 _fmt_num(daily_drain),
                             ])
                         elif has_extra_sleep:
                             row.extend([_fmt_num(current), _fmt_num(daily_drain)])
                         elif has_extra_divider:
                             row.extend([
-                                _fmt_estimated_drain(divider),
+                                divider_labels[divider],
                                 _fmt_estimated_drain(_standing_daily_mah(divider)),
                             ])
                         if has_extra_start_charge:
@@ -1579,7 +1585,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                     if has_extra_sleep:
                         row.append(_fmt_num(current))
                     if has_extra_divider:
-                        row.append(_fmt_estimated_drain(divider))
+                        row.append(divider_labels[divider])
                     if has_extra_start_charge:
                         row.append(f"{_fmt_num(pct)}%")
                     row.extend((temperature, *summary))

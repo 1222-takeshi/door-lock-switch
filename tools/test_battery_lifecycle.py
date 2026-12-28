@@ -2822,6 +2822,23 @@ int main() {
             parsed.stdout,
         )
 
+    def test_cli_profile_compare_divider_distinguishes_drains_that_round_alike(self):
+        drains = ("0.000010000011", "0.000010000019")
+        out = run_cli(
+            "--timer-wakes", "0", "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-divider-drain-ma", drains[0], "--compare-divider-drain-ma", drains[1],
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        _, comparison = out.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comparison.split("\n\nProfile crossover summary", 1)
+        self.assertIn(f"Divider standing drains compared: 0 mA (baseline), {drains[0]} mA, {drains[1]} mA.", table)
+        rows = [line.strip().split(" | ") for line in table.splitlines() if line.startswith("    Custom scenario |")]
+        self.assertEqual([row[1] for row in rows], ["0", *drains])
+        for first, second in zip(rows[1][-2:], rows[2][-2:]):
+            self.assertNotEqual(first, second)
+        for drain in drains:
+            self.assertIn(f"    {drain} | Nominal (20–25 °C)", crossover)
+
     def test_cli_profile_compare_divider_rejects_invalid_values(self):
         for bad in ("-1", "-0.1", "abc", "nan", "inf", "-inf", "1e12", ""):
             for flags in (("--profile-compare",), ()):
