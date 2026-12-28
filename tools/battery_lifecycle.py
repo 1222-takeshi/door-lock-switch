@@ -1580,7 +1580,11 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             wake_variants.append((duration, wake_charge, replace(constants, mah_per_timer_wake=wake_charge)))
     wake_variants = tuple(wake_variants)
     # None is the default count-only baseline (no load-collapse check).
-    collapse_thresholds = [None, *sorted(set(validated_collapse))]
+    # Stating only the firmware threshold is the nominal case and reproduces the default output.
+    collapse_thresholds = [
+        None,
+        *sorted({val for val in validated_collapse if val != constants.load_cell_min_v}),
+    ]
     has_extra_collapse = len(collapse_thresholds) > 1
     has_scenario_override = has_extra_cadence or has_extra_held_button
     usage_notification_note = "" if has_extra_cadence else ", zero notifications"

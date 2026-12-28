@@ -5965,6 +5965,9 @@ int main() {
             self.assertEqual(base.returncode, 0, base.stderr)
             self.assertNotIn("Load-collapse thresholds compared", base.stdout)
             self.assertNotIn("Load-collapse threshold (V/cell)", base.stdout)
+            nominal = run_cli("--profile-compare", *extra, "--compare-load-collapse-threshold-v",
+                              str(self.constants.load_cell_min_v))
+            self.assertEqual(nominal.stdout, base.stdout)
         plain = run_cli("--usage-patterns")
         with_opt = run_cli("--usage-patterns", "--compare-load-collapse-threshold-v", "3.2")
         self.assertEqual(plain.returncode, 0, plain.stderr)
