@@ -93,6 +93,14 @@ to report each pad's rest clearances and required swing with the horn seated
 one tooth off in either direction. See the
 [spline seating study](OFFSET_MITIGATION.md#horn-spline-seating-and-shaft-offset-issue-266).
 
+Run `python3 tools/arm_sensitivity.py --spline-teeth-sweep [--swing DEG] [--spline-teeth COUNT,...]`
+to sweep stated horn spline tooth counts around the `#266` 25-tooth
+assumption (default 20, 25 and 30 teeth as analysis inputs) at nominal
+geometry and report the angular step per tooth and each pad's flat and
+out-tilted rest clearances, first touch and required swing for a one-tooth
+seating error in either direction. See the
+[horn spline tooth count study](OFFSET_MITIGATION.md#horn-spline-tooth-count-issue-456).
+
 Run `python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]` to
 compare required swing across the default 81-row grid at adhesive pad tilts
 from 0° to 1°, with and without seating cancellation at the pad midpoint.

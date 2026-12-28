@@ -33,7 +33,7 @@ def parse_sweep_table(text):
                         "horn twist (deg)", "lag (%)", "cancellation (%)",
                         "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
                         "elapsed (months)", "radius diff (mm)", "horn tol (mm)",
-                        "tape (mm)", "trim (deg)") or set(cells[0]) == {"-"}:
+                        "tape (mm)", "trim (deg)", "teeth") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -2139,6 +2139,178 @@ class ArmSensitivityTest(unittest.TestCase):
                     self.assertEqual(out.returncode, 0, out.stderr)
                     self.assertEqual(out.stdout, expected.stdout)
                     self.assertEqual(out.stderr, expected.stderr)
+
+    def test_spline_teeth_sweep_default_counts_and_25_tooth_match(self):
+        out = run("--spline-teeth-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("Horn spline tooth count sensitivity", text)
+        self.assertIn("stated analysis inputs around the #266 25-tooth", text)
+        self.assertIn("360 / 25 = 14.4 deg", text)
+        self.assertIn("1.75 mm of press depth", text)
+        self.assertIn("not a new criterion or threshold", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        for header in ("teeth", "step (deg)", "seating offset (teeth)"):
+            self.assertIn(header, text)
+        for pad in ("upper", "lower"):
+            for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)"):
+                self.assertIn(f"{pad} {metric}", text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["20", "18.00", "-1", "-2.17", "-3.37", "-13.40", "-7.00", "9.20", "8.00", "22.60", "29.00"],
+            ["20", "18.00", "+1", "9.20", "8.00", "22.60", "29.00", "-2.17", "-3.37", "-13.40", "-7.00"],
+            ["25", "14.40", "-1", "-1.38", "-2.58", "-9.80", "-3.40", "7.76", "6.56", "19.00", "25.40"],
+            ["25", "14.40", "+1", "7.76", "6.56", "19.00", "25.40", "-1.38", "-2.58", "-9.80", "-3.40"],
+            ["30", "12.00", "-1", "-0.81", "-2.01", "-7.40", "-1.00", "6.84", "5.64", "16.60", "23.00"],
+            ["30", "12.00", "+1", "6.84", "5.64", "16.60", "23.00", "-0.81", "-2.01", "-7.40", "-1.00"],
+        ])
+        # For each tooth count, -1 and +1 tooth offsets swap upper and lower pad results.
+        for i in range(0, len(rows), 2):
+            self.assertEqual(rows[i][0:2], rows[i + 1][0:2])
+            self.assertEqual(rows[i][3:7], rows[i + 1][7:11])
+            self.assertEqual(rows[i][7:11], rows[i + 1][3:7])
+        # The 25-tooth rows match the existing #266 --spline-offset-sweep results at zero shaft offset.
+        spline_266 = run("--spline-offset-sweep")
+        self.assertEqual(spline_266.returncode, 0, spline_266.stderr)
+        zero_shaft_266 = [row for row in parse_sweep_table(spline_266.stdout) if row[0] == "0"]
+        self.assertEqual(len(zero_shaft_266), 2)
+        rows_25 = [row for row in rows if row[0] == "25"]
+        self.assertEqual(len(rows_25), 2)
+        for row_456, row_266 in zip(rows_25, zero_shaft_266):
+            self.assertEqual(row_456[2], row_266[1])
+            self.assertEqual([row_456[3], row_456[4], row_456[6]], row_266[2:5])
+            self.assertEqual([row_456[7], row_456[8], row_456[10]], row_266[5:8])
+
+    def test_spline_teeth_sweep_custom_counts_swing_and_trim_cross_check(self):
+        out = run("--spline-teeth-sweep", "--spline-teeth", "8,21,24")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["8", "45.00", "-1", "-5.00", "-6.20", "-40.40", "-34.00", "21.00", "19.80", "49.60", "56.00"],
+            ["8", "45.00", "+1", "21.00", "19.80", "49.60", "56.00", "-5.00", "-6.20", "-40.40", "-34.00"],
+            ["21", "17.14", "-1", "-1.99", "-3.19", "-12.54", "-6.14", "8.85", "7.65", "21.74", "28.14"],
+            ["21", "17.14", "+1", "8.85", "7.65", "21.74", "28.14", "-1.99", "-3.19", "-12.54", "-6.14"],
+            ["24", "15.00", "-1", "-1.52", "-2.72", "-10.40", "-4.00", "8.00", "6.80", "19.60", "26.00"],
+            ["24", "15.00", "+1", "8.00", "6.80", "19.60", "26.00", "-1.52", "-2.72", "-10.40", "-4.00"],
+        ])
+        # 360, 180 and 120 teeth give 1, 2 and 3 deg steps matching --rest-trim-sweep at +/-1, +/-2, +/-3 deg.
+        fine = run("--spline-teeth-sweep", "--spline-teeth=360,180,120")
+        self.assertEqual(fine.returncode, 0, fine.stderr)
+        fine_rows = parse_sweep_table(fine.stdout)
+        trim_out = run("--rest-trim-sweep")
+        self.assertEqual(trim_out.returncode, 0, trim_out.stderr)
+        trim_by_angle = {row[0]: row[2:] for row in parse_sweep_table(trim_out.stdout)}
+        for idx, step_int in enumerate((1, 2, 3)):
+            neg_row, pos_row = fine_rows[2 * idx], fine_rows[2 * idx + 1]
+            self.assertEqual(neg_row[1], f"{step_int:.2f}")
+            self.assertEqual(neg_row[3:], trim_by_angle[f"-{step_int}"])
+            self.assertEqual(pos_row[3:], trim_by_angle[f"+{step_int}"])
+        deep = run("--spline-teeth-sweep", "--spline-teeth", "25", "--swing", "12")
+        self.assertEqual(deep.returncode, 0, deep.stderr)
+        self.assertIn("2.01 mm of press depth", deep.stdout)
+        self.assertEqual(parse_sweep_table(deep.stdout), [
+            ["25", "14.40", "-1", "-1.38", "-2.58", "-9.80", "-2.40", "7.76", "6.56", "19.00", "26.40"],
+            ["25", "14.40", "+1", "7.76", "6.56", "19.00", "26.40", "-1.38", "-2.58", "-9.80", "-2.40"],
+        ])
+        edge = run("--spline-teeth-sweep", "--spline-teeth", "8,25", "--swing", "45")
+        self.assertEqual(edge.returncode, 0, edge.stderr)
+        self.assertEqual(parse_sweep_table(edge.stdout), [
+            ["8", "45.00", "-1", "-5.00", "-6.20", "-40.40", "0.00", "21.00", "19.80", "49.60", "90.00"],
+            ["8", "45.00", "+1", "21.00", "19.80", "49.60", "90.00", "-5.00", "-6.20", "-40.40", "0.00"],
+            ["25", "14.40", "-1", "-1.38", "-2.58", "-9.80", "30.60", "7.76", "6.56", "19.00", "59.40"],
+            ["25", "14.40", "+1", "7.76", "6.56", "19.00", "59.40", "-1.38", "-2.58", "-9.80", "30.60"],
+        ])
+
+    def test_spline_teeth_sweep_rejects_invalid_inputs(self):
+        mode = "--spline-teeth-sweep"
+        teeth_opt = "--spline-teeth"
+        cases = [
+            (teeth_opt, "25"),
+            (teeth_opt, "25", "--sweep"),
+            (teeth_opt, "25", "--spline-offset-sweep"),
+            (teeth_opt, "25", "--monte-carlo"),
+            (mode, "--sweep"),
+            (mode, "--seating-error-sweep"),
+            (mode, "--rest-trim-sweep"),
+            (mode, "--seating-fraction-sweep"),
+            (mode, "--spline-offset-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--tape-tolerance-sweep"),
+            (mode, "--felt-compression-sweep"),
+            (mode, "--thickness-stack-sweep"),
+            (mode, "--horn-tolerance-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--foam-tapes", "1"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--print-tols", "0"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+            (mode, "--swing", "nan"),
+            (mode, "--swing", "inf"),
+        ]
+        bad_teeth = (
+            "", "25,", ",25", "0", "-25", "25,-20", "25.5", "25.0", "1e2", "1_000",
+            "nan", "inf", "-inf", "abc", "1", "7", "20,7", "1" + "0" * 400, "1" + "0" * 5000,
+        )
+        cases.extend((mode, teeth_opt, value) for value in bad_teeth)
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_print_spline_teeth_sweep_validates_nominal_and_inputs(self):
+        mod = load_module()
+        nominal = mod.read_inputs()
+        for bad_radius in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad_radius=bad_radius):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(dict(nominal, pad_radius=bad_radius), 11.0, (25,))
+        for bad_shaft_y in (float("nan"), float("inf")):
+            with self.subTest(bad_shaft_y=bad_shaft_y):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(dict(nominal, shaft_y=bad_shaft_y), 11.0, (25,))
+        for bad_spoke in (-1.0, 181.0, float("nan"), float("inf")):
+            with self.subTest(bad_spoke=bad_spoke):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(dict(nominal, spoke_angle=bad_spoke), 11.0, (25,))
+        for bad_pad_r in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_pad_r=bad_pad_r):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(dict(nominal, pad_r=bad_pad_r), 11.0, (25,))
+        for bad_felt in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_felt=bad_felt):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(dict(nominal, felt=bad_felt), 11.0, (25,))
+        for bad_swing in (0.0, -1.0, 4.0, 46.0, float("nan"), float("inf")):
+            with self.subTest(bad_swing=bad_swing):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(nominal, bad_swing, (25,))
+        with self.assertRaises(ValueError):
+            mod.print_spline_teeth_sweep(nominal, 11.0, ())
+        for bad_teeth in (0, -25, True, False, 25.5, "25", 7, 10 ** 325, 10 ** 400):
+            with self.subTest(bad_teeth=bad_teeth):
+                with self.assertRaises(ValueError):
+                    mod.print_spline_teeth_sweep(nominal, 11.0, (bad_teeth,))
+        with self.assertRaises(ValueError):
+            mod.print_spline_teeth_sweep(dict(nominal, shaft_y=1e308), 11.0, (25,))
+
+    def test_spline_teeth_options_preserve_spline_offset_abbreviations(self):
+        expected = run("--spline-offset-sweep")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for option in ("--sp", "--spl", "--spli", "--splin", "--spline", "--spline-"):
+            with self.subTest(option=option):
+                out = run(option)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")

@@ -10,6 +10,7 @@
   python3 tools/arm_sensitivity.py --seating-fraction-sweep [--swing DEG]
       [--seating-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]
+  python3 tools/arm_sensitivity.py --spline-teeth-sweep [--swing DEG] [--spline-teeth COUNT,...]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --tape-tolerance-sweep [--swing DEG]
       [--tape-thicknesses MM,...]
@@ -79,6 +80,12 @@ The servo rest-angle trim sweep evaluates stated trim offsets around the
 #247 rest-angle seating error axis), reporting the trimmed rest angle, flat
 and out-tilted rest clearances, first touch and required swing for both pads
 at nominal arm and bracket geometry.
+
+The horn spline tooth count sweep evaluates stated horn spline tooth counts
+around the #266 25-tooth assumption at nominal arm and bracket geometry,
+reporting the angular step per tooth (360 / teeth) and the resulting flat and
+out-tilted rest clearances, first touch and required swing for both pads under
+a one-tooth seating error in either direction.
 
 The adhesive pad tilt sweep uses the wall bracket's pad height to model a
 linear wall-normal offset, and compares the default grid with and without
@@ -173,6 +180,7 @@ NOMINAL_SERVO_REST_ANGLE = 90.0  # deg nominal firmware/bench rest angle (docs/L
 NOMINAL_TAPE_THICKNESS = 1.0  # mm nominal adhesive foam tape case (#424)
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
+DEFAULT_SPLINE_TEETH = "20,25,30"  # horn spline tooth counts around the #266 25-tooth assumption, analysis inputs
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
 COMPRESSED_FELT_THICKNESSES = (1.5, 1.0)
 MONTE_CARLO_SEED = 351
@@ -182,7 +190,8 @@ _STANDARD_NORMAL = NormalDist()
 SOURCES = (("wall_bracket.scad", ("shaft_y",)),
            ("arm_two_spoke.scad", ("spoke_angle", "pad_radius", "pad_r")))
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
-                    "--rest-angle-offsets", "--rest-trims", "--plate-offsets", "--rocker-stiffness-scales",
+                    "--rest-angle-offsets", "--rest-trims", "--spline-teeth", "--plate-offsets",
+                    "--rocker-stiffness-scales",
                     "--travel-scales", "--flex-deflections", "--horn-twists", "--lag-fractions",
                     "--seating-fractions", "--tape-thicknesses", "--felt-thicknesses",
                     "--pivot-offsets",
@@ -302,6 +311,25 @@ def parse_number_list(text, what, parser, *, allow_negative=True, allow_zero=Tru
     return values
 
 
+def parse_int_list(text, what, parser, *, minimum=1):
+    parts = text.split(",")
+    values = []
+    for raw in parts:
+        item = raw.strip()
+        if not item:
+            parser.exit(2, f"INVALID: {what} {text!r} (empty list item)\n")
+        if not re.fullmatch(r"[+-]?[0-9]+", item):
+            parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated integers >= {minimum})\n")
+        try:
+            value = int(item)
+        except ValueError:
+            parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated integers >= {minimum})\n")
+        if value < minimum:
+            parser.exit(2, f"INVALID: {what} {text!r} (need comma-separated integers >= {minimum})\n")
+        values.append(value)
+    return values
+
+
 def normalize_argv(argv):
     """Preserve existing option abbreviations and attach negative-leading list values."""
     out = []
@@ -326,6 +354,8 @@ def normalize_argv(argv):
             arg = f"--felt-compression-sweep{separator}{value}"
         if option in ("--re", "--res", "--rest", "--rest-"):
             arg = f"--rest-angle-offsets{separator}{value}"
+        if option in ("--sp", "--spl", "--spli", "--splin", "--spline", "--spline-"):
+            arg = f"--spline-offset-sweep{separator}{value}"
         if option == "--h":
             arg = f"--help{separator}{value}"
         if option == "--horn-t":
@@ -567,6 +597,88 @@ def print_spline_offset_sweep(nominal, swing, shaft_offsets):
           "n/a means the target is unreachable.\n")
     print_table(("shaft_off (mm)", "seating offset (teeth)", "upper flat (mm)", "upper tilted (mm)",
                  "upper swing (deg)", "lower flat (mm)", "lower tilted (mm)", "lower swing (deg)"), table_rows)
+
+
+def print_spline_teeth_sweep(nominal, swing, tooth_counts):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --spline-teeth-sweep")
+    if not isfinite(nominal["shaft_y"]):
+        raise ValueError("nominal shaft_y must be finite for --spline-teeth-sweep")
+    if not isfinite(nominal["spoke_angle"]) or not 0.0 <= nominal["spoke_angle"] <= 180.0:
+        raise ValueError("nominal spoke_angle must be finite and from 0 to 180 deg for --spline-teeth-sweep")
+    if not isfinite(nominal["pad_r"]) or nominal["pad_r"] < 0:
+        raise ValueError("nominal pad_r must be finite and >= 0 for --spline-teeth-sweep")
+    if not isfinite(nominal["felt"]) or nominal["felt"] < 0:
+        raise ValueError("nominal felt must be finite and >= 0 for --spline-teeth-sweep")
+    if not isfinite(swing) or swing <= 0 or swing > nominal["spoke_angle"]:
+        raise ValueError("--swing must be finite, > 0 and <= nominal spoke_angle for --spline-teeth-sweep")
+    if not tooth_counts:
+        raise ValueError("--spline-teeth must not be empty for --spline-teeth-sweep")
+
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if not isfinite(nominal_depth) or nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --spline-teeth-sweep")
+
+    table_rows = []
+    for teeth in tooth_counts:
+        if not isinstance(teeth, int) or isinstance(teeth, bool) or teeth <= 0:
+            raise ValueError(f"--spline-teeth value {teeth!r} must be a positive integer")
+        try:
+            one_tooth = 360.0 / teeth
+        except OverflowError:
+            raise ValueError(f"--spline-teeth value {teeth} overflows float conversion") from None
+        if not isfinite(one_tooth) or one_tooth <= 0:
+            raise ValueError(f"--spline-teeth value {teeth} gives non-positive angular step")
+        closer_angle = nominal["spoke_angle"] - one_tooth
+        farther_angle = nominal["spoke_angle"] + one_tooth
+        if not (isfinite(closer_angle) and 0.0 <= closer_angle <= 180.0
+                and isfinite(farther_angle) and 0.0 <= farther_angle <= 180.0):
+            raise ValueError(
+                f"--spline-teeth value {teeth} gives a one-tooth step ({one_tooth:.2f} deg) "
+                "that places a spoke outside the modelled 0-180 deg cosine branch"
+            )
+        closer, farther = sweep_rows(nominal, target_y, (0.0,), (0.0,), (0.0,), (1.0,),
+                                     (-one_tooth, one_tooth))
+        if not (isfinite(closer["rest_flat"]) and isfinite(closer["rest_tilt"])
+                and isfinite(farther["rest_flat"]) and isfinite(farther["rest_tilt"])):
+            raise ValueError(f"rest clearance overflows at spline tooth count {teeth}")
+        for offset, upper, lower in ((-1, closer, farther), (1, farther, closer)):
+            table_rows.append((
+                f"{teeth}",
+                _fmt_num(one_tooth),
+                _fmt_signed(offset),
+                *(_fmt_num(row[key]) for row in (upper, lower)
+                  for key in ("rest_flat", "rest_tilt", "touch_swing", "req_swing")),
+            ))
+
+    print("Horn spline tooth count sensitivity for a one-tooth seating error at nominal geometry "
+          "(descriptive analysis).")
+    print(f"Spline tooth counts are stated analysis inputs around the #266 {ASSUMED_SPLINE_TEETH}-tooth "
+          f"9 g servo-class assumption (360 / {ASSUMED_SPLINE_TEETH} = {360 / ASSUMED_SPLINE_TEETH:g} deg), "
+          "not measurements.")
+    print(f"Nominal configuration: shaft_y {nominal['shaft_y']:g} mm, "
+          f"spoke_angle {nominal['spoke_angle']:g} deg, pad_radius {nominal['pad_radius']:g} mm, "
+          f"pad_r {nominal['pad_r']:g} mm, felt {nominal['felt']:g} mm; "
+          "zero shaft, foam and print offsets and nominal torque.")
+    print("Angular step per tooth is 360 / teeth. Positive seating offset (+1 tooth) rotates the "
+          "upper pad farther from the wall at rest and the lower pad closer (adding one step to the "
+          "upper spoke angle from -Y and subtracting one step from the lower spoke angle; -1 tooth "
+          "swaps the upper and lower pads, and the physical upper/lower direction depends on horn mounting).")
+    print(f"First touch is at each pad's out-tilted half. Required swing targets {nominal_depth:.2f} mm "
+          f"of press depth into the out-tilted half (nominal zero-error depth at {swing:g} deg swing), "
+          "measured from the seated rest position toward the wall.")
+    print(f"At {ASSUMED_SPLINE_TEETH} teeth ({360 / ASSUMED_SPLINE_TEETH:.2f} deg per tooth), "
+          "rest clearances and required swings match the #266 --spline-offset-sweep results at zero "
+          f"shaft offset. The existing firmware/docs tuning window is "
+          f"{TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg (not a new criterion or threshold).")
+    print("Negative rest clearance or negative swing means the pad is already past that face or "
+          "target at rest. n/a means the face or target is unreachable in this geometry.\n")
+    headers = ("teeth", "step (deg)", "seating offset (teeth)") + tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
+    )
+    print_table(headers, table_rows)
 
 
 def swing_range(rows):
@@ -1939,6 +2051,11 @@ def main(argv=None):
                              f"(default {DEFAULT_FELT_THICKNESSES})")
     parser.add_argument("--spline-offset-sweep", action="store_true",
                         help="compare one-tooth horn seating offsets across the shaft-offset axis")
+    parser.add_argument("--spline-teeth-sweep", action="store_true",
+                        help="sweep stated horn spline tooth counts for a one-tooth seating error at nominal geometry")
+    parser.add_argument("--spline-teeth", default=None,
+                        help="comma-separated positive integer horn spline tooth count analysis inputs "
+                             f"(default {DEFAULT_SPLINE_TEETH})")
     parser.add_argument("--shaft-offsets", default=None,
                         help=f"comma-separated shaft-offset deltas from CAD shaft_offset_y, mm (default {DEFAULT_SHAFT_OFFSETS})")
     parser.add_argument("--foam-tapes", default=None,
@@ -2111,6 +2228,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --rest-trim-sweep is a standalone study mode\n")
     if args.rest_trims is not None and not args.rest_trim_sweep:
         parser.exit(2, "INVALID: --rest-trims requires --rest-trim-sweep\n")
+    if args.spline_teeth_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("spline_teeth_sweep", "swing", "spline_teeth")
+    ):
+        parser.exit(2, "INVALID: --spline-teeth-sweep is a standalone study mode\n")
+    if args.spline_teeth is not None and not args.spline_teeth_sweep:
+        parser.exit(2, "INVALID: --spline-teeth requires --spline-teeth-sweep\n")
     if args.tape_tolerance_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("tape_tolerance_sweep", "swing", "tape_thicknesses")
@@ -2262,7 +2386,7 @@ def main(argv=None):
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.rest_trim_sweep
-            or args.seating_fraction_sweep
+            or args.spline_teeth_sweep or args.seating_fraction_sweep
             or args.tape_tolerance_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
             or args.asymmetric_pad_radius_sweep or args.horn_tolerance_sweep
@@ -2493,6 +2617,16 @@ def main(argv=None):
         )
         try:
             print_rest_trim_sweep(nominal, swing, trim_offsets)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.spline_teeth_sweep:
+        tooth_counts = parse_int_list(
+            DEFAULT_SPLINE_TEETH if args.spline_teeth is None else args.spline_teeth,
+            "--spline-teeth", parser, minimum=1,
+        )
+        try:
+            print_spline_teeth_sweep(nominal, swing, tooth_counts)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0
