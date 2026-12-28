@@ -232,6 +232,141 @@ class ArmSensitivityTest(unittest.TestCase):
         self.assertIn("--swing must give positive nominal press depth", out.stderr)
         self.assertEqual(out.stdout, "")
 
+    def test_dome_vertical_sweep_at_nominal_geometry_and_single_axis_edges(self):
+        out = run("--dome-vertical-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("stated analysis inputs, not measurements", out.stdout)
+        self.assertIn("#338", out.stdout)
+        self.assertIn("#378", out.stdout)
+        self.assertIn("1.75 mm", out.stdout)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, out.stdout)
+        for pad in ("upper", "lower"):
+            for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)"):
+                self.assertIn(f"{pad} {metric}", out.stdout)
+        rows = parse_sweep_table(out.stdout)
+        expected = [
+            ["0", "-3", "2.62", "1.61", "5.27", "11.78", "2.62", "1.22", "3.94", "10.24"],
+            ["0", "-1.5", "2.62", "1.51", "4.93", "11.39", "2.62", "1.32", "4.27", "10.62"],
+            ["0", "0", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["0", "+1.5", "2.62", "1.32", "4.27", "10.62", "2.62", "1.51", "4.93", "11.39"],
+            ["0", "+3", "2.62", "1.22", "3.94", "10.24", "2.62", "1.61", "5.27", "11.78"],
+            ["0.5", "-3", "2.12", "1.11", "3.58", "9.82", "2.12", "0.72", "2.29", "8.35"],
+            ["0.5", "-1.5", "2.12", "1.01", "3.25", "9.45", "2.12", "0.82", "2.61", "8.71"],
+            ["0.5", "0", "2.12", "0.92", "2.93", "9.08", "2.12", "0.92", "2.93", "9.08"],
+            ["0.5", "+1.5", "2.12", "0.82", "2.61", "8.71", "2.12", "1.01", "3.25", "9.45"],
+            ["0.5", "+3", "2.12", "0.72", "2.29", "8.35", "2.12", "1.11", "3.58", "9.82"],
+            ["1", "-3", "1.62", "0.61", "1.94", "7.95", "1.62", "0.22", "0.69", "6.54"],
+            ["1", "-1.5", "1.62", "0.51", "1.62", "7.59", "1.62", "0.32", "1.00", "6.89"],
+            ["1", "0", "1.62", "0.42", "1.31", "7.24", "1.62", "0.42", "1.31", "7.24"],
+            ["1", "+1.5", "1.62", "0.32", "1.00", "6.89", "1.62", "0.51", "1.62", "7.59"],
+            ["1", "+3", "1.62", "0.22", "0.69", "6.54", "1.62", "0.61", "1.94", "7.95"],
+            ["1.5", "-3", "1.12", "0.11", "0.35", "6.16", "1.12", "-0.28", "-0.87", "4.80"],
+            ["1.5", "-1.5", "1.12", "0.01", "0.04", "5.82", "1.12", "-0.18", "-0.57", "5.14"],
+            ["1.5", "0", "1.12", "-0.08", "-0.26", "5.47", "1.12", "-0.08", "-0.26", "5.47"],
+            ["1.5", "+1.5", "1.12", "-0.18", "-0.57", "5.14", "1.12", "0.01", "0.04", "5.82"],
+            ["1.5", "+3", "1.12", "-0.28", "-0.87", "4.80", "1.12", "0.11", "0.35", "6.16"],
+        ]
+        self.assertEqual(rows, expected)
+        # Opposite vertical offsets at the same dome height swap upper and lower pad results.
+        for start in range(0, len(rows), 5):
+            block = rows[start:start + 5]
+            for neg_row, pos_row in zip(block, reversed(block)):
+                self.assertEqual(neg_row[2:6], pos_row[6:10])
+        # Zero-dome edge matches #378 (--vertical-offset-sweep) cell-for-cell.
+        vertical = run("--vertical-offset-sweep")
+        self.assertEqual(vertical.returncode, 0, vertical.stderr)
+        zero_dome_rows = [row[1:] for row in rows if row[0] == "0"]
+        self.assertEqual(zero_dome_rows, parse_sweep_table(vertical.stdout))
+        # Zero-vertical-offset edge matches #338 (--plate-dome-sweep) clearances and first touch.
+        dome = run("--plate-dome-sweep")
+        self.assertEqual(dome.returncode, 0, dome.stderr)
+        dome_rows = parse_sweep_table(dome.stdout)
+        zero_vert_rows = [row for row in rows if row[1] == "0"]
+        self.assertEqual(len(zero_vert_rows), len(dome_rows))
+        for combined_row, dome_row in zip(zero_vert_rows, dome_rows):
+            self.assertEqual(combined_row[0], dome_row[0])
+            dome_primary = [cell.split(" ")[0] for cell in dome_row[1:]]
+            self.assertEqual(combined_row[2:5] + combined_row[6:9], dome_primary)
+        # Zero-vertical-offset required swing also matches equivalent positive plate protrusion.
+        protrusion = run("--plate-protrusion-sweep", "--plate-offsets", "0,0.5,1,1.5")
+        self.assertEqual(protrusion.returncode, 0, protrusion.stderr)
+        self.assertEqual(
+            [row[5] for row in zero_vert_rows],
+            [row[4] for row in parse_sweep_table(protrusion.stdout)],
+        )
+
+    def test_dome_vertical_sweep_custom_inputs_and_unreachable_target(self):
+        out = run("--dome-vertical-sweep", "--dome-heights", "-0,0.75,100",
+                  "--vertical-offsets", "-2,0,+2,100", "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual([row[:2] for row in rows[:4]],
+                         [["0", "-2"], ["0", "0"], ["0", "+2"], ["0", "+100"]])
+        # Zero-dome edge matches custom #378 output at --swing 12.
+        vertical = run("--vertical-offset-sweep", "--vertical-offsets", "-2,0,+2,100", "--swing", "12")
+        self.assertEqual(vertical.returncode, 0, vertical.stderr)
+        self.assertEqual([row[1:] for row in rows[:4]], parse_sweep_table(vertical.stdout))
+        # Zero-vertical-offset edge matches custom #338 output.
+        dome = run("--plate-dome-sweep", "--dome-heights", "0,0.75,100")
+        self.assertEqual(dome.returncode, 0, dome.stderr)
+        zero_vert_rows = [row for row in rows if row[1] == "0"]
+        for combined_row, dome_row in zip(zero_vert_rows, parse_sweep_table(dome.stdout)):
+            self.assertEqual(combined_row[0], dome_row[0])
+            self.assertEqual(combined_row[2:5] + combined_row[6:9],
+                             [cell.split(" ")[0] for cell in dome_row[1:]])
+        # Large dome pushes both pads past reach (n/a swings, negative rest clearances).
+        high_zero = rows[9]
+        self.assertEqual(high_zero[:2], ["100", "0"])
+        self.assertLess(float(high_zero[2]), 0)
+        self.assertEqual(high_zero[4:6], ["n/a", "n/a"])
+        self.assertEqual(high_zero[8:10], ["n/a", "n/a"])
+
+    def test_dome_vertical_sweep_rejects_invalid_inputs(self):
+        mode = "--dome-vertical-sweep"
+        cases = [
+            ("--dome-heights", "0", "--sweep"),
+            ("--vertical-offsets", "0", "--sweep"),
+            ("--plate-dome-sweep", "--vertical-offsets", "0"),
+            ("--vertical-offset-sweep", "--dome-heights", "0"),
+            (mode, "--sweep"),
+            (mode, "--plate-dome-sweep"),
+            (mode, "--vertical-offset-sweep"),
+            (mode, "--rocker-pivot-offset-sweep"),
+            (mode, "--asymmetric-pad-radius-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--pivot-offsets", "0"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "1"),
+            (mode, "--swing", "46"),
+            (mode, "--dome-heights", "1.75e308", "--vertical-offsets", "1e308"),
+        ]
+        cases.extend((mode, "--dome-heights", value)
+                     for value in ("", "0,", "-0.5,0", "nan", "inf", "1e999", "abc"))
+        cases.extend((mode, "--vertical-offsets", value)
+                     for value in ("", "0,", "nan", "inf", "1e999", "abc"))
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_dome_vertical_options_preserve_dome_heights_abbreviations(self):
+        expected = run("--plate-dome-sweep", "--dome-heights", "0,0.5")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for option in ("--do", "--dom", "--dome", "--dome-"):
+            with self.subTest(option=option):
+                out = run("--plate-dome-sweep", option, "0,0.5")
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
+
     def test_command_lag_sweep_at_nominal_geometry(self):
         out = run("--command-lag-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)
