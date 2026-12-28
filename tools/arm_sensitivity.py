@@ -7,6 +7,8 @@
       [--rest-angle-offsets DEG,...]
   python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --rest-trim-sweep [--swing DEG] [--rest-trims DEG,...]
+  python3 tools/arm_sensitivity.py --trim-offset-sweep [--swing DEG]
+      [--shaft-offsets MM,...] [--rest-trims DEG,...]
   python3 tools/arm_sensitivity.py --seating-fraction-sweep [--swing DEG]
       [--seating-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]
@@ -80,6 +82,13 @@ The servo rest-angle trim sweep evaluates stated trim offsets around the
 #247 rest-angle seating error axis), reporting the trimmed rest angle, flat
 and out-tilted rest clearances, first touch and required swing for both pads
 at nominal arm and bracket geometry.
+
+The combined rest-angle trim and shaft offset sweep pairs stated shaft-offset
+deltas (#207) with stated deliberate servo rest-angle trims around 90 deg (#448)
+at nominal geometry, reporting both pads' flat and out-tilted rest clearances,
+first touch and required swing across the combined grid, together with the
+rest-angle trim needed at each stated shaft offset (offset grid corners and
+centre) to bring the required swing back to the nominal reference swing.
 
 The horn spline tooth count sweep evaluates stated horn spline tooth counts
 around the #266 25-tooth assumption at nominal arm and bracket geometry,
@@ -569,6 +578,163 @@ def print_rest_trim_sweep(nominal, swing, trim_offsets):
         for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
     )
     print_table(headers, table_rows)
+
+
+def print_trim_offset_sweep(nominal, swing, shaft_offsets, trim_offsets):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --trim-offset-sweep")
+    if not isfinite(nominal["shaft_y"]):
+        raise ValueError("nominal shaft_y must be finite for --trim-offset-sweep")
+    if "shaft_offset_y" in nominal and not isfinite(nominal["shaft_offset_y"]):
+        raise ValueError("nominal shaft_offset_y must be finite for --trim-offset-sweep")
+    if not isfinite(nominal["spoke_angle"]) or not 0.0 <= nominal["spoke_angle"] <= 180.0:
+        raise ValueError("nominal spoke_angle must be finite and from 0 to 180 deg for --trim-offset-sweep")
+    if not isfinite(nominal["pad_r"]) or nominal["pad_r"] < 0:
+        raise ValueError("nominal pad_r must be finite and >= 0 for --trim-offset-sweep")
+    if not isfinite(nominal["felt"]) or nominal["felt"] < 0:
+        raise ValueError("nominal felt must be finite and >= 0 for --trim-offset-sweep")
+    if not isfinite(swing) or swing <= 0 or swing > nominal["spoke_angle"]:
+        raise ValueError("--swing must be finite, > 0 and <= nominal spoke_angle for --trim-offset-sweep")
+    if not shaft_offsets:
+        raise ValueError("--shaft-offsets must not be empty for --trim-offset-sweep")
+    if not trim_offsets:
+        raise ValueError("--rest-trims must not be empty for --trim-offset-sweep")
+
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if not isfinite(nominal_depth) or nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --trim-offset-sweep")
+
+    offsets = []
+    for raw_off in shaft_offsets:
+        shaft_off = 0.0 if raw_off == 0 else raw_off
+        if not isfinite(shaft_off):
+            raise ValueError(f"--shaft-offsets value {raw_off:g} must be finite")
+        if not isfinite(nominal["shaft_y"] - shaft_off):
+            raise ValueError(f"shaft_y overflows at shaft offset {shaft_off:g}")
+        offsets.append(shaft_off)
+
+    trims = []
+    for raw_trim in trim_offsets:
+        trim = 0.0 if raw_trim == 0 else raw_trim
+        if not isfinite(trim):
+            raise ValueError(f"--rest-trims value {raw_trim:g} must be finite")
+        rest_angle = NOMINAL_SERVO_REST_ANGLE + trim
+        if not isfinite(rest_angle) or not 0.0 <= rest_angle <= 180.0:
+            raise ValueError(
+                f"--rest-trims value {trim:g} gives a servo rest angle outside 0-180 deg"
+            )
+        upper_angle = nominal["spoke_angle"] + trim
+        lower_angle = nominal["spoke_angle"] - trim
+        if not (isfinite(upper_angle) and 0.0 <= upper_angle <= 180.0
+                and isfinite(lower_angle) and 0.0 <= lower_angle <= 180.0):
+            raise ValueError(
+                f"--rest-trims value {trim:g} places a spoke outside the modelled 0-180 deg cosine branch"
+            )
+        trims.append(trim)
+
+    grid_rows = []
+    for shaft_off in offsets:
+        for trim in trims:
+            rest_angle = NOMINAL_SERVO_REST_ANGLE + trim
+            upper, = sweep_rows(nominal, target_y, (shaft_off,), (0.0,), (0.0,), (1.0,), (trim,))
+            lower, = sweep_rows(nominal, target_y, (shaft_off,), (0.0,), (0.0,), (1.0,), (-trim,))
+            if not (isfinite(upper["rest_flat"]) and isfinite(upper["rest_tilt"])
+                    and isfinite(lower["rest_flat"]) and isfinite(lower["rest_tilt"])):
+                raise ValueError(
+                    f"rest clearance overflows at shaft offset {shaft_off:g} and rest trim {trim:g}"
+                )
+            grid_rows.append((
+                _fmt_signed(shaft_off),
+                _fmt_signed(trim),
+                _fmt_num(rest_angle),
+                *(_fmt_num(row[key]) for row in (upper, lower)
+                  for key in ("rest_flat", "rest_tilt", "touch_swing", "req_swing")),
+            ))
+
+    compensation_rows = []
+    for shaft_off in offsets:
+        untrimmed, = sweep_rows(nominal, target_y, (shaft_off,), (0.0,), (0.0,), (1.0,), (0.0,))
+        untrimmed_req = untrimmed["req_swing"]
+        if untrimmed_req is None:
+            compensation_rows.append((_fmt_signed(shaft_off), "n/a", "n/a", "n/a", *(["n/a"] * 8)))
+            continue
+        trim_needed = swing - untrimmed_req
+        if abs(trim_needed) < 5e-10:
+            trim_needed = 0.0
+        trimmed_rest = NOMINAL_SERVO_REST_ANGLE + trim_needed
+        upper_angle = nominal["spoke_angle"] + trim_needed
+        lower_angle = nominal["spoke_angle"] - trim_needed
+        if (isfinite(trimmed_rest) and 0.0 <= trimmed_rest <= 180.0
+                and isfinite(upper_angle) and 0.0 <= upper_angle <= 180.0
+                and isfinite(lower_angle) and 0.0 <= lower_angle <= 180.0):
+            upper_tr, = sweep_rows(nominal, target_y, (shaft_off,), (0.0,), (0.0,), (1.0,), (trim_needed,))
+            lower_tr, = sweep_rows(nominal, target_y, (shaft_off,), (0.0,), (0.0,), (1.0,), (-trim_needed,))
+            if not (isfinite(upper_tr["rest_flat"]) and isfinite(upper_tr["rest_tilt"])
+                    and isfinite(lower_tr["rest_flat"]) and isfinite(lower_tr["rest_tilt"])):
+                raise ValueError(f"rest clearance overflows at trimmed shaft offset {shaft_off:g}")
+            compensation_rows.append((
+                _fmt_signed(shaft_off),
+                _fmt_num(untrimmed_req),
+                _fmt_num(trim_needed),
+                _fmt_num(trimmed_rest),
+                *(_fmt_num(row[key]) for row in (upper_tr, lower_tr)
+                  for key in ("rest_flat", "rest_tilt", "touch_swing", "req_swing")),
+            ))
+        else:
+            compensation_rows.append((
+                _fmt_signed(shaft_off), _fmt_num(untrimmed_req), "n/a", "n/a", *(["n/a"] * 8),
+            ))
+
+    cad_offset_note = (
+        f" (deltas from CAD shaft_offset_y {nominal['shaft_offset_y']:g} mm)"
+        if "shaft_offset_y" in nominal else ""
+    )
+    print("Combined servo rest-angle trim and shaft offset sensitivity at nominal geometry "
+          "(descriptive analysis).")
+    print("Shaft offsets (#207) and deliberate rest-angle trims around 90 deg (#448) are stated "
+          "analysis inputs, not measurements.")
+    print(f"Nominal configuration (0 mm shaft offset, 0 deg trim, {NOMINAL_SERVO_REST_ANGLE:g} deg "
+          f"rest angle): shaft_y {nominal['shaft_y']:g} mm, spoke_angle {nominal['spoke_angle']:g} deg, "
+          f"pad_radius {nominal['pad_radius']:g} mm, pad_r {nominal['pad_r']:g} mm, "
+          f"felt {nominal['felt']:g} mm; zero foam and print offsets and nominal torque.")
+    print(f"Shaft offset{cad_offset_note} shifts shaft_y toward the wall by +shaft_off "
+          "(effective shaft_y = shaft_y - shaft_off) equally for both pads.")
+    print("Positive trim increases the servo rest angle above 90 deg, adding trim to the upper "
+          "spoke angle from -Y and subtracting trim from the lower spoke angle (moving the upper "
+          "pad farther from the wall and the lower pad closer; negative trim swaps the pads, and "
+          "the physical upper/lower direction depends on horn mounting).")
+    print(f"First touch is at each pad's out-tilted half. Required swing targets {nominal_depth:.2f} mm "
+          f"of press depth into the out-tilted half (zero-offset, zero-trim nominal depth at "
+          f"{swing:g} deg swing), measured from the trimmed rest position toward the wall.")
+    print("At 0 mm shaft offset the rows match --rest-trim-sweep (#448); at 0 deg trim both pads "
+          "match the #207 --sweep shaft-offset slice (zero foam and print, nominal torque). "
+          "At (0 mm, 0 deg) both pads match the existing nominal figures. "
+          f"The existing firmware/docs tuning window is {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg "
+          "(not a new criterion or threshold).")
+    print("Negative rest clearance or negative swing means the pad is already past that face or "
+          "target at rest. n/a means the face or target is unreachable in this geometry.\n")
+    pad_headers = tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
+    )
+    print_table(("shaft_off (mm)", "trim (deg)", "rest angle (deg)") + pad_headers, grid_rows)
+    print(f"\nRest-angle trim needed to return required swing to {swing:.2f} deg by shaft offset "
+          "(offset grid corners and centre):")
+    print(f"Trim needed equals {swing:.2f} deg minus the untrimmed required swing for the upper pad "
+          "(bringing the upper pad back to the nominal reference swing while shifting the lower pad "
+          "in the opposite direction; negating trim brings the lower pad to the reference swing and "
+          "swaps upper/lower).")
+    print("Because shaft offset moves both pads in the same direction while servo rest-angle trim "
+          "moves the two spokes in opposite directions, no single rest-angle trim restores both "
+          "pads simultaneously at a nonzero shaft offset.")
+    print("n/a means the target is unreachable at that shaft offset or the required trim places "
+          "the servo rest angle or a spoke outside the modelled 0-180 deg cosine branch.\n")
+    print_table(
+        ("shaft_off (mm)", "untrimmed swing (deg)", "trim needed (deg)", "rest angle (deg)")
+        + pad_headers,
+        compensation_rows,
+    )
 
 
 def print_spline_offset_sweep(nominal, swing, shaft_offsets):
@@ -2027,6 +2193,9 @@ def main(argv=None):
     parser.add_argument("--rest-trims", default=None,
                         help="comma-separated servo rest-angle trim offset analysis inputs around 90 deg, "
                              f"deg (default {DEFAULT_REST_TRIMS})")
+    parser.add_argument("--trim-offset-sweep", action="store_true",
+                        help="sweep combined shaft offsets (#207) and deliberate servo rest-angle trims "
+                             "(#448) and report trim needed to return required swing to nominal")
     parser.add_argument("--seating-fraction-sweep", action="store_true",
                         help="sweep bracket seating-cancellation fractions across the default 81-row grid")
     parser.add_argument("--seating-fractions", default=None,
@@ -2226,8 +2395,13 @@ def main(argv=None):
         if name not in ("rest_trim_sweep", "swing", "rest_trims")
     ):
         parser.exit(2, "INVALID: --rest-trim-sweep is a standalone study mode\n")
-    if args.rest_trims is not None and not args.rest_trim_sweep:
-        parser.exit(2, "INVALID: --rest-trims requires --rest-trim-sweep\n")
+    if args.trim_offset_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("trim_offset_sweep", "swing", "shaft_offsets", "rest_trims")
+    ):
+        parser.exit(2, "INVALID: --trim-offset-sweep is a standalone study mode\n")
+    if args.rest_trims is not None and not (args.rest_trim_sweep or args.trim_offset_sweep):
+        parser.exit(2, "INVALID: --rest-trims requires --rest-trim-sweep or --trim-offset-sweep\n")
     if args.spline_teeth_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("spline_teeth_sweep", "swing", "spline_teeth")
@@ -2350,7 +2524,7 @@ def main(argv=None):
     if not args.sweep and (
         sweep_only_opts_given
         or (args.torque_scales is not None and not args.torque_scale_sweep)
-        or (args.shaft_offsets is not None and not args.spline_offset_sweep)
+        or (args.shaft_offsets is not None and not (args.spline_offset_sweep or args.trim_offset_sweep))
     ):
         parser.exit(2, "INVALID: --shaft-offsets/--foam-tapes/--print-tols/--torque-scales/"
                        "--rest-angle-offsets require --sweep\n")
@@ -2379,13 +2553,13 @@ def main(argv=None):
     sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
     try:
         nominal = read_inputs(
-            sweep=sweep_mode or args.seating_fraction_sweep or args.tape_tolerance_sweep,
+            sweep=sweep_mode or args.seating_fraction_sweep or args.tape_tolerance_sweep or args.trim_offset_sweep,
             pad_tilt=args.pad_tilt_sweep or args.worst_corner or args.monte_carlo,
         )
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
-    if (sweep_mode or args.seating_error_sweep or args.rest_trim_sweep
+    if (sweep_mode or args.seating_error_sweep or args.rest_trim_sweep or args.trim_offset_sweep
             or args.spline_teeth_sweep or args.seating_fraction_sweep
             or args.tape_tolerance_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
@@ -2617,6 +2791,20 @@ def main(argv=None):
         )
         try:
             print_rest_trim_sweep(nominal, swing, trim_offsets)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.trim_offset_sweep:
+        shaft_offsets = parse_number_list(
+            DEFAULT_SHAFT_OFFSETS if args.shaft_offsets is None else args.shaft_offsets,
+            "--shaft-offsets", parser,
+        )
+        trim_offsets = parse_number_list(
+            DEFAULT_REST_TRIMS if args.rest_trims is None else args.rest_trims,
+            "--rest-trims", parser,
+        )
+        try:
+            print_trim_offset_sweep(nominal, swing, shaft_offsets, trim_offsets)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0
