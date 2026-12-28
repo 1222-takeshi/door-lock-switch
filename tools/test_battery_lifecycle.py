@@ -5957,6 +5957,83 @@ int main() {
                 self.assertEqual(baseline.returncode, 0, baseline.stderr)
                 self.assertEqual(calibrated.stdout, baseline.stdout)
 
+    def test_cli_profile_compare_load_collapse_threshold_default_outputs_unchanged(self):
+        # Omitting the option reproduces the default comparison, and without --profile-compare
+        # the option leaves every other output byte-identical.
+        for extra in ((), ("--compare-usage-pattern", "moderate", "--compare-temperature", "winter")):
+            base = run_cli("--profile-compare", *extra)
+            self.assertEqual(base.returncode, 0, base.stderr)
+            self.assertNotIn("Load-collapse thresholds compared", base.stdout)
+            self.assertNotIn("Load-collapse threshold (V/cell)", base.stdout)
+        plain = run_cli("--usage-patterns")
+        with_opt = run_cli("--usage-patterns", "--compare-load-collapse-threshold-v", "3.2")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertEqual(with_opt.stdout, plain.stdout)
+
+    def test_cli_profile_compare_load_collapse_threshold_rows_match_simulation(self):
+        result = run_cli(
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate",
+            "--compare-temperature", "nominal",
+            "--compare-load-collapse-threshold-v", "3.2",
+            "--compare-load-collapse-threshold-v", "0.9",
+            "--compare-load-collapse-threshold-v", "3.20",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Load-collapse thresholds compared: none (default, count only), 0.9 V/cell, 3.2 V/cell.",
+                      result.stdout)
+        default = run_cli("--profile-compare", "--compare-usage-pattern", "moderate",
+                          "--compare-temperature", "nominal")
+        scenario_name = "Moderate use (4 presses/day, notify off)"
+        none_row = next(line for line in default.stdout.splitlines()
+                        if line.strip().startswith(scenario_name + " | Nominal"))
+        _, rest = none_row.split(" | Nominal", 1)
+        self.assertIn(f"{scenario_name} | none | Nominal{rest}", result.stdout)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        for threshold in ("0.9", "3.2"):
+            row = next(line for line in result.stdout.splitlines()
+                       if line.strip().startswith(f"{scenario_name} | {threshold} | Nominal"))
+            cells = row.strip().split(" | ")[-2:]
+            scenario = bl.Scenario(scenario_name, Decimal(4), Decimal(4), Decimal(0))
+            expected = [
+                bl._format_transition_days(bl.simulate_lifecycle(
+                    profile, scenario, self.constants, load_collapse_threshold_v=Decimal(threshold)))
+                for profile in profiles
+            ]
+            self.assertEqual(cells, expected)
+        self.assertIn("Load-collapse threshold (V/cell) | Temperature", result.stdout)
+
+    def test_cli_profile_compare_load_collapse_threshold_combines_and_validates(self):
+        combined = run_cli(
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate",
+            "--compare-sleep-ma", "0.2",
+            "--compare-timer-wake-duration-s", "20",
+            "--compare-storage-months", "6",
+            "--compare-load-collapse-threshold-v", "3.2",
+        )
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        self.assertIn("timer wake durations", combined.stdout)
+        self.assertIn("load-collapse thresholds", combined.stdout)
+        for bad in ("-1", "abc", "nan"):
+            failed = run_cli("--profile-compare", "--compare-load-collapse-threshold-v", bad)
+            self.assertNotEqual(failed.returncode, 0)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for bad in ("-1", "nan"):
+            with self.assertRaises(ValueError):
+                bl._format_profile_comparison(
+                    bl.default_scenarios(self.constants), self.constants,
+                    (self.constants.alkaline, self.constants.nimh), derating,
+                    compare_load_collapse_threshold_v=[bad],
+                )
+        # Direct helper: empty or omitted matches the default output.
+        scenarios = bl.default_scenarios(self.constants)
+        args = (scenarios, self.constants, (self.constants.alkaline, self.constants.nimh), derating)
+        self.assertEqual(
+            bl._format_profile_comparison(*args, compare_load_collapse_threshold_v=()),
+            bl._format_profile_comparison(*args),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

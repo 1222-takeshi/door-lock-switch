@@ -20,6 +20,7 @@
                                      [--compare-held-button-drain CYCLES] ...
                                      [--compare-storage-months MONTHS] ...
                                      [--compare-timer-wake-duration-s S] ...
+                                     [--compare-load-collapse-threshold-v V] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -180,6 +181,15 @@ standalone or alongside --compare-sleep-ma, --compare-temperature,
 --compare-notification-cadence, --compare-held-button-drain and
 --compare-storage-months. Omitting --compare-timer-wake-duration-s (or stating
 only 10) reproduces the default comparison output exactly.
+Repeat --compare-load-collapse-threshold-v (assumed threshold in V per cell,
+>= 0, e.g. the values from --load-collapse-threshold-v) with --profile-compare
+to also compare both profiles at stated load-collapse threshold(s), reusing the
+load-collapse threshold assumption (a daily load check using the profile curve
+and the illustrative load voltage drop; the assumed check adds zero daily
+drain). The default count-only comparison stays as the "none" baseline row.
+Works standalone or alongside every other --compare-* option. Omitting
+--compare-load-collapse-threshold-v reproduces the default comparison output
+exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1243,7 +1253,8 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
                                  start_charge_pct=Decimal(100),
                                  extra_light_presses_per_day=Decimal(0),
                                  storage_months=Decimal(0),
-                                 storage_divider_ma=None):
+                                 storage_divider_ma=None,
+                                 load_collapse_threshold_v=None):
     alkaline, nimh = profiles
     presses = tuple(press_range)
     cache = {}
@@ -1266,6 +1277,7 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
                     constants,
                     temperature_derating_pct=rate,
                     start_charge_pct=effective_start,
+                    load_collapse_threshold_v=load_collapse_threshold_v,
                 ).days_to_replace
                 for count in presses
             ]
@@ -1313,7 +1325,7 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
 
 
 def _selected_temperature_days(scenario, profile, constants, derating_by_profile, selected_indices,
-                               start_charge_pct=Decimal(100)):
+                               start_charge_pct=Decimal(100), load_collapse_threshold_v=None):
     rates = (Decimal(0), *derating_by_profile[profile.key])
     cache = {}
     days = []
@@ -1325,6 +1337,7 @@ def _selected_temperature_days(scenario, profile, constants, derating_by_profile
                     profile, scenario, constants,
                     temperature_derating_pct=rate,
                     start_charge_pct=start_charge_pct,
+                    load_collapse_threshold_v=load_collapse_threshold_v,
                 )
             )
         days.append(cache[rate])
@@ -1346,7 +1359,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                compare_held_button_cycles=(),
                                compare_storage_months=(),
                                storage_divider_ma=None,
-                               compare_timer_wake_duration_s=()):
+                               compare_timer_wake_duration_s=(),
+                               compare_load_collapse_threshold_v=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1502,6 +1516,22 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_wake_durations.append(val)
 
+    validated_collapse = []
+    for raw in compare_load_collapse_threshold_v:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_load_collapse_threshold_v: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID compare_load_collapse_threshold_v: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_collapse.append(val)
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1549,6 +1579,9 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             wake_charge = timer_wake_charge_mah(constants, duration)
             wake_variants.append((duration, wake_charge, replace(constants, mah_per_timer_wake=wake_charge)))
     wake_variants = tuple(wake_variants)
+    # None is the default count-only baseline (no load-collapse check).
+    collapse_thresholds = [None, *sorted(set(validated_collapse))]
+    has_extra_collapse = len(collapse_thresholds) > 1
     has_scenario_override = has_extra_cadence or has_extra_held_button
     usage_notification_note = "" if has_extra_cadence else ", zero notifications"
 
@@ -1713,6 +1746,18 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"so {baseline_text} s reproduces the firmware placeholder cost; "
             "standing deep-sleep drain keeps the 24 h framing."
         )
+    if has_extra_collapse:
+        collapse_list = ", ".join(
+            "none (default, count only)" if threshold is None else f"{_fmt_num(threshold)} V/cell"
+            for threshold in collapse_thresholds
+        )
+        lines.append(f"  Load-collapse thresholds compared: {collapse_list}.")
+        lines.append(
+            f"  Assumption: with a stated threshold, a load check each day models loaded voltage from the "
+            f"profile curve at the counted charge minus {ASSUMED_LOAD_DROP_CELL_V} V/cell; collapse sets the "
+            f"estimate to 0%. The firmware value is {_fmt_num(constants.load_cell_min_v)} V/cell. "
+            "The assumed check adds zero daily drain."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1741,6 +1786,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         table_headers.append("Storage months")
     if has_extra_wake_duration:
         table_headers.append("Timer wake duration (s) | Timer wake drain (mAh/day)")
+    if has_extra_collapse:
+        table_headers.append("Load-collapse threshold (V/cell)")
     table_headers.append("Temperature")
     table_headers.extend(profile.label for profile in profiles)
     lines.append("    " + " | ".join(table_headers))
@@ -1782,54 +1829,58 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                 )
                             for months in storage_months:
                                 for duration, wake_charge, duration_constants in wake_variants:
-                                    days_by_profile = [
-                                        _selected_temperature_days(
-                                            variant, profile, duration_constants, derating_by_profile,
-                                            selected_indices,
-                                            start_charge_pct=_effective_start_charge_pct(
-                                                profile, pct, months, validated_storage_divider,
-                                            ),
-                                        )
-                                        for profile in profiles
-                                    ]
-                                    for temperature, *days in zip(temperatures, *days_by_profile):
-                                        row = [scenario.name]
-                                        if has_extra_sleep and has_extra_divider:
-                                            row.extend([
-                                                _fmt_num(current),
-                                                divider_labels[divider],
-                                                _fmt_num(daily_drain),
-                                            ])
-                                        elif has_extra_sleep:
-                                            row.extend([_fmt_num(current), _fmt_num(daily_drain)])
-                                        elif has_extra_divider:
-                                            row.extend([
-                                                divider_labels[divider],
-                                                _fmt_estimated_drain(_standing_daily_mah(divider)),
-                                            ])
-                                        if has_extra_start_charge:
-                                            row.append(f"{_fmt_num(pct)}%")
-                                        if has_extra_cadence:
-                                            row.extend([
-                                                _fmt_num(cadence),
-                                                _fmt_num(cadence * constants.mah_per_notify),
-                                            ])
-                                        if has_extra_held_button:
-                                            row.extend([
-                                                _fmt_num(extra_cycles),
-                                                _fmt_num(extra_cycles * constants.mah_per_light_push),
-                                            ])
-                                        if has_extra_storage:
-                                            row.append(_fmt_num(months))
-                                        if has_extra_wake_duration:
-                                            row.extend([
-                                                _fmt_num(duration),
-                                                _fmt_num(
-                                                    _to_decimal(scenario.timer_wakes_per_day) * wake_charge
+                                    for collapse in collapse_thresholds:
+                                        days_by_profile = [
+                                            _selected_temperature_days(
+                                                variant, profile, duration_constants, derating_by_profile,
+                                                selected_indices,
+                                                start_charge_pct=_effective_start_charge_pct(
+                                                    profile, pct, months, validated_storage_divider,
                                                 ),
-                                            ])
-                                        row.extend([temperature, *days])
-                                        lines.append("    " + " | ".join(row))
+                                                load_collapse_threshold_v=collapse,
+                                            )
+                                            for profile in profiles
+                                        ]
+                                        for temperature, *days in zip(temperatures, *days_by_profile):
+                                            row = [scenario.name]
+                                            if has_extra_sleep and has_extra_divider:
+                                                row.extend([
+                                                    _fmt_num(current),
+                                                    divider_labels[divider],
+                                                    _fmt_num(daily_drain),
+                                                ])
+                                            elif has_extra_sleep:
+                                                row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                                            elif has_extra_divider:
+                                                row.extend([
+                                                    divider_labels[divider],
+                                                    _fmt_estimated_drain(_standing_daily_mah(divider)),
+                                                ])
+                                            if has_extra_start_charge:
+                                                row.append(f"{_fmt_num(pct)}%")
+                                            if has_extra_cadence:
+                                                row.extend([
+                                                    _fmt_num(cadence),
+                                                    _fmt_num(cadence * constants.mah_per_notify),
+                                                ])
+                                            if has_extra_held_button:
+                                                row.extend([
+                                                    _fmt_num(extra_cycles),
+                                                    _fmt_num(extra_cycles * constants.mah_per_light_push),
+                                                ])
+                                            if has_extra_storage:
+                                                row.append(_fmt_num(months))
+                                            if has_extra_wake_duration:
+                                                row.extend([
+                                                    _fmt_num(duration),
+                                                    _fmt_num(
+                                                        _to_decimal(scenario.timer_wakes_per_day) * wake_charge
+                                                    ),
+                                                ])
+                                            if has_extra_collapse:
+                                                row.append("none" if collapse is None else _fmt_num(collapse))
+                                            row.extend([temperature, *days])
+                                            lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1859,6 +1910,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         compared_parts.append("storage periods")
     if has_extra_wake_duration:
         compared_parts.append("timer wake durations")
+    if has_extra_collapse:
+        compared_parts.append("load-collapse thresholds")
     report_parts.extend(("self-discharge", "temperature derating"))
     if compared_parts:
         crossover_inputs = (
@@ -1920,6 +1973,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         crossover_headers.append("Storage months")
     if has_extra_wake_duration:
         crossover_headers.append("Timer wake duration (s)")
+    if has_extra_collapse:
+        crossover_headers.append("Load-collapse threshold (V/cell)")
     crossover_headers.extend([
         "Temperature",
         f"{alkaline.label} longer (presses/day)",
@@ -1947,32 +2002,36 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                     for extra_cycles in held_button_cycles:
                         for months in storage_months:
                             for duration, _, duration_constants in wake_variants:
-                                summaries = _summarize_profile_crossover(
-                                    variant, duration_constants, profiles, derating_by_profile,
-                                    temperature_indices=selected_indices,
-                                    start_charge_pct=pct,
-                                    extra_light_presses_per_day=extra_cycles,
-                                    storage_months=months,
-                                    storage_divider_ma=validated_storage_divider,
-                                )
-                                for temperature, summary in zip(temperatures, summaries):
-                                    row = []
-                                    if has_extra_sleep:
-                                        row.append(_fmt_num(current))
-                                    if has_extra_divider:
-                                        row.append(divider_labels[divider])
-                                    if has_extra_start_charge:
-                                        row.append(f"{_fmt_num(pct)}%")
-                                    if has_extra_cadence:
-                                        row.append(_fmt_num(cadence))
-                                    if has_extra_held_button:
-                                        row.append(_fmt_num(extra_cycles))
-                                    if has_extra_storage:
-                                        row.append(_fmt_num(months))
-                                    if has_extra_wake_duration:
-                                        row.append(_fmt_num(duration))
-                                    row.extend((temperature, *summary))
-                                    lines.append("    " + " | ".join(row))
+                                for collapse in collapse_thresholds:
+                                    summaries = _summarize_profile_crossover(
+                                        variant, duration_constants, profiles, derating_by_profile,
+                                        temperature_indices=selected_indices,
+                                        start_charge_pct=pct,
+                                        extra_light_presses_per_day=extra_cycles,
+                                        storage_months=months,
+                                        storage_divider_ma=validated_storage_divider,
+                                        load_collapse_threshold_v=collapse,
+                                    )
+                                    for temperature, summary in zip(temperatures, summaries):
+                                        row = []
+                                        if has_extra_sleep:
+                                            row.append(_fmt_num(current))
+                                        if has_extra_divider:
+                                            row.append(divider_labels[divider])
+                                        if has_extra_start_charge:
+                                            row.append(f"{_fmt_num(pct)}%")
+                                        if has_extra_cadence:
+                                            row.append(_fmt_num(cadence))
+                                        if has_extra_held_button:
+                                            row.append(_fmt_num(extra_cycles))
+                                        if has_extra_storage:
+                                            row.append(_fmt_num(months))
+                                        if has_extra_wake_duration:
+                                            row.append(_fmt_num(duration))
+                                        if has_extra_collapse:
+                                            row.append("none" if collapse is None else _fmt_num(collapse))
+                                        row.extend((temperature, *summary))
+                                        lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2689,6 +2748,10 @@ def main(argv=None):
                              "repeatable) to also compare both profiles under --profile-compare by scaling the "
                              "placeholder timer wake cost from the 10 s baseline; omitting or stating only 10 "
                              "keeps the default comparison output unchanged")
+    parser.add_argument("--compare-load-collapse-threshold-v", action="append", default=[], metavar="V",
+                        help="assumed load-collapse threshold in volts per cell (>= 0; repeatable) to also "
+                             "compare both profiles under --profile-compare, reusing the load-collapse "
+                             "threshold assumption; omitting keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2796,6 +2859,11 @@ def main(argv=None):
         for raw in args.compare_timer_wake_duration_s
     ]
 
+    compare_load_collapse_thresholds = [
+        _nonnegative_decimal(raw, "--compare-load-collapse-threshold-v", parser)
+        for raw in args.compare_load_collapse_threshold_v
+    ]
+
     custom_sleep_ma = None
     if args.sleep_ma is not None:
         custom_sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
@@ -2867,6 +2935,7 @@ def main(argv=None):
             compare_storage_months=compare_storage_months,
             storage_divider_ma=storage_divider_ma,
             compare_timer_wake_duration_s=compare_timer_wake_durations,
+            compare_load_collapse_threshold_v=compare_load_collapse_thresholds,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
