@@ -1219,8 +1219,9 @@ def _effective_start_charge_pct(profile, start_charge_pct, storage_months, stora
     storage_consumed = _storage_consumed_mah(profile, storage_months, storage_divider_ma)
     if storage_consumed == 0:
         return start_charge_pct
-    pre_consumed = profile.capacity_mah * (Decimal(100) - start_charge_pct) / Decimal(100)
-    return percent_from_consumed_mah(profile, pre_consumed + storage_consumed)
+    # The simulator applies estimator rounding after adding in-use consumption.
+    storage_loss_pct = storage_consumed * Decimal(100) / profile.capacity_mah
+    return max(Decimal(0), start_charge_pct - storage_loss_pct)
 
 
 def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by_profile,
@@ -1641,7 +1642,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         post_storage_entries = []
         for months in storage_months:
             pcts = " / ".join(
-                f"{_effective_start_charge_pct(profile, Decimal(100), months, validated_storage_divider):.2f}%"
+                f"{percent_from_consumed_mah(profile, _storage_consumed_mah(profile, months, validated_storage_divider)):.2f}%"
                 for profile in profiles
             )
             unit = "month" if months == 1 else "months"

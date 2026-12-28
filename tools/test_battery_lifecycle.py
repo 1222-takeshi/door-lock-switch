@@ -4273,6 +4273,18 @@ int main() {
             parsed.stdout,
         )
 
+    def test_cli_profile_compare_storage_preserves_charge_at_day_boundary(self):
+        result = run_cli(
+            "--light-presses", "13.26", "--timer-wakes", "0", "--divider-drain-ma", "0.02",
+            "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-storage-months", "3", "--compare-start-charge-pct", "97.84",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Three months at 0.02 mA removes 43.2 mAh, leaving exactly 97.84% of
+        # the 2000 mAh alkaline pack. It reaches 40% on day 200 and Low on day 201.
+        self.assertIn("Custom scenario | 97.84% | 0 | Nominal (20–25 °C) | 201 / 287 |", result.stdout)
+        self.assertIn("Custom scenario | 100% | 3 | Nominal (20–25 °C) | 201 / 287 |", result.stdout)
+
     def test_cli_profile_compare_storage_rejects_invalid_values(self):
         for bad in ("-1", "-0.1", "abc", "nan", "inf", "-inf", "1e12", ""):
             for flags in (("--profile-compare",), ()):
