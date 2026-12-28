@@ -4317,6 +4317,535 @@ int main() {
                         compare_storage_months=(Decimal(6),), storage_divider_ma=bad,
                     )
 
+    def test_cli_profile_compare_timer_wake_duration_preserves_existing_abbreviations(self):
+        args = (
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate",
+            "--compare-timer-wake-duration-s", "20",
+        )
+        full = run_cli(
+            *args,
+            "--compare-temperature", "winter",
+            "--compare-sleep-ma", "0.2",
+            "--compare-start-charge-pct", "90",
+        )
+        abbreviated = run_cli(
+            *args,
+            "--compare-t=winter",
+            "--compare-s=0.2",
+            "--compare-st=90",
+        )
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertEqual(abbreviated.returncode, 0, abbreviated.stderr)
+        self.assertEqual(abbreviated.stdout, full.stdout)
+        self.assertEqual(abbreviated.stderr, full.stderr)
+
+    def test_cli_profile_compare_timer_wake_duration_default_and_without_flag_reproduce_existing_outputs(self):
+        # Omitting or stating only 10 reproduces the default comparison output byte-identically.
+        for base_args, baseline_flags in (
+            (("--profile-compare",),
+             (("--compare-timer-wake-duration-s", "10"),
+              ("--compare-timer-wake-duration-s", "10.0"),
+              ("--compare-timer-wake-duration-s", "10", "--compare-timer-wake-duration-s", "10.0"))),
+            (("--profile-compare", "--light-presses", "4", "--divider-drain"),
+             (("--compare-timer-wake-duration-s", "10"), ("--compare-timer-wake-duration-s", "10.0"))),
+            (("--profile-compare", "--compare-usage-pattern", "moderate",
+              "--alkaline-self-discharge-pct-per-month", "0.25",
+              "--nimh-self-discharge-pct-per-month", "1.25"),
+             (("--compare-timer-wake-duration-s", "10"),)),
+            (("--profile-compare", "--compare-usage-pattern", "moderate",
+              "--compare-sleep-ma", "0.2", "--compare-divider-drain",
+              "--compare-temperature", "winter", "--compare-start-charge-pct", "90",
+              "--compare-notification-cadence", "4", "--compare-held-button-drain", "10",
+              "--compare-storage-months", "6",
+              "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+             (("--compare-timer-wake-duration-s", "10"), ("--compare-timer-wake-duration-s", "10.0"))),
+            (("--profile-compare", "--light-presses", "4", "--timer-wake-duration-s", "20"),
+             (("--compare-timer-wake-duration-s", "10"),)),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for duration_flags in baseline_flags:
+                with self.subTest(base_args=base_args, duration_flags=duration_flags):
+                    repeated = run_cli(*base_args, *duration_flags)
+                    self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                    self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or 10-only compare_timer_wake_duration_s match default calls.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_usage_patterns": ("moderate",)},
+            {"compare_start_charge_pcts": (Decimal(90),)},
+            {"compare_divider_drain_ma": (Decimal("0.05"),)},
+            {"compare_notification_cadences": (Decimal(4),)},
+            {"compare_held_button_cycles": (Decimal(10),)},
+            {"compare_storage_months": (Decimal(6),)},
+            {
+                "compare_sleep_ma": (Decimal("0.2"),),
+                "compare_temperatures": ("winter",),
+                "compare_usage_patterns": ("moderate",),
+                "compare_start_charge_pcts": (Decimal(90),),
+                "compare_divider_drain_ma": (Decimal("0.05"),),
+                "compare_notification_cadences": (Decimal(4),),
+                "compare_held_button_cycles": (Decimal(10),),
+                "compare_storage_months": (Decimal(6),),
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                for base_arg in ((), (Decimal(10),), (Decimal(10), Decimal("10.0"))):
+                    self.assertEqual(
+                        bl._format_profile_comparison(
+                            scenarios, self.constants, profiles, derating,
+                            compare_timer_wake_duration_s=base_arg, **kwargs,
+                        ),
+                        default_text,
+                    )
+
+        # Without --profile-compare, --compare-timer-wake-duration-s leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+            ("--sleep-ma", "0.2", "--timer-wake-duration-s", "20"),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for extra in (
+                ("--compare-timer-wake-duration-s", "20"),
+                ("--compare-timer-wake-duration-s", "1", "--compare-timer-wake-duration-s", "5"),
+            ):
+                with self.subTest(without_compare=base_args, extra=extra):
+                    with_wake = run_cli(*base_args, *extra)
+                    self.assertEqual(with_wake.returncode, 0, with_wake.stderr)
+                    self.assertEqual(with_wake.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_timer_wake_duration_compares_stated_durations_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        full_cmp = run_cli(*base_args, "--profile-compare")
+        wake_296 = run_cli(
+            "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--timer-wake-duration-s", "1", "--timer-wake-duration-s", "5",
+            "--timer-wake-duration-s", "20",
+        )
+        compared = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-timer-wake-duration-s", "20",
+            "--compare-timer-wake-duration-s", "5.0",
+            "--compare-timer-wake-duration-s", "5",
+            "--compare-timer-wake-duration-s", "1",
+            "--compare-timer-wake-duration-s", "10",
+        )
+        for res in (main_only, full_cmp, wake_296, compared):
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        report, combined = compared.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn(
+            "Timer wake durations compared: 1 s (0.03 mAh/wake), 5 s (0.15 mAh/wake), "
+            "10 s (0.3 mAh/wake, baseline), 20 s (0.6 mAh/wake).",
+            table,
+        )
+        self.assertIn(
+            "Assumption: 0.3 mAh placeholder represents a 10 s active wake duration "
+            "(derived average wake current: 108 mA = 0.3 mAh / (10 s / 3600 s/h); not a measurement).",
+            table,
+        )
+        self.assertIn(
+            "Assumed wake charge = 0.3 mAh × (d / 10 s), so 10 s reproduces the firmware placeholder cost; "
+            "standing deep-sleep drain keeps the 24 h framing.",
+            table,
+        )
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, notify 0/day on Low/Replace, lock 0/day, "
+            "and the compared timer wake durations plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs.",
+            crossover,
+        )
+        self.assertIn(
+            "Each row scales the placeholder timer wake cost linearly from the 10 s baseline (0.3 mAh/wake).",
+            crossover,
+        )
+        lower = combined.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        # 10 s baseline rows match default --profile-compare identically in both table and crossover.
+        _, full_combined = full_cmp.stdout.split("\nBattery profile comparison", 1)
+        full_table, full_cross = full_combined.split("\n\nProfile crossover summary", 1)
+        full_table_rows = [line.strip().split(" | ") for line in full_table.splitlines() if " | " in line][1:]
+        full_cross_rows = [line.strip().split(" | ") for line in full_cross.splitlines() if " | " in line][1:]
+        got_table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(
+            got_table_rows[0],
+            [
+                "Scenario", "Timer wake duration (s)", "Timer wake drain (mAh/day)",
+                "Temperature", "Alkaline AA x4", "NiMH AA x5",
+            ],
+        )
+        self.assertEqual(
+            got_cross_rows[0],
+            [
+                "Timer wake duration (s)", "Temperature",
+                "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+                "Equal (presses/day)", "Crossover (presses/day)",
+            ],
+        )
+        self.assertEqual(len(got_table_rows), 1 + 4 * 3)
+        self.assertEqual(len(got_cross_rows), 1 + 4 * 3)
+        self.assertEqual(
+            [[row[0], row[3], row[4], row[5]] for row in got_table_rows[1:] if row[1] == "10"],
+            full_table_rows,
+        )
+        self.assertEqual(
+            [row[1:] for row in got_cross_rows[1:] if row[0] == "10"],
+            full_cross_rows,
+        )
+
+        # Cross-check nominal rows against #296 --timer-wake-duration-s and all rows against
+        # direct simulate_lifecycle(..., replace(constants, mah_per_timer_wake=...)).
+        _, w296_section = wake_296.stdout.split("\nTimer wake duration sensitivity", 1)
+        _, w296_days = w296_section.split("Estimated Low / Replace days at nominal capacity", 1)
+        w296_by_profile = {}
+        for line in w296_days.splitlines():
+            if line.strip().startswith("Custom scenario | "):
+                parts = [part.strip() for part in line.strip().split(" | ")]
+                w296_by_profile[parts[1]] = [cell.split(" (")[0] for cell in parts[2:]]
+        alk_sd = replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh_sd = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        scen = bl.Scenario("Custom scenario", Decimal(4), self.constants.default_timer_wakes_per_day,
+                           Decimal(0), sleep_ma=Decimal("0.2"))
+        derating_pairs = ((Decimal(0), Decimal(0)), (Decimal(20), Decimal(10)), (Decimal(5), Decimal(3)))
+        for idx, (dur, drain_str) in enumerate((
+            (Decimal(1), "0.12"),
+            (Decimal(5), "0.6"),
+            (Decimal(10), "1.2"),
+            (Decimal(20), "2.4"),
+        )):
+            charge = bl.timer_wake_charge_mah(self.constants, dur)
+            c_dur = replace(self.constants, mah_per_timer_wake=charge)
+            for t_idx, (alk_der, nimh_der) in enumerate(derating_pairs):
+                row = got_table_rows[1 + 3 * idx + t_idx]
+                self.assertEqual(row[1], str(dur))
+                self.assertEqual(row[2], drain_str)
+                ra = bl.simulate_lifecycle(alk_sd, scen, c_dur, temperature_derating_pct=alk_der)
+                rn = bl.simulate_lifecycle(nimh_sd, scen, c_dur, temperature_derating_pct=nimh_der)
+                expected_a = f"{ra.days_to_low} / {ra.days_to_replace}"
+                expected_n = f"{rn.days_to_low} / {rn.days_to_replace}"
+                self.assertEqual(row[4], expected_a)
+                self.assertEqual(row[5], expected_n)
+                if t_idx == 0:
+                    self.assertEqual(expected_a, w296_by_profile["Alkaline AA x4"][idx])
+                    self.assertEqual(expected_n, w296_by_profile["NiMH AA x5"][idx])
+
+        # Winter crossover shifts downward as longer timer wakes raise daily drain.
+        winter_cross = [row for row in got_cross_rows[1:] if row[1] == "Winter (0 °C)"]
+        self.assertEqual(winter_cross[0], ["1", "Winter (0 °C)", "0–8", "12–100", "9–11", "12 (equal at 9–11)"])
+        self.assertEqual(winter_cross[1], ["5", "Winter (0 °C)", "0–8", "11–100", "9–10", "11 (equal at 9–10)"])
+        self.assertEqual(winter_cross[2], ["10", "Winter (0 °C)", "0–5", "10–100", "6–9", "10 (equal at 6–9)"])
+        self.assertEqual(winter_cross[3], ["20", "Winter (0 °C)", "0–2", "7–100", "3–6", "7 (equal at 3–6)"])
+
+        # Boundary durations (0 s, fractional 0.5 s, and max 86400 s).
+        bounds = run_cli(
+            "--light-presses", "4", "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-timer-wake-duration-s", "0",
+            "--compare-timer-wake-duration-s", "0.5",
+            "--compare-timer-wake-duration-s", "86400",
+        )
+        self.assertEqual(bounds.returncode, 0, bounds.stderr)
+        _, b_comb = bounds.stdout.split("\nBattery profile comparison", 1)
+        b_tbl, b_cross = b_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Timer wake durations compared: 0 s (0 mAh/wake), 0.5 s (0.015 mAh/wake), "
+            "10 s (0.3 mAh/wake, baseline), 86400 s (2592 mAh/wake).",
+            b_tbl,
+        )
+        self.assertIn("Custom scenario | 0 | 0 | Nominal (20–25 °C) |", b_tbl)
+        self.assertIn("Custom scenario | 0.5 | 0.06 | Nominal (20–25 °C) |", b_tbl)
+        self.assertIn("Custom scenario | 86400 | 10368 | Nominal (20–25 °C) | 1 / 1 | 1 / 1", b_tbl)
+        self.assertIn("86400 | Nominal (20–25 °C) | none | none | 0–100 | none", b_cross)
+
+        # Composes independently with --timer-wake-duration-s without altering either section.
+        both = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-timer-wake-duration-s", "20",
+            "--timer-wake-duration-s", "5",
+        )
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertIn(
+            "Timer wake durations compared: 10 s (0.3 mAh/wake, baseline), 20 s (0.6 mAh/wake).",
+            both.stdout,
+        )
+        self.assertIn("\nTimer wake duration sensitivity (analysis assumptions)", both.stdout)
+        self.assertIn("5 s (assumed) | 10 s (baseline)", both.stdout)
+
+    def test_cli_profile_compare_timer_wake_duration_combines_with_all_compare_options_unbounded_and_parsed_costs(self):
+        # Combines all nine --compare-* options together.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        eight_flags = (
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2",
+            "--compare-divider-drain",
+            "--compare-temperature", "winter",
+            "--compare-start-charge-pct", "90",
+            "--compare-notification-cadence", "4",
+            "--compare-held-button-drain", "10",
+            "--compare-storage-months", "6",
+        )
+        without_wake = run_cli(*base_args, *eight_flags)
+        combined_cmp = run_cli(*base_args, *eight_flags, "--compare-timer-wake-duration-s", "20")
+        self.assertEqual(without_wake.returncode, 0, without_wake.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Timer wake durations compared: 10 s (0.3 mAh/wake, baseline), 20 s (0.6 mAh/wake).",
+            table,
+        )
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, lock 0/day, "
+            "and the compared sleep currents, divider drains, starting charges, notification cadences, "
+            "held-button drains, storage periods and timer wake durations plus the report's "
+            "self-discharge and temperature derating inputs at the compared temperature.",
+            crossover,
+        )
+        self.assertIn(
+            "Each row scales the placeholder timer wake cost linearly from the 10 s baseline (0.3 mAh/wake).",
+            crossover,
+        )
+
+        table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(table_rows[0], [
+            "Baseline scenario", "Board sleep input (mA)", "Divider drain (mA)",
+            "Total standing drain incl. divider (mAh/day)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
+            "Extra light-press wake cycles/day", "Extra drain (mAh/day)",
+            "Storage months", "Timer wake duration (s)", "Timer wake drain (mAh/day)",
+            "Temperature", "Alkaline AA x4", "NiMH AA x5",
+        ])
+        self.assertEqual(cross_rows[0], [
+            "Board sleep input (mA)", "Divider drain (mA)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Extra light-press wake cycles/day",
+            "Storage months", "Timer wake duration (s)", "Temperature",
+            "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+            "Equal (presses/day)", "Crossover (presses/day)",
+        ])
+        self.assertEqual(len(table_rows), 1 + 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2)
+        self.assertEqual(len(cross_rows), 1 + 2 * 2 * 2 * 2 * 2 * 2 * 2)
+
+        # Every 10 s row matches the 8-option run without --compare-timer-wake-duration-s identically.
+        _, ww_comb = without_wake.stdout.split("\nBattery profile comparison", 1)
+        ww_tbl, ww_cross = ww_comb.split("\n\nProfile crossover summary", 1)
+        ww_tbl_rows = [line.strip().split(" | ") for line in ww_tbl.splitlines() if " | " in line][1:]
+        ww_cross_rows = [line.strip().split(" | ") for line in ww_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [[*r[:10], *r[12:]] for r in table_rows[1:] if r[10] == "10"],
+            ww_tbl_rows,
+        )
+        self.assertEqual(
+            [[*r[:6], *r[7:]] for r in cross_rows[1:] if r[6] == "10"],
+            ww_cross_rows,
+        )
+
+        # Cross-check a fully combined 9-option row against direct simulate_lifecycle.
+        alk_sd = replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh_sd = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        div_ma = bl.divider_standing_drain_ma()
+        _, _, mod_s, _ = bl._usage_pattern_scenarios(self.constants, Decimal("0.2"), div_ma)
+        combined_scen = replace(mod_s, light_presses_per_day=Decimal(14), notifications_per_day=Decimal(4))
+        c_20 = replace(self.constants, mah_per_timer_wake=bl.timer_wake_charge_mah(self.constants, Decimal(20)))
+        alk_res = bl.simulate_lifecycle(
+            alk_sd, combined_scen, c_20, temperature_derating_pct=Decimal(20),
+            start_charge_pct=bl._effective_start_charge_pct(alk_sd, Decimal(90), Decimal(6), div_ma),
+        )
+        nimh_res = bl.simulate_lifecycle(
+            nimh_sd, combined_scen, c_20, temperature_derating_pct=Decimal(10),
+            start_charge_pct=bl._effective_start_charge_pct(nimh_sd, Decimal(90), Decimal(6), div_ma),
+        )
+        div_label = bl._fmt_estimated_drain(div_ma)
+        row_9 = next(
+            r for r in table_rows[1:]
+            if r[:12] == [
+                "Moderate use (4 presses/day, notify off)", "0.2", div_label, "5.454545",
+                "90%", "4", "6", "10", "4", "6", "20", "2.4",
+            ]
+        )
+        self.assertEqual(row_9[13], f"{alk_res.days_to_low} / {alk_res.days_to_replace}")
+        self.assertEqual(row_9[14], f"{nimh_res.days_to_low} / {nimh_res.days_to_replace}")
+
+        # Pairwise combinations verify crossover prose and headers.
+        for extra_flags, expected_prose in (
+            (("--compare-sleep-ma", "0.2"),
+             "and the compared sleep currents and timer wake durations plus the report's "
+             "divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-divider-drain",),
+             "and the compared divider drains and timer wake durations plus the report's "
+             "sleep, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-start-charge-pct", "90"),
+             "and the compared starting charges and timer wake durations plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-notification-cadence", "4"),
+             "and the compared notification cadences and timer wake durations plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-held-button-drain", "10"),
+             "and the compared held-button drains and timer wake durations plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-storage-months", "6"),
+             "and the compared storage periods and timer wake durations plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+        ):
+            with self.subTest(extra_flags=extra_flags):
+                pair = run_cli(
+                    "--light-presses", "4", "--profile-compare",
+                    "--compare-temperature", "nominal",
+                    "--compare-timer-wake-duration-s", "20",
+                    *extra_flags,
+                )
+                self.assertEqual(pair.returncode, 0, pair.stderr)
+                self.assertIn(expected_prose, pair.stdout)
+
+        # Zero-drain unbounded behavior at 0 s on Idle and with --timer-wakes 0.
+        idle_zero = run_cli(
+            "--profile-compare",
+            "--compare-usage-pattern", "idle",
+            "--compare-temperature", "nominal",
+            "--compare-timer-wake-duration-s", "0",
+        )
+        self.assertEqual(idle_zero.returncode, 0, idle_zero.stderr)
+        _, iz_comb = idle_zero.stdout.split("\nBattery profile comparison", 1)
+        iz_tbl, iz_cross = iz_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Idle (timer only, notify off) | 0 | 0 | Nominal (20–25 °C) | "
+            "unbounded / unbounded | unbounded / unbounded",
+            iz_tbl,
+        )
+        self.assertIn("0 | Nominal (20–25 °C) | 1–100 | none | 0 | none", iz_cross)
+
+        no_timer = run_cli(
+            "--timer-wakes", "0", "--profile-compare",
+            "--compare-temperature", "nominal",
+            "--compare-timer-wake-duration-s", "20",
+        )
+        self.assertEqual(no_timer.returncode, 0, no_timer.stderr)
+        self.assertIn(
+            "Custom scenario | 10 | 0 | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            no_timer.stdout,
+        )
+        self.assertIn(
+            "Custom scenario | 20 | 0 | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            no_timer.stdout,
+        )
+
+        # All 10 default scenarios expand cleanly across 10 s + stated durations with per-scenario wake drain.
+        all_sc = run_cli(
+            "--profile-compare",
+            "--compare-timer-wake-duration-s", "5",
+            "--compare-timer-wake-duration-s", "20",
+        )
+        self.assertEqual(all_sc.returncode, 0, all_sc.stderr)
+        _, all_comb = all_sc.stdout.split("\nBattery profile comparison", 1)
+        all_tbl, _ = all_comb.split("\n\nProfile crossover summary", 1)
+        all_rows = [line.strip().split(" | ") for line in all_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(all_rows), 10 * 3 * 3)
+        self.assertIn("Infrequent timer (1 wake/day, notify off) | 20 | 0.6 | Nominal (20–25 °C) |", all_tbl)
+        self.assertIn("Idle (timer only, notify off) | 20 | 2.4 | Nominal (20–25 °C) |", all_tbl)
+        self.assertIn("Frequent timer (12 wakes/day, notify off) | 20 | 7.2 | Nominal (20–25 °C) |", all_tbl)
+
+        # Recomputes dynamically from parsed firmware constants (MAH_PER_TIMER_WAKE and TIMER_WAKEUP_US).
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            hdr = (ROOT_DIR / "firmware/battery_estimator.h").read_text(encoding="utf-8")
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, rep_i1 = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.5f", ino)
+            changed_ino, rep_i2 = re.subn(r"(TIMER_WAKEUP_US\s*=\s*)6ULL", r"\g<1>4ULL", changed_ino)
+            self.assertEqual((rep_i1, rep_i2), (1, 1))
+            (fw / "battery_estimator.h").write_text(hdr, encoding="utf-8")
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--compare-usage-pattern", "moderate",
+                "--compare-temperature", "nominal",
+                "--compare-timer-wake-duration-s", "20",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertIn(
+            "Timer wake durations compared: 10 s (0.5 mAh/wake, baseline), 20 s (1 mAh/wake).",
+            parsed.stdout,
+        )
+        self.assertIn(
+            "Assumption: 0.5 mAh placeholder represents a 10 s active wake duration "
+            "(derived average wake current: 180 mA = 0.5 mAh / (10 s / 3600 s/h); not a measurement).",
+            parsed.stdout,
+        )
+        c_mod = replace(
+            self.constants,
+            mah_per_timer_wake=Decimal("0.5"),
+            default_timer_wakes_per_day=Decimal(6),
+        )
+        _, _, mod_p, _ = bl._usage_pattern_scenarios(c_mod, Decimal(0), Decimal(0))
+        c_mod_20 = replace(c_mod, mah_per_timer_wake=Decimal(1))
+        alk_20 = bl.simulate_lifecycle(c_mod.alkaline, mod_p, c_mod_20)
+        nimh_20 = bl.simulate_lifecycle(c_mod.nimh, mod_p, c_mod_20)
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 20 | 6 | Nominal (20–25 °C) | "
+            f"{alk_20.days_to_low} / {alk_20.days_to_replace} | "
+            f"{nimh_20.days_to_low} / {nimh_20.days_to_replace}",
+            parsed.stdout,
+        )
+
+    def test_cli_profile_compare_timer_wake_duration_rejects_invalid_values(self):
+        for bad in ("-1", "-0.1", "86400.1", "86401", "abc", "nan", "inf", "-inf", "1e12", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-timer-wake-duration-s={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("INVALID: --compare-timer-wake-duration-s", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("86400.1"), bl.MAX_TIMER_WAKE_DURATION_S + 1,
+            Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            True, False, "abc", "", None,
+        ):
+            with self.subTest(direct_bad_duration=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_timer_wake_duration_s=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
