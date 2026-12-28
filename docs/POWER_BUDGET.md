@@ -338,6 +338,24 @@ python3 tools/battery_lifecycle.py \
   --compare-timer-wake-duration-s 20
 ```
 
+Repeat `--compare-load-collapse-threshold-v` (assumed threshold in V per cell,
+0 or more, e.g. the values from `--load-collapse-threshold-v`) with
+`--profile-compare` to also compare both packs at stated load-collapse
+threshold(s), reusing the load-collapse threshold assumption (a daily load
+check that models loaded voltage from the profile curve at the counted charge
+minus the illustrative load drop; the assumed check adds zero daily drain),
+standalone or alongside every other `--compare-*` option. The default
+count-only comparison stays as a `none` baseline row. Omitting
+`--compare-load-collapse-threshold-v` reproduces the default comparison output
+exactly.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25 \
+  --profile-compare --compare-usage-pattern moderate \
+  --compare-load-collapse-threshold-v 1.0 --compare-load-collapse-threshold-v 1.2
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all
