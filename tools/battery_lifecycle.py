@@ -16,6 +16,7 @@
                                      [--compare-usage-pattern PATTERN] ...
                                      [--compare-start-charge-pct PCT] ...
                                      [--compare-divider-drain] [--compare-divider-drain-ma MA] ...
+                                     [--compare-notification-cadence ATTEMPTS] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -135,6 +136,16 @@ standalone or alongside --compare-sleep-ma, --compare-temperature,
 --compare-usage-pattern and --compare-start-charge-pct. Omitting both (or
 stating only the report's divider drain) reproduces the default comparison
 output exactly.
+Repeat --compare-notification-cadence (assumed notification attempts/day once
+Low/Replace, >= 0, e.g. 0, 1, 4 or 24 from --notification-cadence) with
+--profile-compare to also compare both profiles across stated notification
+cadence(s), reusing the placeholder notification cost starting on the day the
+estimator reaches Low, standalone or alongside --compare-sleep-ma,
+--compare-temperature, --compare-usage-pattern, --compare-start-charge-pct and
+--compare-divider-drain/--compare-divider-drain-ma. Omitting
+--compare-notification-cadence (or stating only a cadence matching every
+compared scenario's notification rate) reproduces the default comparison output
+exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1269,7 +1280,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                compare_sleep_ma=(), compare_temperatures=(),
                                compare_usage_patterns=(),
                                compare_start_charge_pcts=(),
-                               compare_divider_drain_ma=()):
+                               compare_divider_drain_ma=(),
+                               compare_notification_cadences=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1345,6 +1357,22 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_start_charges.append(val)
 
+    validated_cadences = []
+    for raw in compare_notification_cadences:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_notification_cadence: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID compare_notification_cadence: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_cadences.append(val)
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1369,6 +1397,14 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     )
     start_charges = sorted({Decimal(100), *validated_start_charges}, reverse=True)
     has_extra_start_charge = len(start_charges) > 1
+    base_notify = _to_decimal(base.notifications_per_day)
+    scenario_baseline_cadences = {_to_decimal(scenario.notifications_per_day) for scenario in compared_scenarios}
+    notification_cadences = sorted({base_notify, *validated_cadences})
+    has_extra_cadence = len(notification_cadences) > 1 or any(
+        val != _to_decimal(scenario.notifications_per_day)
+        for scenario in compared_scenarios
+        for val in validated_cadences
+    )
 
     lines = [
         "Battery profile comparison (estimates only, based on placeholder event costs) — Low / Replace (days)",
@@ -1440,6 +1476,23 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             "  Starting charge offsets counted consumption at installation; "
             "Day 0 means the estimator reports that level or a more severe level at installation."
         )
+    if has_extra_cadence:
+        if len(scenario_baseline_cadences) == 1:
+            cadence_list = ", ".join(
+                f"{_fmt_num(cadence)}/day (baseline)" if cadence == base_notify else f"{_fmt_num(cadence)}/day"
+                for cadence in notification_cadences
+            )
+            lines.append(f"  Notification cadences compared (attempts/day once Low/Replace): {cadence_list}.")
+        else:
+            stated_list = ", ".join(f"{_fmt_num(cadence)}/day" for cadence in sorted(set(validated_cadences)))
+            lines.append(
+                "  Notification cadences compared (attempts/day once Low/Replace): "
+                f"each scenario's baseline plus {stated_list}."
+            )
+        lines.append(
+            f"  Each assumed notification attempt adds {_fmt_num(constants.mah_per_notify)} mAh "
+            "from the placeholder notification cost, starting on the day the estimator reaches Low."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1460,6 +1513,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         table_headers.append("Divider drain (mA) | Divider drain (mAh/day)")
     if has_extra_start_charge:
         table_headers.append("Starting charge (%)")
+    if has_extra_cadence:
+        table_headers.append("Notification cadence (attempts/day) | Added drain once Low/Replace (mAh/day)")
     table_headers.append("Temperature")
     table_headers.extend(profile.label for profile in profiles)
     lines.append("    " + " | ".join(table_headers))
@@ -1472,42 +1527,57 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             sorted({scenario_divider_ma, *validated_divider})
             if has_extra_divider else [scenario_divider_ma]
         )
+        scenario_notify = _to_decimal(scenario.notifications_per_day)
+        scenario_cadences = (
+            sorted({scenario_notify, *validated_cadences})
+            if has_extra_cadence else [scenario_notify]
+        )
         for current in scenario_currents:
             for divider in scenario_dividers:
-                if current == scenario_sleep_ma and divider == scenario_divider_ma:
-                    variant = scenario
-                else:
-                    variant = replace(scenario, sleep_ma=current, divider_drain_ma=divider)
                 if has_extra_sleep:
                     displayed_divider_daily = Decimal(_fmt_estimated_drain(_standing_daily_mah(divider)))
                     daily_drain = _standing_daily_mah(current) + displayed_divider_daily
                 for pct in start_charges:
-                    days_by_profile = [
-                        _selected_temperature_days(
-                            variant, profile, constants, derating_by_profile, selected_indices,
-                            start_charge_pct=pct,
-                        )
-                        for profile in profiles
-                    ]
-                    for temperature, *days in zip(temperatures, *days_by_profile):
-                        row = [scenario.name]
-                        if has_extra_sleep and has_extra_divider:
-                            row.extend([
-                                _fmt_num(current),
-                                divider_labels[divider],
-                                _fmt_num(daily_drain),
-                            ])
-                        elif has_extra_sleep:
-                            row.extend([_fmt_num(current), _fmt_num(daily_drain)])
-                        elif has_extra_divider:
-                            row.extend([
-                                divider_labels[divider],
-                                _fmt_estimated_drain(_standing_daily_mah(divider)),
-                            ])
-                        if has_extra_start_charge:
-                            row.append(f"{_fmt_num(pct)}%")
-                        row.extend([temperature, *days])
-                        lines.append("    " + " | ".join(row))
+                    for cadence in scenario_cadences:
+                        if (current == scenario_sleep_ma and divider == scenario_divider_ma
+                                and cadence == scenario_notify):
+                            variant = scenario
+                        else:
+                            variant = replace(
+                                scenario, sleep_ma=current, divider_drain_ma=divider,
+                                notifications_per_day=cadence,
+                            )
+                        days_by_profile = [
+                            _selected_temperature_days(
+                                variant, profile, constants, derating_by_profile, selected_indices,
+                                start_charge_pct=pct,
+                            )
+                            for profile in profiles
+                        ]
+                        for temperature, *days in zip(temperatures, *days_by_profile):
+                            row = [scenario.name]
+                            if has_extra_sleep and has_extra_divider:
+                                row.extend([
+                                    _fmt_num(current),
+                                    divider_labels[divider],
+                                    _fmt_num(daily_drain),
+                                ])
+                            elif has_extra_sleep:
+                                row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                            elif has_extra_divider:
+                                row.extend([
+                                    divider_labels[divider],
+                                    _fmt_estimated_drain(_standing_daily_mah(divider)),
+                                ])
+                            if has_extra_start_charge:
+                                row.append(f"{_fmt_num(pct)}%")
+                            if has_extra_cadence:
+                                row.extend([
+                                    _fmt_num(cadence),
+                                    _fmt_num(cadence * constants.mah_per_notify),
+                                ])
+                            row.extend([temperature, *days])
+                            lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1529,6 +1599,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         report_parts.append("divider")
     if has_extra_start_charge:
         compared_parts.append("starting charges")
+    if has_extra_cadence:
+        compared_parts.append("notification cadences")
     report_parts.extend(("self-discharge", "temperature derating"))
     if compared_parts:
         crossover_inputs = (
@@ -1537,13 +1609,17 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         )
     else:
         crossover_inputs = f"and the report's {_join_prose_list(report_parts)} inputs"
+    notify_clause = (
+        "" if has_extra_cadence
+        else f"notify {_fmt_num(base.notifications_per_day)}/day on Low/Replace, "
+    )
     lines.extend([
         "",
         "Profile crossover summary (estimates only, based on placeholder event costs) — days to Replace",
         f"  Sweeps {lo}–{hi} light presses/day (step {step}) with "
         f"timer {_fmt_num(base.timer_wakes_per_day)}/day, "
-        f"notify {_fmt_num(base.notifications_per_day)}/day on Low/Replace, "
-        f"lock {_fmt_num(base.lock_cycles_per_day)}/day, "
+        + notify_clause
+        + f"lock {_fmt_num(base.lock_cycles_per_day)}/day, "
         + crossover_inputs
         + temp_suffix,
         f"  Reports press counts where each profile has the longer days-to-Replace "
@@ -1557,6 +1633,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         crossover_headers.append("Divider drain (mA)")
     if has_extra_start_charge:
         crossover_headers.append("Starting charge (%)")
+    if has_extra_cadence:
+        crossover_headers.append("Notification cadence (attempts/day)")
     crossover_headers.extend([
         "Temperature",
         f"{alkaline.label} longer (presses/day)",
@@ -1568,28 +1646,36 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
 
     crossover_currents = sleep_currents if has_extra_sleep else [base_sleep_ma]
     crossover_dividers = divider_drains if has_extra_divider else [base_divider_ma]
+    crossover_cadences = notification_cadences if has_extra_cadence else [base_notify]
     for current in crossover_currents:
         for divider in crossover_dividers:
-            if current == base_sleep_ma and divider == base_divider_ma:
-                variant = base
-            else:
-                variant = replace(base, sleep_ma=current, divider_drain_ma=divider)
             for pct in start_charges:
-                summaries = _summarize_profile_crossover(
-                    variant, constants, profiles, derating_by_profile,
-                    temperature_indices=selected_indices,
-                    start_charge_pct=pct,
-                )
-                for temperature, summary in zip(temperatures, summaries):
-                    row = []
-                    if has_extra_sleep:
-                        row.append(_fmt_num(current))
-                    if has_extra_divider:
-                        row.append(divider_labels[divider])
-                    if has_extra_start_charge:
-                        row.append(f"{_fmt_num(pct)}%")
-                    row.extend((temperature, *summary))
-                    lines.append("    " + " | ".join(row))
+                for cadence in crossover_cadences:
+                    if (current == base_sleep_ma and divider == base_divider_ma
+                            and cadence == base_notify):
+                        variant = base
+                    else:
+                        variant = replace(
+                            base, sleep_ma=current, divider_drain_ma=divider,
+                            notifications_per_day=cadence,
+                        )
+                    summaries = _summarize_profile_crossover(
+                        variant, constants, profiles, derating_by_profile,
+                        temperature_indices=selected_indices,
+                        start_charge_pct=pct,
+                    )
+                    for temperature, summary in zip(temperatures, summaries):
+                        row = []
+                        if has_extra_sleep:
+                            row.append(_fmt_num(current))
+                        if has_extra_divider:
+                            row.append(divider_labels[divider])
+                        if has_extra_start_charge:
+                            row.append(f"{_fmt_num(pct)}%")
+                        if has_extra_cadence:
+                            row.append(_fmt_num(cadence))
+                        row.extend((temperature, *summary))
+                        lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2282,6 +2368,11 @@ def main(argv=None):
                         help="stated divider standing drain component in mA (>= 0, repeatable) to also compare "
                              "both profiles under --profile-compare; omitting or matching only the report's divider "
                              "drain keeps the default comparison output unchanged")
+    parser.add_argument("--compare-notification-cadence", action="append", default=[], metavar="ATTEMPTS",
+                        help="assumed notification attempts per day once Low/Replace (>= 0, e.g. 0, 1, 4, 24; "
+                             "repeatable) to also compare both profiles under --profile-compare; omitting or "
+                             "matching every compared scenario's notification rate keeps the default comparison "
+                             "output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2372,6 +2463,10 @@ def main(argv=None):
     ]
     if args.compare_divider_drain:
         compare_divider_drains.append(estimated_divider_ma)
+    compare_notification_cadences = [
+        _nonnegative_decimal(raw, "--compare-notification-cadence", parser)
+        for raw in args.compare_notification_cadence
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2438,6 +2533,7 @@ def main(argv=None):
             compare_usage_patterns=args.compare_usage_pattern,
             compare_start_charge_pcts=compare_start_charge_pcts,
             compare_divider_drain_ma=compare_divider_drains,
+            compare_notification_cadences=compare_notification_cadences,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(

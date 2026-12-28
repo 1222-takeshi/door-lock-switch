@@ -2861,6 +2861,438 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_divider_drain_ma=(bad,),
                     )
 
+    def test_cli_profile_compare_cadence_default_and_without_flag_reproduce_existing_outputs(self):
+        # Matching every compared scenario's notification rate reproduces the default output byte-identically.
+        for base_args, same_cadence_flags in (
+            (("--profile-compare", "--light-presses", "4"),
+             (("--compare-notification-cadence", "0"), ("--compare-notification-cadence", "0.0"),
+              ("--compare-notification-cadence", "0", "--compare-notification-cadence", "0.0"))),
+            (("--profile-compare", "--light-presses", "4", "--notifications", "4"),
+             (("--compare-notification-cadence", "4"), ("--compare-notification-cadence", "4.0"))),
+            (("--profile-compare", "--compare-usage-pattern", "moderate"),
+             (("--compare-notification-cadence", "0"),)),
+            (("--profile-compare", "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+              "--compare-sleep-ma", "0.2", "--compare-divider-drain",
+              "--compare-temperature", "winter", "--compare-start-charge-pct", "90",
+              "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+             (("--compare-notification-cadence", "0"), ("--compare-notification-cadence", "0.0"))),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for cadence_flags in same_cadence_flags:
+                with self.subTest(base_args=base_args, cadence_flags=cadence_flags):
+                    repeated = run_cli(*base_args, *cadence_flags)
+                    self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                    self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or baseline-only compare_notification_cadences match default calls.
+        scenarios = bl.default_scenarios(self.constants)
+        uniform_scenarios = (scenarios[2],)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_usage_patterns": ("moderate",)},
+            {"compare_start_charge_pcts": (Decimal(90),)},
+            {"compare_divider_drain_ma": (Decimal("0.05"),)},
+            {
+                "compare_sleep_ma": (Decimal("0.2"),),
+                "compare_temperatures": ("winter",),
+                "compare_usage_patterns": ("moderate",),
+                "compare_start_charge_pcts": (Decimal(90),),
+                "compare_divider_drain_ma": (Decimal("0.05"),),
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_notification_cadences=(), **kwargs,
+                    ),
+                    default_text,
+                )
+                uniform_default = bl._format_profile_comparison(
+                    uniform_scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        uniform_scenarios, self.constants, profiles, derating,
+                        compare_notification_cadences=(Decimal(0), Decimal("0.0")), **kwargs,
+                    ),
+                    uniform_default,
+                )
+
+        # Without --profile-compare, --compare-notification-cadence leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+            ("--sleep-ma", "0.2", "--notification-cadence"),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for extra in (
+                ("--compare-notification-cadence", "1"),
+                ("--compare-notification-cadence", "4", "--compare-notification-cadence", "24"),
+            ):
+                with self.subTest(without_compare=base_args, extra=extra):
+                    with_cadence = run_cli(*base_args, *extra)
+                    self.assertEqual(with_cadence.returncode, 0, with_cadence.stderr)
+                    self.assertEqual(with_cadence.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_cadence_compares_stated_cadences_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        compared = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-notification-cadence", "24",
+            "--compare-notification-cadence", "1",
+            "--compare-notification-cadence", "4",
+            "--compare-notification-cadence", "4.0",
+            "--compare-notification-cadence", "0",
+        )
+        self.assertEqual(main_only.returncode, 0, main_only.stderr)
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+
+        report, combined = compared.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn(
+            "Notification cadences compared (attempts/day once Low/Replace): "
+            "0/day (baseline), 1/day, 4/day, 24/day.",
+            table,
+        )
+        self.assertIn(
+            "Each assumed notification attempt adds 1.5 mAh from the placeholder notification cost, "
+            "starting on the day the estimator reaches Low.",
+            table,
+        )
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, lock 0/day, "
+            "and the compared notification cadences plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs.",
+            crossover,
+        )
+        lower = combined.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        got_table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(
+            got_table_rows[0],
+            ["Scenario", "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
+             "Temperature", "Alkaline AA x4", "NiMH AA x5"],
+        )
+        self.assertEqual(
+            got_cross_rows[0],
+            [
+                "Notification cadence (attempts/day)", "Temperature",
+                "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+                "Equal (presses/day)", "Crossover (presses/day)",
+            ],
+        )
+        self.assertEqual(len(got_table_rows), 1 + 4 * 3)
+        self.assertEqual(len(got_cross_rows), 1 + 4 * 3)
+        self.assertEqual(
+            [(row[1], row[2]) for row in got_table_rows[1::3]],
+            [("0", "0"), ("1", "1.5"), ("4", "6"), ("24", "36")],
+        )
+
+        # Cross-check every compared cadence against standalone --notifications N --profile-compare.
+        for index, cadence in enumerate(("0", "1", "4", "24")):
+            standalone = run_cli(*base_args, "--notifications", cadence, "--profile-compare")
+            self.assertEqual(standalone.returncode, 0, standalone.stderr)
+            _, st_combined = standalone.stdout.split("\nBattery profile comparison", 1)
+            st_table, st_cross = st_combined.split("\n\nProfile crossover summary", 1)
+            st_table_rows = [line.strip().split(" | ") for line in st_table.splitlines() if " | " in line][1:]
+            st_cross_rows = [line.strip().split(" | ") for line in st_cross.splitlines() if " | " in line][1:]
+            slice_table = got_table_rows[1 + 3 * index:1 + 3 * (index + 1)]
+            slice_cross = got_cross_rows[1 + 3 * index:1 + 3 * (index + 1)]
+            for got, expected in zip(slice_table, st_table_rows):
+                self.assertEqual([got[0], got[3], got[4], got[5]], expected)
+            for got, expected in zip(slice_cross, st_cross_rows):
+                self.assertEqual(got[1:], expected)
+
+        # Cross-check built-in moderate usage + #303 cadences (0, 1, 4, 24) against --notification-cadence.
+        cadence_303 = run_cli("--notification-cadence")
+        cmp_303 = run_cli(
+            "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-temperature", "nominal",
+            "--compare-notification-cadence", "1",
+            "--compare-notification-cadence", "4",
+            "--compare-notification-cadence", "24",
+        )
+        self.assertEqual(cadence_303.returncode, 0, cadence_303.stderr)
+        self.assertEqual(cmp_303.returncode, 0, cmp_303.stderr)
+        _, table_303 = cadence_303.stdout.split("\nNotification cadence", 1)
+        rows_303 = [line.strip().split(" | ") for line in table_303.splitlines() if " | " in line][1:]
+        _, cmp_303_body = cmp_303.stdout.split("\nBattery profile comparison", 1)
+        cmp_303_tbl, _ = cmp_303_body.split("\n\nProfile crossover summary", 1)
+        cmp_303_rows = [line.strip().split(" | ") for line in cmp_303_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(cmp_303_rows), len(rows_303))
+        for got, ref in zip(cmp_303_rows, rows_303):
+            self.assertEqual(got[1], ref[0])
+            self.assertEqual(got[2], ref[1])
+            self.assertEqual(got[4], ref[2].split(" (", 1)[0])
+            self.assertEqual(got[5], ref[3].split(" (", 1)[0])
+
+        # Nonzero report baseline (--notifications 4) labels 4/day as baseline and sorts ascending.
+        from_four = run_cli(
+            *base_args, "--notifications", "4", "--profile-compare",
+            "--compare-notification-cadence", "0", "--compare-notification-cadence", "24",
+        )
+        self.assertEqual(from_four.returncode, 0, from_four.stderr)
+        self.assertIn(
+            "Notification cadences compared (attempts/day once Low/Replace): "
+            "0/day, 4/day (baseline), 24/day.",
+            from_four.stdout,
+        )
+
+    def test_cli_profile_compare_cadence_combines_with_all_compare_options_unbounded_and_parsed_costs(self):
+        # Exact docs/POWER_BUDGET.md example combining all six --compare-* options.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        five_flags = (
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-divider-drain", "--compare-divider-drain-ma", "0.05",
+            "--compare-temperature", "winter",
+            "--compare-start-charge-pct", "90",
+        )
+        without_cadence = run_cli(*base_args, *five_flags)
+        combined_cmp = run_cli(
+            *base_args, *five_flags,
+            "--compare-notification-cadence", "1",
+            "--compare-notification-cadence", "4",
+        )
+        self.assertEqual(without_cadence.returncode, 0, without_cadence.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Usage patterns compared: Moderate use (4 presses/day, notify off), "
+            "Heavy use (10 presses/day, notify off).",
+            table,
+        )
+        self.assertIn(
+            "Sleep currents compared (board sleep inputs; combined with each compared divider drain): "
+            "0 mA (baseline), 0.2 mA, 0.5 mA.",
+            table,
+        )
+        self.assertIn("Divider standing drains compared: 0 mA (baseline), 0.0272727 mA, 0.05 mA.", table)
+        self.assertIn("Starting charges compared: 100% (baseline), 90%.", table)
+        self.assertIn(
+            "Notification cadences compared (attempts/day once Low/Replace): 0/day (baseline), 1/day, 4/day.",
+            table,
+        )
+        self.assertIn("Temperature compared: Winter (0 °C).", table)
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, lock 0/day, "
+            "and the compared sleep currents, divider drains, starting charges and notification cadences "
+            "plus the report's self-discharge and temperature derating inputs at the compared temperature.",
+            crossover,
+        )
+
+        table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(table_rows[0], [
+            "Scenario", "Board sleep input (mA)", "Divider drain (mA)",
+            "Total standing drain incl. divider (mAh/day)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
+            "Temperature", "Alkaline AA x4", "NiMH AA x5",
+        ])
+        self.assertEqual(cross_rows[0], [
+            "Board sleep input (mA)", "Divider drain (mA)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Temperature",
+            "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+            "Equal (presses/day)", "Crossover (presses/day)",
+        ])
+        self.assertEqual(len(table_rows), 1 + 2 * 3 * 3 * 2 * 3)
+        self.assertEqual(len(cross_rows), 1 + 3 * 3 * 2 * 3)
+
+        # Every 0-cadence row matches the 5-option run without --compare-notification-cadence identically.
+        _, wc_comb = without_cadence.stdout.split("\nBattery profile comparison", 1)
+        wc_tbl, wc_cross = wc_comb.split("\n\nProfile crossover summary", 1)
+        wc_tbl_rows = [line.strip().split(" | ") for line in wc_tbl.splitlines() if " | " in line][1:]
+        wc_cross_rows = [line.strip().split(" | ") for line in wc_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [[*r[:5], *r[7:]] for r in table_rows[1:] if r[5] == "0"],
+            wc_tbl_rows,
+        )
+        self.assertEqual(
+            [[*r[:3], *r[4:]] for r in cross_rows[1:] if r[3] == "0"],
+            wc_cross_rows,
+        )
+
+        # Pairwise combinations verify crossover prose and headers.
+        sleep_cad = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-sleep-ma", "0.2", "--compare-notification-cadence", "4",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(sleep_cad.returncode, 0, sleep_cad.stderr)
+        self.assertIn(
+            "and the compared sleep currents and notification cadences plus the report's "
+            "divider, self-discharge and temperature derating inputs at the compared temperature.",
+            sleep_cad.stdout,
+        )
+        self.assertIn(
+            "Scenario | Sleep input (mA) | Sleep drain (mAh/day) | "
+            "Notification cadence (attempts/day) | Added drain once Low/Replace (mAh/day) | "
+            "Temperature | Alkaline AA x4 | NiMH AA x5",
+            sleep_cad.stdout,
+        )
+
+        div_cad = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-divider-drain", "--compare-notification-cadence", "4",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(div_cad.returncode, 0, div_cad.stderr)
+        self.assertIn(
+            "and the compared divider drains and notification cadences plus the report's "
+            "sleep, self-discharge and temperature derating inputs at the compared temperature.",
+            div_cad.stdout,
+        )
+
+        start_cad = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-start-charge-pct", "90", "--compare-notification-cadence", "4",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(start_cad.returncode, 0, start_cad.stderr)
+        self.assertIn(
+            "and the compared starting charges and notification cadences plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs at the compared temperature.",
+            start_cad.stdout,
+        )
+
+        # Preserves --compare-s abbreviation alongside --compare-notification-cadence.
+        abbrev = run_cli(
+            "--profile-compare", "--compare-s=0.2",
+            "--compare-notification-cadence", "4", "--compare-temperature", "nominal",
+        )
+        full_opt = run_cli(
+            "--profile-compare", "--compare-sleep-ma", "0.2",
+            "--compare-notification-cadence", "4", "--compare-temperature", "nominal",
+        )
+        self.assertEqual(abbrev.returncode, 0, abbrev.stderr)
+        self.assertEqual(abbrev.stdout, full_opt.stdout)
+
+        # Zero base drain stays unbounded at 100% starting charge (notifications only fire once Low),
+        # while an already-Low 30% starting charge reaches Replace in finite days with nonzero cadence.
+        zero_drain = run_cli(
+            "--timer-wakes", "0", "--profile-compare",
+            "--compare-start-charge-pct", "30",
+            "--compare-notification-cadence", "4",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(zero_drain.returncode, 0, zero_drain.stderr)
+        _, zd_comb = zero_drain.stdout.split("\nBattery profile comparison", 1)
+        zd_tbl, _ = zd_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Custom scenario | 100% | 4 | 6 | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            zd_tbl,
+        )
+        self.assertIn(
+            "Custom scenario | 30% | 0 | 0 | Nominal (20–25 °C) | 0 / unbounded | 0 / unbounded",
+            zd_tbl,
+        )
+        zero_scen = bl.Scenario("Custom scenario", Decimal(0), Decimal(0), Decimal(4))
+        alk_30 = bl.simulate_lifecycle(self.constants.alkaline, zero_scen, self.constants, start_charge_pct=Decimal(30))
+        nimh_30 = bl.simulate_lifecycle(self.constants.nimh, zero_scen, self.constants, start_charge_pct=Decimal(30))
+        self.assertIn(
+            f"Custom scenario | 30% | 4 | 6 | Nominal (20–25 °C) | "
+            f"0 / {alk_30.days_to_replace} | 0 / {nimh_30.days_to_replace}",
+            zd_tbl,
+        )
+
+        # All 10 default scenarios have mixed baseline cadences (0, 1, 4, 12) and deduplicate per scenario.
+        for stated, expected_per_temp in (("24", 20), ("4", 18), ("0", 14)):
+            with self.subTest(default_scenarios_cadence=stated):
+                all_sc = run_cli("--profile-compare", "--compare-notification-cadence", stated)
+                self.assertEqual(all_sc.returncode, 0, all_sc.stderr)
+                _, all_comb = all_sc.stdout.split("\nBattery profile comparison", 1)
+                all_tbl, _ = all_comb.split("\n\nProfile crossover summary", 1)
+                self.assertIn(
+                    f"Notification cadences compared (attempts/day once Low/Replace): "
+                    f"each scenario's baseline plus {stated}/day.",
+                    all_tbl,
+                )
+                all_rows = [line.strip().split(" | ") for line in all_tbl.splitlines() if " | " in line][1:]
+                self.assertEqual(len(all_rows), expected_per_temp * 3)
+
+        # Recomputes dynamically from parsed firmware MAH_PER_NOTIFY constant.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_NOTIFY\s*=\s*)[\d.]+f", r"\g<1>2.0f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--compare-usage-pattern", "moderate",
+                "--compare-temperature", "nominal",
+                "--compare-notification-cadence", "4",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        c_mod = replace(self.constants, mah_per_notify=Decimal("2.0"))
+        _, _, mod_s, _ = bl._usage_pattern_scenarios(c_mod, Decimal(0), Decimal(0))
+        mod_4 = replace(mod_s, notifications_per_day=Decimal(4))
+        alk_cad = bl.simulate_lifecycle(c_mod.alkaline, mod_4, c_mod)
+        nimh_cad = bl.simulate_lifecycle(c_mod.nimh, mod_4, c_mod)
+        self.assertIn("Each assumed notification attempt adds 2 mAh", parsed.stdout)
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 4 | 8 | Nominal (20–25 °C) | "
+            f"{alk_cad.days_to_low} / {alk_cad.days_to_replace} | "
+            f"{nimh_cad.days_to_low} / {nimh_cad.days_to_replace}",
+            parsed.stdout,
+        )
+
+    def test_cli_profile_compare_cadence_rejects_invalid_values(self):
+        for bad in ("-1", "-0.1", "abc", "nan", "inf", "-inf", "1e12", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-notification-cadence={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("INVALID: --compare-notification-cadence", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            bl.MAX_CLI_VALUE + 1, True, False, "abc", "", None,
+        ):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_notification_cadences=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
