@@ -12,7 +12,7 @@
                                      [--start-charge-pct PCT] ...
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
-                                     [--compare-sleep-ma MA] ...
+                                     [--compare-sleep-ma MA] ... [--compare-temperature TEMP] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -105,6 +105,11 @@ at stated non-default sleep currents, reusing the sleep-current sensitivity
 input framing (board sleep plus divider when a separate divider component is
 enabled). Omitting --compare-sleep-ma (or stating only the report's sleep
 current) reproduces the default comparison output exactly.
+Repeat --compare-temperature (nominal, winter, summer) with --profile-compare
+to compare both profiles at the stated temperature regime(s), reusing the
+configured temperature derating inputs, standalone or alongside
+--compare-sleep-ma. Omitting --compare-temperature (or selecting all three)
+reproduces the default comparison output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1147,35 +1152,31 @@ def _format_int_ranges(values):
 
 
 def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by_profile,
-                                 press_range=CROSSOVER_LIGHT_PRESS_RANGE):
+                                 press_range=CROSSOVER_LIGHT_PRESS_RANGE,
+                                 temperature_indices=(0, 1, 2)):
     alkaline, nimh = profiles
     presses = tuple(press_range)
-    alk_nominal = []
-    nimh_nominal = []
-    for count in presses:
-        scenario = replace(base_scenario, light_presses_per_day=Decimal(count))
-        alk_nominal.append(simulate_lifecycle(alkaline, scenario, constants).days_to_replace)
-        nimh_nominal.append(simulate_lifecycle(nimh, scenario, constants).days_to_replace)
+    cache = {}
 
-    def days_for(profile, rate, nominal_days):
-        if not rate:
-            return nominal_days
-        return [
-            simulate_lifecycle(
-                profile,
-                replace(base_scenario, light_presses_per_day=Decimal(count)),
-                constants,
-                temperature_derating_pct=rate,
-            ).days_to_replace
-            for count in presses
-        ]
+    def days_for(profile, rate):
+        key = (profile.key, rate)
+        if key not in cache:
+            cache[key] = [
+                simulate_lifecycle(
+                    profile,
+                    replace(base_scenario, light_presses_per_day=Decimal(count)),
+                    constants,
+                    temperature_derating_pct=rate,
+                ).days_to_replace
+                for count in presses
+            ]
+        return cache[key]
 
-    alk_cold, alk_hot = derating_by_profile[alkaline.key]
-    nimh_cold, nimh_hot = derating_by_profile[nimh.key]
-    series = (
-        (alk_nominal, nimh_nominal),
-        (days_for(alkaline, alk_cold, alk_nominal), days_for(nimh, nimh_cold, nimh_nominal)),
-        (days_for(alkaline, alk_hot, alk_nominal), days_for(nimh, nimh_hot, nimh_nominal)),
+    alk_rates = (Decimal(0), *derating_by_profile[alkaline.key])
+    nimh_rates = (Decimal(0), *derating_by_profile[nimh.key])
+    series = tuple(
+        (days_for(alkaline, alk_rates[index]), days_for(nimh, nimh_rates[index]))
+        for index in temperature_indices
     )
     summaries = []
     for alk_days, nimh_days in series:
@@ -1212,9 +1213,45 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
     return tuple(summaries)
 
 
-def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile, compare_sleep_ma=()):
+def _selected_temperature_days(scenario, profile, constants, derating_by_profile, selected_indices):
+    rates = (Decimal(0), *derating_by_profile[profile.key])
+    cache = {}
+    days = []
+    for index in selected_indices:
+        rate = rates[index]
+        if rate not in cache:
+            cache[rate] = _format_transition_days(
+                simulate_lifecycle(profile, scenario, constants, temperature_derating_pct=rate)
+            )
+        days.append(cache[rate])
+    return days
+
+
+def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile,
+                               compare_sleep_ma=(), compare_temperatures=()):
     winter, summer = DERATING_TEMPERATURES_C
-    temperatures = ("Nominal (20–25 °C)", f"Winter ({winter} °C)", f"Summer ({summer} °C)")
+    all_temperatures = (
+        ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
+        ("winter", f"Winter ({winter} °C)", f"{winter} °C", 0),
+        ("summer", f"Summer ({summer} °C)", f"{summer} °C", 1),
+    )
+    valid_temperatures = {key for key, _, _, _ in all_temperatures}
+    selected_temp_keys = set()
+    for raw in compare_temperatures:
+        if not isinstance(raw, str) or raw not in valid_temperatures:
+            raise ValueError(
+                f"INVALID compare_temperature: {raw!r} (need one of: nominal, winter, summer)"
+            )
+        selected_temp_keys.add(raw)
+
+    has_filtered_temperatures = bool(selected_temp_keys) and len(selected_temp_keys) < len(all_temperatures)
+    selected_indices = tuple(
+        index for index, (key, _, _, _) in enumerate(all_temperatures)
+        if not has_filtered_temperatures or key in selected_temp_keys
+    )
+    selected_temps = tuple(all_temperatures[index] for index in selected_indices)
+    temperatures = tuple(label for _, label, _, _ in selected_temps)
+
     validated_sleep = []
     for raw in compare_sleep_ma:
         try:
@@ -1258,6 +1295,20 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         else:
             lines.append(f"  Sleep currents compared: {sleep_list}.")
+    if has_filtered_temperatures:
+        temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
+        lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
+        derating_notes = []
+        for profile in profiles:
+            profile_rates = derating_by_profile[profile.key]
+            parts = [
+                f"{_fmt_num(Decimal(0) if rate_idx is None else profile_rates[rate_idx])}% at {temp_text}"
+                for _, _, temp_text, rate_idx in selected_temps
+            ]
+            derating_notes.append(f"{profile.label} {', '.join(parts)}")
+        lines.append(f"  Applied temperature derating: {'; '.join(derating_notes)}.")
+
+    if has_extra_sleep:
         lines.append(
             f"    Scenario | {sleep_col_header} | Temperature | "
             + " | ".join(profile.label for profile in profiles)
@@ -1272,8 +1323,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                 variant = scenario if current == scenario_sleep_ma else replace(scenario, sleep_ma=current)
                 daily_drain = _standing_daily_mah(current) + scenario_divider_daily
                 days_by_profile = [
-                    _temperature_transition_days(
-                        variant, simulate_lifecycle(profile, variant, constants), constants, derating_by_profile
+                    _selected_temperature_days(
+                        variant, profile, constants, derating_by_profile, selected_indices
                     )
                     for profile in profiles
                 ]
@@ -1285,8 +1336,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         lines.append("    Scenario | Temperature | " + " | ".join(profile.label for profile in profiles))
         for scenario in scenarios:
             days_by_profile = [
-                _temperature_transition_days(
-                    scenario, simulate_lifecycle(profile, scenario, constants), constants, derating_by_profile
+                _selected_temperature_days(
+                    scenario, profile, constants, derating_by_profile, selected_indices
                 )
                 for profile in profiles
             ]
@@ -1296,6 +1347,11 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
     alkaline, nimh = profiles
+    temp_suffix = (
+        (" at the compared temperature." if len(selected_temps) == 1 else " at the compared temperatures.")
+        if has_filtered_temperatures
+        else "."
+    )
     lines.extend([
         "",
         "Profile crossover summary (estimates only, based on placeholder event costs) — days to Replace",
@@ -1304,10 +1360,11 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         f"notify {_fmt_num(base.notifications_per_day)}/day on Low/Replace, "
         f"lock {_fmt_num(base.lock_cycles_per_day)}/day, "
         + (
-            "and the compared sleep currents plus the report's divider, self-discharge and temperature derating inputs."
+            "and the compared sleep currents plus the report's divider, self-discharge and temperature derating inputs"
             if has_extra_sleep
-            else "and the report's sleep, divider, self-discharge and temperature derating inputs."
-        ),
+            else "and the report's sleep, divider, self-discharge and temperature derating inputs"
+        )
+        + temp_suffix,
         f"  Reports press counts where each profile has the longer days-to-Replace "
         f"(unbounded > finite) and any press count where the longer profile switches "
         f"within {lo}–{hi} presses/day.",
@@ -1319,7 +1376,9 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         )
         for current in sleep_currents:
             variant = base if current == base_sleep_ma else replace(base, sleep_ma=current)
-            summaries = _summarize_profile_crossover(variant, constants, profiles, derating_by_profile)
+            summaries = _summarize_profile_crossover(
+                variant, constants, profiles, derating_by_profile, temperature_indices=selected_indices,
+            )
             for temperature, summary in zip(temperatures, summaries):
                 lines.append("    " + " | ".join((_fmt_num(current), temperature, *summary)))
     else:
@@ -1327,7 +1386,9 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"    Temperature | {alkaline.label} longer (presses/day) | "
             f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)"
         )
-        summaries = _summarize_profile_crossover(base, constants, profiles, derating_by_profile)
+        summaries = _summarize_profile_crossover(
+            base, constants, profiles, derating_by_profile, temperature_indices=selected_indices,
+        )
         for temperature, summary in zip(temperatures, summaries):
             lines.append("    " + " | ".join((temperature, *summary)))
     return "\n".join(lines)
@@ -1997,6 +2058,11 @@ def main(argv=None):
                         help="stated sleep current in mA (>= 0, repeatable) to also compare both profiles "
                              "under --profile-compare; omitting or matching only the report's sleep current "
                              "keeps the default comparison output unchanged")
+    parser.add_argument("--compare-temperature", choices=("nominal", "winter", "summer"),
+                        action="append", default=[], metavar="TEMP",
+                        help="stated temperature regime (nominal, winter, summer; repeatable) to compare "
+                             "both profiles under --profile-compare using the configured temperature derating "
+                             "inputs; omitting or selecting all three keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2139,6 +2205,7 @@ def main(argv=None):
         print("\n" + _format_profile_comparison(
             scenarios, constants, configured_profiles, derating_by_profile,
             compare_sleep_ma=compare_sleep_currents,
+            compare_temperatures=args.compare_temperature,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(

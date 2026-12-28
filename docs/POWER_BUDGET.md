@@ -152,6 +152,22 @@ python3 tools/battery_lifecycle.py --light-presses 4 \
   --profile-compare --compare-sleep-ma 0.2 --compare-sleep-ma 0.5
 ```
 
+Repeat `--compare-temperature` (`nominal`, `winter`, `summer`) with
+`--profile-compare` to compare both packs at the stated temperature regime(s),
+reusing the configured `--derating-{alkaline,nimh}-pct-at-{0c,40c}` inputs,
+standalone or alongside `--compare-sleep-ma`. Omitting `--compare-temperature`,
+or selecting all three regimes, reproduces the default comparison output
+exactly.
+
+```sh
+python3 tools/battery_lifecycle.py --light-presses 4 \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --profile-compare --compare-sleep-ma 0.2 --compare-sleep-ma 0.5 \
+  --compare-temperature winter
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all

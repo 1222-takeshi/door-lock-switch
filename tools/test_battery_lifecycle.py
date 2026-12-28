@@ -1349,6 +1349,299 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_sleep_ma=(bad,),
                     )
 
+    def test_cli_profile_compare_temperature_default_and_without_flag_reproduce_existing_outputs(self):
+        # Selecting all three temperature regimes reproduces the default comparison output byte-identically,
+        # both standalone and combined with --compare-sleep-ma and --divider-drain.
+        all_three = (
+            "--compare-temperature", "summer",
+            "--compare-temperature", "nominal",
+            "--compare-temperature", "winter",
+            "--compare-temperature", "winter",
+        )
+        for base_args in (
+            ("--profile-compare",),
+            ("--profile-compare", "--light-presses", "4", "--divider-drain"),
+            ("--profile-compare", "--sleep-ma", "0.2", "--light-presses", "4",
+             "--alkaline-self-discharge-pct-per-month", "0.25",
+             "--nimh-self-discharge-pct-per-month", "1.25",
+             "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+             "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3"),
+            ("--profile-compare", "--light-presses", "4",
+             "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+             "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+        ):
+            with self.subTest(base_args=base_args):
+                baseline = run_cli(*base_args)
+                repeated = run_cli(*base_args, *all_three)
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or all-three compare_temperatures match the default call.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        default_text = bl._format_profile_comparison(scenarios, self.constants, profiles, derating)
+        self.assertEqual(
+            bl._format_profile_comparison(scenarios, self.constants, profiles, derating, compare_temperatures=()),
+            default_text,
+        )
+        self.assertEqual(
+            bl._format_profile_comparison(
+                scenarios, self.constants, profiles, derating,
+                compare_temperatures=("summer", "nominal", "winter", "nominal"),
+            ),
+            default_text,
+        )
+
+        # Without --profile-compare, --compare-temperature leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+        ):
+            with self.subTest(without_compare=base_args):
+                baseline = run_cli(*base_args)
+                with_temp = run_cli(*base_args, "--compare-temperature", "winter")
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(with_temp.returncode, 0, with_temp.stderr)
+                self.assertEqual(with_temp.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_temperature_filters_stated_temperatures_and_cross_checks_default(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        full_cmp = run_cli(*base_args, "--profile-compare")
+        self.assertEqual(main_only.returncode, 0, main_only.stderr)
+        self.assertEqual(full_cmp.returncode, 0, full_cmp.stderr)
+        _, full_combined = full_cmp.stdout.split("\nBattery profile comparison", 1)
+        full_table, full_cross = full_combined.split("\n\nProfile crossover summary", 1)
+        full_table_rows = [line.strip() for line in full_table.splitlines() if " | " in line]
+        full_cross_rows = [line.strip() for line in full_cross.splitlines() if " | " in line]
+
+        for temp_key, temp_idx, temp_label, derating_line in (
+            ("nominal", 1, "Nominal (20–25 °C)",
+             "Applied temperature derating: Alkaline AA x4 0% at 20–25 °C; NiMH AA x5 0% at 20–25 °C."),
+            ("winter", 2, "Winter (0 °C)",
+             "Applied temperature derating: Alkaline AA x4 20% at 0 °C; NiMH AA x5 10% at 0 °C."),
+            ("summer", 3, "Summer (40 °C)",
+             "Applied temperature derating: Alkaline AA x4 5% at 40 °C; NiMH AA x5 3% at 40 °C."),
+        ):
+            with self.subTest(temp_key=temp_key):
+                single = run_cli(*base_args, "--profile-compare", "--compare-temperature", temp_key)
+                self.assertEqual(single.returncode, 0, single.stderr)
+                report, combined = single.stdout.split("\nBattery profile comparison", 1)
+                table, crossover = combined.split("\n\nProfile crossover summary", 1)
+                self.assertEqual(report, main_only.stdout)
+                self.assertNotIn("NiMH AA x5", report)
+                self.assertIn(f"Temperature compared: {temp_label}.", table)
+                self.assertIn(derating_line, table)
+                self.assertIn("temperature derating inputs at the compared temperature.", crossover)
+                self.assertEqual(
+                    [line.strip() for line in table.splitlines() if " | " in line],
+                    [full_table_rows[0], full_table_rows[temp_idx]],
+                )
+                self.assertEqual(
+                    [line.strip() for line in crossover.splitlines() if " | " in line],
+                    [full_cross_rows[0], full_cross_rows[temp_idx]],
+                )
+                lower = combined.lower()
+                for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+                    self.assertNotIn(word, lower)
+
+        # Multiple stated temperatures are deduplicated and shown in canonical order.
+        two_temps = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-temperature", "summer",
+            "--compare-temperature", "winter",
+            "--compare-temperature", "summer",
+        )
+        self.assertEqual(two_temps.returncode, 0, two_temps.stderr)
+        _, two_combined = two_temps.stdout.split("\nBattery profile comparison", 1)
+        two_table, two_cross = two_combined.split("\n\nProfile crossover summary", 1)
+        self.assertIn("Temperatures compared: Winter (0 °C), Summer (40 °C).", two_table)
+        self.assertIn(
+            "Applied temperature derating: Alkaline AA x4 20% at 0 °C, 5% at 40 °C; "
+            "NiMH AA x5 10% at 0 °C, 3% at 40 °C.",
+            two_table,
+        )
+        self.assertIn("temperature derating inputs at the compared temperatures.", two_cross)
+        self.assertEqual(
+            [line.strip() for line in two_table.splitlines() if " | " in line],
+            [full_table_rows[0], full_table_rows[2], full_table_rows[3]],
+        )
+        self.assertEqual(
+            [line.strip() for line in two_cross.splitlines() if " | " in line],
+            [full_cross_rows[0], full_cross_rows[2], full_cross_rows[3]],
+        )
+
+        # Default 0% derating is still shown transparently when no --derating-* flag is supplied.
+        zero_derating = run_cli("--light-presses", "4", "--profile-compare", "--compare-temperature", "winter")
+        self.assertEqual(zero_derating.returncode, 0, zero_derating.stderr)
+        self.assertIn(
+            "Applied temperature derating: Alkaline AA x4 0% at 0 °C; NiMH AA x5 0% at 0 °C.",
+            zero_derating.stdout,
+        )
+
+    def test_cli_profile_compare_temperature_combines_with_sleep_divider_unbounded_all_scenarios_and_parsed_costs(self):
+        # Combines --compare-temperature with --compare-sleep-ma (exact docs/POWER_BUDGET.md example).
+        base_args = (
+            "--light-presses", "4",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        full_sleep = run_cli(
+            *base_args, "--profile-compare", "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+        )
+        winter_sleep = run_cli(
+            *base_args, "--profile-compare", "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter",
+        )
+        self.assertEqual(full_sleep.returncode, 0, full_sleep.stderr)
+        self.assertEqual(winter_sleep.returncode, 0, winter_sleep.stderr)
+        _, ws_combined = winter_sleep.stdout.split("\nBattery profile comparison", 1)
+        ws_table, ws_cross = ws_combined.split("\n\nProfile crossover summary", 1)
+        self.assertIn("Sleep currents compared: 0 mA (baseline), 0.2 mA, 0.5 mA.", ws_table)
+        self.assertIn("Temperature compared: Winter (0 °C).", ws_table)
+        self.assertIn(
+            "Applied temperature derating: Alkaline AA x4 20% at 0 °C; NiMH AA x5 10% at 0 °C.",
+            ws_table,
+        )
+        self.assertIn(
+            "and the compared sleep currents plus the report's divider, self-discharge and "
+            "temperature derating inputs at the compared temperature.",
+            ws_cross,
+        )
+        ws_table_rows = [line.strip() for line in ws_table.splitlines() if " | " in line]
+        self.assertEqual(ws_table_rows, [
+            "Scenario | Sleep input (mA) | Sleep drain (mAh/day) | Temperature | Alkaline AA x4 | NiMH AA x5",
+            "Custom scenario | 0 | 0 | Winter (0 °C) | 324 / 459 | 286 / 405",
+            "Custom scenario | 0.2 | 4.8 | Winter (0 °C) | 124 / 176 | 123 / 174",
+            "Custom scenario | 0.5 | 12 | Winter (0 °C) | 65 / 91 | 66 / 94",
+        ])
+        ws_cross_rows = [line.strip() for line in ws_cross.splitlines() if " | " in line]
+        self.assertEqual(ws_cross_rows, [
+            "Sleep input (mA) | Temperature | Alkaline AA x4 longer (presses/day) | "
+            "NiMH AA x5 longer (presses/day) | Equal (presses/day) | Crossover (presses/day)",
+            "0 | Winter (0 °C) | 0–17 | 22–100 | 18–21 | 22 (equal at 18–21)",
+            "0.2 | Winter (0 °C) | 0–5 | 10–100 | 6–9 | 10 (equal at 6–9)",
+            "0.5 | Winter (0 °C) | none | 0–100 | none | none",
+        ])
+
+        # Every row matches the Winter (0 °C) slice of the unfiltered sleep comparison.
+        _, fs_combined = full_sleep.stdout.split("\nBattery profile comparison", 1)
+        fs_table, fs_cross = fs_combined.split("\n\nProfile crossover summary", 1)
+        fs_table_rows = [line.strip() for line in fs_table.splitlines() if " | " in line]
+        fs_cross_rows = [line.strip() for line in fs_cross.splitlines() if " | " in line]
+        self.assertEqual(
+            ws_table_rows[1:],
+            [row for row in fs_table_rows[1:] if " | Winter (0 °C) | " in row],
+        )
+        self.assertEqual(
+            ws_cross_rows[1:],
+            [row for row in fs_cross_rows[1:] if " | Winter (0 °C) | " in row],
+        )
+
+        # Separate divider drain + --compare-sleep-ma + --compare-temperature.
+        div_cmp = run_cli(
+            "--light-presses", "4", "--sleep-ma", "0.2", "--divider-drain",
+            "--derating-alkaline-pct-at-40c", "5", "--derating-nimh-pct-at-40c", "3",
+            "--profile-compare", "--compare-sleep-ma", "0.5", "--compare-temperature", "summer",
+        )
+        self.assertEqual(div_cmp.returncode, 0, div_cmp.stderr)
+        _, div_combined = div_cmp.stdout.split("\nBattery profile comparison", 1)
+        div_table, div_cross = div_combined.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Sleep currents compared (board sleep inputs; separate divider drain included): "
+            "0.2 mA (baseline), 0.5 mA.",
+            div_table,
+        )
+        self.assertIn("Temperature compared: Summer (40 °C).", div_table)
+        self.assertIn(
+            "Applied temperature derating: Alkaline AA x4 5% at 40 °C; NiMH AA x5 3% at 40 °C.",
+            div_table,
+        )
+        div_rows = [line.strip() for line in div_table.splitlines() if " | " in line][1:]
+        self.assertEqual(len(div_rows), 2)
+        self.assertTrue(all(" | Summer (40 °C) | " in row for row in div_rows))
+        self.assertIn("Board sleep input (mA) | Temperature | Alkaline AA x4 longer (presses/day)", div_cross)
+
+        # Unbounded days with zero timer wakes and 0 mA sleep at Winter (0 °C).
+        unbounded = run_cli(
+            "--timer-wakes", "0", "--sleep-ma", "0.2",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+            "--profile-compare", "--compare-sleep-ma", "0", "--compare-temperature", "winter",
+        )
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        _, ub_combined = unbounded.stdout.split("\nBattery profile comparison", 1)
+        ub_table, ub_cross = ub_combined.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Custom scenario | 0 | 0 | Winter (0 °C) | unbounded / unbounded | unbounded / unbounded",
+            ub_table,
+        )
+        self.assertIn("0 | Winter (0 °C) | none | 1–100 | 0 | none", ub_cross)
+
+        # All 10 default scenarios expand cleanly for stated temperature (with and without extra sleep).
+        default_count = len(bl.default_scenarios(self.constants))
+        for extra_flags, expected_rows in (
+            (("--compare-temperature", "winter"), default_count),
+            (("--compare-temperature", "winter", "--compare-sleep-ma", "0.5"), default_count * 2),
+        ):
+            with self.subTest(extra_flags=extra_flags):
+                out = run_cli("--profile-compare", *extra_flags)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                _, comb = out.stdout.split("\nBattery profile comparison", 1)
+                tbl, _ = comb.split("\n\nProfile crossover summary", 1)
+                tbl_rows = [line.strip() for line in tbl.splitlines() if " | " in line][1:]
+                self.assertEqual(len(tbl_rows), expected_rows)
+                self.assertTrue(all(" | Winter (0 °C) | " in row for row in tbl_rows))
+
+        # Recomputes from parsed firmware constants.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.8f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare", "--light-presses", "4",
+                "--alkaline-self-discharge-pct-per-month", "0.25",
+                "--nimh-self-discharge-pct-per-month", "1.25",
+                "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+                "--compare-sleep-ma", "0.2", "--compare-temperature", "winter",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertIn("0.2 | Winter (0 °C) | 0–2 | 5–100 | 3–4 | 5 (equal at 3–4)", parsed.stdout)
+
+    def test_cli_profile_compare_temperature_rejects_invalid_values(self):
+        for bad in ("0c", "40c", "cold", "hot", "all", "25", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-temperature={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("error:", out.stderr)
+                    self.assertIn("--compare-temperature", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in ("0c", "40c", "all", "cold", "", 0, 40, Decimal(0), True, None):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_temperatures=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
