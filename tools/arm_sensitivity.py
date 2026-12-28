@@ -10,6 +10,8 @@
       [--seating-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --tape-tolerance-sweep [--swing DEG]
+      [--tape-thicknesses MM,...]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --bracket-creep-sweep [--swing DEG]
@@ -76,6 +78,12 @@ The seating-cancellation fraction sweep evaluates stated fractions from 0% to
 100% of per-unit bracket seating cancellation across the default 81-row grid,
 reporting the required swing range and the in-window fraction at each level.
 
+The adhesive tape thickness tolerance sweep evaluates stated tape thicknesses
+around the nominal 1 mm foam case (framed as a manufacturing tolerance band,
+distinct from the #228 foam ageing axis), reporting single-point clearances,
+first touch, required swing, and the 27-row fixed-tape grid swing range and
+in-window fraction across the band.
+
 The wall plate protrusion sweep assumes the rocker follows the plate. In the
 nominal rocker frame, +1 mm of protrusion moves the whole servo assembly 1 mm
 toward the rocker, matching the geometry of a +1 mm shaft-offset delta.
@@ -141,6 +149,7 @@ DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
 DEFAULT_HORN_TWISTS = "0,1,2,3"
 DEFAULT_LAG_FRACTIONS = "0,0.10,0.25,0.50"
 DEFAULT_SEATING_FRACTIONS = "0,0.25,0.5,0.75,1"  # seating-cancellation fractions (0% to 100%), analysis inputs
+DEFAULT_TAPE_THICKNESSES = "0.8,0.9,1,1.1,1.2"  # mm adhesive tape thickness around nominal 1 mm foam case, analysis inputs
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
@@ -154,9 +163,9 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
                     "--travel-scales", "--flex-deflections", "--horn-twists", "--lag-fractions",
-                    "--seating-fractions", "--pivot-offsets", "--vertical-offsets",
-                    "--dome-heights", "--creep-months", "--creep-drifts", "--radius-diffs",
-                    "--horn-tolerances", "--shaft-tilt-correlations")
+                    "--seating-fractions", "--tape-thicknesses", "--pivot-offsets",
+                    "--vertical-offsets", "--dome-heights", "--creep-months", "--creep-drifts",
+                    "--radius-diffs", "--horn-tolerances", "--shaft-tilt-correlations")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -544,6 +553,72 @@ def print_seating_fraction_sweep(nominal, swing, shaft_offsets, foam_tapes, prin
     print("Ranges use reachable rows. n/a means every row is unreachable.\n")
     print_table(("cancellation (%)", "required swing (deg)",
                  f"in {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window"), table_rows)
+
+
+def print_tape_tolerance_sweep(nominal, swing, shaft_offsets, print_tols, torque_scales,
+                               tape_thicknesses):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --tape-tolerance-sweep")
+    if not isfinite(nominal["shaft_y"]):
+        raise ValueError("nominal shaft_y must be finite for --tape-tolerance-sweep")
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --tape-tolerance-sweep")
+    grid_size = len(shaft_offsets) * len(print_tols) * len(torque_scales)
+    table_rows = []
+    for raw_thickness in tape_thicknesses:
+        thickness = 0.0 if raw_thickness == 0 else raw_thickness
+        if not isfinite(thickness) or thickness < 0:
+            raise ValueError(
+                f"--tape-thicknesses value {raw_thickness:g} must be finite and >= 0"
+            )
+        shaft_y = nominal["shaft_y"] + thickness
+        if not isfinite(shaft_y):
+            raise ValueError(f"shaft_y overflows at tape thickness {thickness:g}")
+        nom_row, = sweep_rows(nominal, target_y, (0.0,), (thickness,), (0.0,), (1.0,))
+        grid_rows = sweep_rows(nominal, target_y, shaft_offsets, (thickness,),
+                               print_tols, torque_scales)
+        in_window = sum(1 for row in grid_rows if row["in_tuned_range"])
+        table_rows.append((
+            f"{thickness:g}",
+            *map(_fmt_num, (
+                shaft_y,
+                nom_row["rest_flat"],
+                nom_row["rest_tilt"],
+                nom_row["touch_swing"],
+                nom_row["req_swing"],
+            )),
+            swing_range(grid_rows),
+            f"{in_window}/{len(grid_rows)} ({in_window / len(grid_rows):.2%})",
+        ))
+
+    print("Adhesive tape thickness tolerance around the nominal 1 mm foam case (descriptive analysis).")
+    print("Tape thicknesses are stated analysis inputs framed as a manufacturing tolerance band, "
+          "not measurements, distinct from the #228 foam ageing axis.")
+    print(f"Nominal CAD configuration (0 mm tape): shaft_y {nominal['shaft_y']:g} mm, "
+          f"spoke_angle {nominal['spoke_angle']:g} deg, pad_radius {nominal['pad_radius']:g} mm, "
+          f"pad_r {nominal['pad_r']:g} mm, felt {nominal['felt']:g} mm.")
+    print("Model: each tape thickness shifts shaft_y away from the wall by +tape "
+          "(effective shaft_y = shaft_y - shaft_off + tape + print).")
+    print("Single-point columns (shaft_y, rest flat, rest tilted, first touch and required swing) "
+          "hold shaft offset, print tolerance and rest-angle offset at zero with nominal torque.")
+    print(f"Grid columns evaluate each fixed tape thickness across the {grid_size}-row #207 slice "
+          f"(shaft_off {DEFAULT_SHAFT_OFFSETS} mm, print {DEFAULT_PRINT_TOLS} mm, "
+          f"torque {DEFAULT_TORQUE_SCALES}x) with zero rest-angle offset.")
+    print(f"First touch is at the out-tilted half. Required swing targets {nominal_depth:.2f} mm "
+          f"of press depth into the out-tilted half (nominal 0 mm tape depth at {swing:g} deg swing).")
+    print(f"At 1 mm tape and {TUNED_SWING_MIN:g} deg reference swing, single-point figures match "
+          "the #228 assumed new 1.00 mm foam case and grid figures match the Option 1 1 mm foam slice.")
+    print(f"In-window counts use the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg "
+          "firmware/docs tuning window before display rounding (not a new criterion or threshold).")
+    print("Negative swing means the pad is already past that position at rest. "
+          "Grid ranges use reachable rows; n/a means unreachable in this geometry.\n")
+    print_table((
+        "tape (mm)", "shaft_y (mm)", "rest flat (mm)", "rest tilted (mm)",
+        "first touch (deg)", "required swing (deg)", "grid swing (deg)",
+        f"in {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window",
+    ), table_rows)
 
 
 def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
@@ -1474,6 +1549,11 @@ def main(argv=None):
                              f"(default {DEFAULT_SEATING_FRACTIONS})")
     parser.add_argument("--pad-tilt-sweep", action="store_true",
                         help="compare adhesive pad tilt across the default sweep grid with and without seating cancellation")
+    parser.add_argument("--tape-tolerance-sweep", action="store_true",
+                        help="compare required swing and 27-row grid in-window fraction across stated adhesive tape thicknesses around the nominal 1 mm foam case")
+    parser.add_argument("--tape-thicknesses", default=None,
+                        help="comma-separated adhesive tape thickness analysis inputs around the nominal 1 mm foam case, "
+                             f"mm >= 0 (default {DEFAULT_TAPE_THICKNESSES})")
     parser.add_argument("--inverse-tuning", action="store_true",
                         help="list integer swing settings with both bench tuning margins non-negative")
     parser.add_argument("--felt-compression-sweep", action="store_true",
@@ -1639,6 +1719,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --seating-fraction-sweep is a standalone study mode\n")
     if args.seating_fractions is not None and not args.seating_fraction_sweep:
         parser.exit(2, "INVALID: --seating-fractions requires --seating-fraction-sweep\n")
+    if args.tape_tolerance_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("tape_tolerance_sweep", "swing", "tape_thicknesses")
+    ):
+        parser.exit(2, "INVALID: --tape-tolerance-sweep is a standalone study mode\n")
+    if args.tape_thicknesses is not None and not args.tape_tolerance_sweep:
+        parser.exit(2, "INVALID: --tape-thicknesses requires --tape-tolerance-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1763,14 +1850,14 @@ def main(argv=None):
     sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
     try:
         nominal = read_inputs(
-            sweep=sweep_mode or args.seating_fraction_sweep,
+            sweep=sweep_mode or args.seating_fraction_sweep or args.tape_tolerance_sweep,
             pad_tilt=args.pad_tilt_sweep or args.worst_corner or args.monte_carlo,
         )
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
     if (sweep_mode or args.seating_error_sweep or args.seating_fraction_sweep
-            or args.felt_compression_sweep
+            or args.tape_tolerance_sweep or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
             or args.asymmetric_pad_radius_sweep or args.horn_tolerance_sweep
             or args.rocker_stiffness_sweep
@@ -1975,6 +2062,23 @@ def main(argv=None):
         try:
             print_seating_fraction_sweep(
                 nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales, fractions,
+            )
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.tape_tolerance_sweep:
+        tape_thicknesses = parse_number_list(
+            DEFAULT_TAPE_THICKNESSES if args.tape_thicknesses is None else args.tape_thicknesses,
+            "--tape-thicknesses", parser, allow_negative=False,
+        )
+        shaft_offsets = parse_number_list(DEFAULT_SHAFT_OFFSETS, "--shaft-offsets", parser)
+        print_tols = parse_number_list(DEFAULT_PRINT_TOLS, "--print-tols", parser)
+        torque_scales = parse_number_list(
+            DEFAULT_TORQUE_SCALES, "--torque-scales", parser, allow_negative=False, allow_zero=False,
+        )
+        try:
+            print_tape_tolerance_sweep(
+                nominal, swing, shaft_offsets, print_tols, torque_scales, tape_thicknesses,
             )
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
