@@ -621,6 +621,47 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 2)
                 self.assertIn("INVALID", out.stderr)
 
+    def test_monte_carlo_cancel_fraction_preserves_existing_and_is_reproducible(self):
+        plain = run("--monte-carlo")
+        out = run("--monte-carlo", "--mc-cancel-fraction")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith(plain.stdout))
+        self.assertEqual(run("--monte-carlo", "--mc-cancel-fraction").stdout, out.stdout)
+        view = out.stdout[len(plain.stdout):]
+        self.assertIn("Per-unit seating-cancellation fraction Monte Carlo reach", view)
+        rows = [r for r in parse_sweep_table(view) if r[0].startswith(("fixed", "per unit"))]
+        self.assertEqual([r[0] for r in rows], [
+            "fixed 0%", "fixed 25%", "fixed 50%", "fixed 75%", "fixed 100%",
+            "per unit, uniform 0-100%"])
+        self.assertEqual(rows[0][1], "3035/10000 (30.35%)")
+        self.assertEqual(rows[4][1], "3973/10000 (39.73%)")
+
+    def test_monte_carlo_cancel_fraction_zero_width_reproduces_fixed_tables(self):
+        for text, label in (("0,0", "fixed 0%"), ("100,100", "fixed 100%")):
+            with self.subTest(range=text):
+                out = run("--monte-carlo", "--mc-cancel-fraction", "--cancel-fraction-range", text)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                rows = {r[0]: r[1:] for r in parse_sweep_table(out.stdout)
+                        if r[0].startswith(("fixed", "per unit"))}
+                self.assertEqual(rows[f"per unit, uniform {text.split(',')[0]}-{text.split(',')[1]}%"],
+                                 rows[label])
+
+    def test_monte_carlo_cancel_fraction_rejects_invalid_inputs(self):
+        for args in (
+            ("--mc-cancel-fraction",),
+            ("--cancel-fraction-range", "0,100"),
+            ("--monte-carlo", "--cancel-fraction-range", "0,100"),
+            ("--monte-carlo", "--mc-cancel-fraction", "--cancel-fraction-range", "0,101"),
+            ("--monte-carlo", "--mc-cancel-fraction", "--cancel-fraction-range=-1,50"),
+            ("--monte-carlo", "--mc-cancel-fraction", "--cancel-fraction-range", "50"),
+            ("--monte-carlo", "--mc-cancel-fraction", "--cancel-fraction-range", "nan,50"),
+            ("--monte-carlo", "--mc-cancel-fraction", "--swing", "12"),
+        ):
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+
     def test_monte_carlo_correlated_draws_reproduces_zero_and_preserves_baseline(self):
         independent = run("--monte-carlo")
         correlated = run("--monte-carlo", "--correlated-draws")
