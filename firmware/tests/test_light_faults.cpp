@@ -487,16 +487,23 @@ void digitalWrite(int pin, int value) {
   }
 }
 
-void esp_deep_sleep_start() {
-  assert(!powered && !attached);
-  // Use the fixture levels directly so the sleep-entry EXT1 latch isn't
-  // counted as a sketch digitalRead().
+namespace {
+
+void latchExt1WakeFromInputs() {
+  // Evaluate the armed wake inputs without counting sketch digitalRead() calls.
   uint64_t highInputs = 0;
   if (isLightButtonHigh()) highInputs |= lightWakeBit;
   if (nowMs < lockButtonReleaseMs) highInputs |= lockWakeBit;
   if (modelDoorExt1Wake && doorSensorLevel == HIGH) highInputs |= doorWakeBit;
   wakeExt1Status = ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH ? ext1Mask & highInputs : 0;
   wakeCause = wakeExt1Status ? ESP_SLEEP_WAKEUP_EXT1 : 0;
+}
+
+}  // namespace
+
+void esp_deep_sleep_start() {
+  assert(!powered && !attached);
+  latchExt1WakeFromInputs();
   throw DeepSleep{};
 }
 
@@ -545,6 +552,13 @@ void startLightWake() {
   // be released by the time setup reads the pin.
   wakeCause = ESP_SLEEP_WAKEUP_EXT1;
   wakeExt1Status = lightWakeBit;
+}
+
+void holdLightButtonAfterSleep() {
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(!isLightButtonHigh());
+  lightButtonHeld = true;
+  latchExt1WakeFromInputs();
 }
 
 struct SetupScope {
@@ -663,6 +677,19 @@ void runLightWake(bool upper, CutAt interruption = CutAt::None) {
   assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
   assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
   assert(timerWakeUs == TIMER_WAKEUP_US);
+}
+
+void runLightWakeReleasingMidStroke(bool upper) {
+  assert(lightButtonHeld);
+  lightButtonHeld = false;
+  // Allow startup, rail settling and the initial rest before the outbound sweep.
+  lightButtonReleaseMs = nowMs + (DEBUG_SERIAL ? 50u : 0u) + 30u + 200u +
+                         (LIGHT_PRESS_DELTA_DEG / 2) * LIGHT_SWEEP_STEP_MS;
+  assert(isLightButtonHigh());
+  runLightWake(upper);
+  assert(!isLightButtonHigh());
+  assert(commands[1].atMs < lightButtonReleaseMs);
+  assert(lightButtonReleaseMs < commands[LIGHT_PRESS_DELTA_DEG].atMs);
 }
 
 void testFirstBootLightWake(int doorLevel) {
@@ -1416,13 +1443,12 @@ void testTimerWakeThenHeldLightButton() {
     assert(rtcPulldownMask == (lockWakeBit | lightWakeBit | doorWakeBit));
     assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
     assert(ext1Mask == (lockWakeBit | lightWakeBit | doorWakeBit));
-    assert(timerWakeUs == TIMER_WAKEUP_US);
+    assert(timerWakeUs == 6ULL * 60 * 60 * 1000000);
     assert(wakeCause == 0 && wakeExt1Status == 0);
     assertNoNetworkCalls();
 
     // Immediately after Wake 1 sleeps, hold the light button HIGH.
-    lightButtonHeld = true;
-    startLightWake();
+    holdLightButtonAfterSleep();
 
     // Wake 2: first held light wake (upper). Latches Wake 3 while still held.
     const uint32_t timeBeforeWake2 = nowMs;
@@ -1479,11 +1505,7 @@ void testTimerWakeThenHeldLightButton() {
     const uint32_t timeBeforeWake4 = nowMs;
     const float expectedChargeAfterPress3 =
         expectedChargeAfterPress2 + MAH_PER_LIGHT_PUSH;
-    lightButtonHeld = false;
-    lightButtonReleaseMs = nowMs + 100u;
-    assert(isLightButtonHigh());
-    runLightWake(true);
-    assert(!isLightButtonHigh());
+    runLightWakeReleasingMidStroke(true);
     assert(g_bootCount == bootAfterCold + 4);
     assert(nowMs == timeBeforeWake4 + expectedLightWakeMs);
     assert(wakeTrace.chargeAtLightAttach == expectedChargeAfterPress2 &&
@@ -1577,8 +1599,7 @@ void testTimerWakeThenHeldLightButton() {
     // Wake 2: immediately hold GPIO33 HIGH -> presses pendingUpper and latches.
     const float expectedChargeAfterHeld1 =
         expectedChargeAfterTimer + MAH_PER_LIGHT_PUSH;
-    lightButtonHeld = true;
-    startLightWake();
+    holdLightButtonAfterSleep();
     runLightWake(pendingUpper);
     assert(g_bootCount == bootBeforeTimer + 2);
     assert(wakeTrace.chargeAtLightPowerOff == expectedChargeAfterTimer);
@@ -1595,11 +1616,7 @@ void testTimerWakeThenHeldLightButton() {
     // Wake 3: latched re-wake presses !pendingUpper; release mid-stroke.
     const float expectedChargeAfterHeld2 =
         expectedChargeAfterHeld1 + MAH_PER_LIGHT_PUSH;
-    lightButtonHeld = false;
-    lightButtonReleaseMs = nowMs + 100u;
-    assert(isLightButtonHigh());
-    runLightWake(!pendingUpper);
-    assert(!isLightButtonHigh());
+    runLightWakeReleasingMidStroke(!pendingUpper);
     assert(g_bootCount == bootBeforeTimer + 3);
     assert(wakeTrace.chargeAtLightPowerOff == expectedChargeAfterHeld1);
     assert(wakeTrace.nextUpperAtLightPowerOff == (pendingUpper ? 0 : 1));
@@ -1663,8 +1680,7 @@ void testTimerWakeThenHeldLightButtonInterrupted() {
       // Wake 2: immediately hold GPIO33 HIGH -> first held press completes and
       // latches Wake 3.
       const float chargeAfterHeld1 = chargeAfterTimer + MAH_PER_LIGHT_PUSH;
-      lightButtonHeld = true;
-      startLightWake();
+      holdLightButtonAfterSleep();
       runLightWake(pendingUpper);
       assert(g_bootCount == bootBeforeTimer + 2);
       assert(g_lightNextUpper == !pendingUpper);
@@ -1695,12 +1711,8 @@ void testTimerWakeThenHeldLightButtonInterrupted() {
       // Wake 4: retry after reboot while GPIO33 is held at wake start and
       // released mid-stroke completes !pendingUpper, flips state, charges
       // MAH_PER_LIGHT_PUSH, and sleeps cleanly.
-      lightButtonHeld = false;
-      lightButtonReleaseMs = nowMs + 100u;
       startLightWake();
-      assert(isLightButtonHigh());
-      runLightWake(!pendingUpper);
-      assert(!isLightButtonHigh());
+      runLightWakeReleasingMidStroke(!pendingUpper);
       assert(wakeTrace.chargeAtLightPowerOff == chargeAfterHeld1);
       assert(wakeTrace.nextUpperAtLightPowerOff == (pendingUpper ? 0 : 1));
       assert(g_lightNextUpper == pendingUpper);
@@ -5499,8 +5511,7 @@ void testTimerWakeThenHeldLightButtonCrossing(
       activeProfile(), restVolts, -1.0f, expectedChargeAfterHeld1,
       LOAD_CELL_MIN_V);
   assert(batteryLevel(pctAfterHeld1Acc) == levelAfterHeld1);
-  lightButtonHeld = true;
-  startLightWake();
+  holdLightButtonAfterSleep();
   runLightWake(true);
   assert(g_bootCount == bootAfterCold + 2);
   assert(wakeTrace.chargeAtLightAttach == expectedChargeAfterWake1 &&
@@ -5526,11 +5537,7 @@ void testTimerWakeThenHeldLightButtonCrossing(
       activeProfile(), restVolts, -1.0f, expectedChargeAfterHeld2,
       LOAD_CELL_MIN_V);
   assert(batteryLevel(pctAfterHeld2Acc) == levelAfterHeld2);
-  lightButtonHeld = false;
-  lightButtonReleaseMs = nowMs + 100u;
-  assert(isLightButtonHigh());
-  runLightWake(false);
-  assert(!isLightButtonHigh());
+  runLightWakeReleasingMidStroke(false);
   assert(g_bootCount == bootAfterCold + 3);
   assert(wakeTrace.chargeAtLightAttach == expectedChargeAfterHeld1 &&
          wakeTrace.nextUpperAtLightAttach == 0);
@@ -6263,8 +6270,7 @@ void testTimerWakeThenHeldLightButtonCrossingDisabled(
       activeProfile(), restVolts, -1.0f, expectedChargeAfterHeld1,
       LOAD_CELL_MIN_V);
   assert(batteryLevel(pctAfterHeld1Acc) == levelAfterHeld1);
-  lightButtonHeld = true;
-  startLightWake();
+  holdLightButtonAfterSleep();
   runLightWake(true);
   assert(g_bootCount == bootAfterCold + 2);
   assert(wakeTrace.chargeAtLightAttach == expectedChargeAfterWake1 &&
@@ -6290,11 +6296,7 @@ void testTimerWakeThenHeldLightButtonCrossingDisabled(
       activeProfile(), restVolts, -1.0f, expectedChargeAfterHeld2,
       LOAD_CELL_MIN_V);
   assert(batteryLevel(pctAfterHeld2Acc) == levelAfterHeld2);
-  lightButtonHeld = false;
-  lightButtonReleaseMs = nowMs + 100u;
-  assert(isLightButtonHigh());
-  runLightWake(false);
-  assert(!isLightButtonHigh());
+  runLightWakeReleasingMidStroke(false);
   assert(g_bootCount == bootAfterCold + 3);
   assert(wakeTrace.chargeAtLightAttach == expectedChargeAfterHeld1 &&
          wakeTrace.nextUpperAtLightAttach == 0);
