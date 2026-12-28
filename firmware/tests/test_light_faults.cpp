@@ -3122,6 +3122,99 @@ void testBatteryResetThenLightPress() {
   }
 }
 
+void testTwoBatteryResetsThenLightPress() {
+  // Two battery resets in a row, then a light press (#481, extending #371
+  // reset -> light press and #465 reset -> timer wake -> light press). Runs in
+  // both notification configurations (the compile-time define picks which):
+  //   - Wake 1 (first reset) clears the Replace-level pre-reset charge to 0.0.
+  //   - Wake 2 (open-door timer wake) accumulates MAH_PER_TIMER_WAKE so the
+  //     second reset has real consumption to wipe.
+  //   - Wake 3 (second reset) re-zeroes the estimator again, re-caches 100%,
+  //     and leaves g_lightNextUpper at its upper default (no flip on reset).
+  //   - Wake 4 (first press after the second reset) behaves as a first press:
+  //     presses upper, lands only MAH_PER_LIGHT_PUSH on the zeroed
+  //     accumulator (no timer or pre-reset charge), keeps the 100% cache.
+  //   - Wake 5 (second press) alternates to lower, completing UC1
+  //     self-correction if upper was already in.
+  const struct {
+    uint32_t releaseAfterMs;
+    uint32_t sleepAfterMs;
+  } holds[] = {
+      {5021u, 5020u + 5u * 120u},  // Tightest poll past 5 s; released before flashes finish.
+      {8000u, 8000u},              // Held past flashes into the release-wait loop.
+  };
+  for (const auto& hold : holds) {
+    for (const int resetDoorLevel : {LOW, HIGH}) {
+      for (const bool upperAlreadyIn : {false, true}) {
+        resetFixture();
+        doorSensorLevel = resetDoorLevel;
+        rockerUpperIn = upperAlreadyIn;
+        batteryAdcMilliVolts = 3000;  // Fresh pack: charge-limited estimate.
+        g_lockCycleCount = 7;
+        g_consumedMah = activeProfile().capacityMah * 0.9f;
+        runWake();
+        assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+        assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+        assertNoNetworkCalls();
+
+        // Wake 1: first reset.
+        const uint32_t bootAfterCold = g_bootCount;
+        runBatteryResetWake(hold.releaseAfterMs, hold.sleepAfterMs);
+        assert(g_bootCount == bootAfterCold + 1);
+        assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+        assert(g_lightNextUpper && rockerUpperIn == upperAlreadyIn &&
+               rockerChanges == 0);
+
+        // Wake 2: timer wake puts fresh charge on the zeroed accumulator.
+        doorSensorLevel = LOW;
+        runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+        assert(g_bootCount == bootAfterCold + 2);
+        assert(g_consumedMah == MAH_PER_TIMER_WAKE);
+        assert(g_lastBatteryPct < 100.0f);
+        assertNoNetworkCalls();
+
+        // Wake 3: second reset re-zeroes the estimator and caches 100% again.
+        doorSensorLevel = resetDoorLevel;
+        runBatteryResetWake(hold.releaseAfterMs, hold.sleepAfterMs);
+        assert(g_bootCount == bootAfterCold + 3);
+        assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+        assert(wakeCause == 0 && wakeExt1Status == 0);
+        assert(g_consumedMah == 0.0f);  // Timer charge not kept.
+        assert(g_lastBatteryPct == 100.0f);
+        assert(g_lightNextUpper && rockerUpperIn == upperAlreadyIn &&
+               rockerChanges == 0);
+        assert(g_lockCycleCount == 7);
+        assert(battery::estimatePercent(activeProfile(), fixtureRestVolts(),
+                                        -1.0f, g_consumedMah,
+                                        LOAD_CELL_MIN_V) == 100.0f);
+        assertNoNetworkCalls();
+
+        // Wake 4: first press after the second reset acts as a first press.
+        startLightWake();
+        runLightWake(true);
+        assert(g_bootCount == bootAfterCold + 4);
+        assert(g_consumedMah == MAH_PER_LIGHT_PUSH);
+        assert(g_lastBatteryPct == 100.0f);
+        assert(!g_lightNextUpper);
+        assert(rockerUpperIn && rockerChanges == (upperAlreadyIn ? 0u : 1u));
+        assert(g_lockCycleCount == 7);
+        assert(wakeCause == 0 && wakeExt1Status == 0);
+        assertNoNetworkCalls();
+
+        // Wake 5: second press alternates to lower.
+        startLightWake();
+        runLightWake(false);
+        assert(g_bootCount == bootAfterCold + 5);
+        assert(!rockerUpperIn && rockerChanges == (upperAlreadyIn ? 1u : 2u));
+        assert(g_lightNextUpper);
+        assert(g_consumedMah == 2.0f * MAH_PER_LIGHT_PUSH);
+        assert(wakeCause == 0 && wakeExt1Status == 0);
+        assertNoNetworkCalls();
+      }
+    }
+  }
+}
+
 void testTimerWakeThenBatteryReset() {
   // Reverse-order counterpart of testBatteryResetThenLightPress() (#371):
   // a timer wake immediately followed by a battery-reset gesture in the same
@@ -7166,6 +7259,7 @@ int main() {
   testHeldLockButtonReleasedDuringWaitDoorClosed();
   testHeldLockButtonReleasedBeforeResetOnLaterWakeDoorClosed();
   testBatteryResetThenLightPress();
+  testTwoBatteryResetsThenLightPress();
   testTimerWakeThenBatteryReset();
   testTimerWakeWithHeldLockButtonLatchesBatteryReset();
   testBatteryResetThenTimerWakeThenLightPress();
