@@ -3373,6 +3373,28 @@ int main() {
                     self.assertEqual(with_held.returncode, 0, with_held.stderr)
                     self.assertEqual(with_held.stdout, baseline.stdout)
 
+    def test_cli_profile_compare_zero_held_button_preserves_precise_light_press_rate(self):
+        args = (
+            "--light-presses", "1.2345678901234567890123456002e-30", "--timer-wakes", "0",
+            "--profile-compare", "--compare-temperature", "nominal",
+        )
+        reference = run_cli(*args, "--notifications", "4")
+        self.assertEqual(reference.returncode, 0, reference.stderr)
+        reference_row = next(
+            line for line in reference.stdout.splitlines()
+            if line.startswith("    Custom scenario | Nominal")
+        )
+        for held_flags, row_start in (
+            ((), "    Custom scenario | 4 | 6 | Nominal"),
+            (("--compare-held-button-drain", "0"), "    Custom scenario | 4 | 6 | Nominal"),
+            (("--compare-held-button-drain", "10"), "    Custom scenario | 4 | 6 | 0 | 0 | Nominal"),
+        ):
+            with self.subTest(held_flags=held_flags):
+                compared = run_cli(*args, "--compare-notification-cadence", "4", *held_flags)
+                self.assertEqual(compared.returncode, 0, compared.stderr)
+                compared_row = next(line for line in compared.stdout.splitlines() if line.startswith(row_start))
+                self.assertEqual(compared_row.rsplit(" | ", 2)[-2:], reference_row.rsplit(" | ", 2)[-2:])
+
     def test_cli_profile_compare_held_button_compares_stated_drains_and_cross_checks_inputs(self):
         base_args = (
             "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",

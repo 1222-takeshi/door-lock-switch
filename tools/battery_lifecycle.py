@@ -1585,7 +1585,6 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             sorted({scenario_notify, *validated_cadences})
             if has_extra_cadence else [scenario_notify]
         )
-        scenario_light = _to_decimal(scenario.light_presses_per_day)
         for current in scenario_currents:
             for divider in scenario_dividers:
                 if has_extra_sleep:
@@ -1600,7 +1599,10 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                             else:
                                 variant = replace(
                                     scenario,
-                                    light_presses_per_day=scenario_light + extra_cycles,
+                                    light_presses_per_day=(
+                                        _to_decimal(scenario.light_presses_per_day) + extra_cycles
+                                        if extra_cycles else scenario.light_presses_per_day
+                                    ),
                                     sleep_ma=current,
                                     divider_drain_ma=divider,
                                     notifications_per_day=cadence,
