@@ -436,6 +436,86 @@ reaches the 15.00° top of the existing 11–15° tuning window while the closer
 pad narrows to 0.18 mm out-tilted clearance (0.60° first touch), and past
 ±4.60° the closer pad loses positive out-tilted rest clearance.
 
+## Combined rest-angle trim and shaft offset (Issue #464)
+
+```sh
+python3 tools/arm_sensitivity.py --trim-offset-sweep
+```
+
+This combined sweep pairs the stated shaft-offset deltas (−1, 0 and +1 mm
+from the CAD `shaft_offset_y` of 5.2 mm in `#207`) with the stated deliberate
+servo rest-angle trim offsets (−3°, −2°, −1°, 0°, +1°, +2° and +3° around
+the 90° rest angle in `#448`) at nominal arm and bracket geometry (`shaft_y`
+37 mm, `spoke_angle` 45°, `pad_radius` 26 mm, `pad_r` 5 mm, felt 2 mm, zero
+foam and print offsets, and nominal torque). Neither axis is a measurement.
+
+In the model, a positive shaft-offset delta moves the shaft toward the wall in
+the fixed cradle (`effective shaft_y = shaft_y − shaft_off`) equally for both
+pads, while a positive rest-angle trim increases the servo rest angle above
+90°, adding trim to the upper spoke's angle from the wall-pointing direction
+and subtracting trim from the lower spoke's angle (negative trim swaps the
+pads; the physical upper/lower direction depends on horn mounting). First
+touch is at each pad's out-tilted half, and required swing targets the nominal
+1.75 mm press depth from the 11° reference swing, measured from the trimmed
+rest position toward the wall.
+
+| Shaft offset input (mm) | Trim input (deg) | Rest angle (deg) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| −1 | −3 | 87.00 | 2.68 | 1.48 | 5.13 | 12.17 | 4.60 | 3.40 | 11.13 | 18.17 |
+| −1 | −2 | 88.00 | 2.98 | 1.78 | 6.13 | 13.17 | 4.27 | 3.07 | 10.13 | 17.17 |
+| −1 | −1 | 89.00 | 3.30 | 2.10 | 7.13 | 14.17 | 3.94 | 2.74 | 9.13 | 16.17 |
+| −1 | 0 | 90.00 | 3.62 | 2.42 | 8.13 | 15.17 | 3.62 | 2.42 | 8.13 | 15.17 |
+| −1 | +1 | 91.00 | 3.94 | 2.74 | 9.13 | 16.17 | 3.30 | 2.10 | 7.13 | 14.17 |
+| −1 | +2 | 92.00 | 4.27 | 3.07 | 10.13 | 17.17 | 2.98 | 1.78 | 6.13 | 13.17 |
+| −1 | +3 | 93.00 | 4.60 | 3.40 | 11.13 | 18.17 | 2.68 | 1.48 | 5.13 | 12.17 |
+| 0 | −3 | 87.00 | 1.68 | 0.48 | 1.60 | 8.00 | 3.60 | 2.40 | 7.60 | 14.00 |
+| 0 | −2 | 88.00 | 1.98 | 0.78 | 2.60 | 9.00 | 3.27 | 2.07 | 6.60 | 13.00 |
+| 0 | −1 | 89.00 | 2.30 | 1.10 | 3.60 | 10.00 | 2.94 | 1.74 | 5.60 | 12.00 |
+| 0 | 0 | 90.00 | 2.62 | 1.42 | 4.60 | 11.00 | 2.62 | 1.42 | 4.60 | 11.00 |
+| 0 | +1 | 91.00 | 2.94 | 1.74 | 5.60 | 12.00 | 2.30 | 1.10 | 3.60 | 10.00 |
+| 0 | +2 | 92.00 | 3.27 | 2.07 | 6.60 | 13.00 | 1.98 | 0.78 | 2.60 | 9.00 |
+| 0 | +3 | 93.00 | 3.60 | 2.40 | 7.60 | 14.00 | 1.68 | 0.48 | 1.60 | 8.00 |
+| +1 | −3 | 87.00 | 0.68 | −0.52 | −1.69 | 4.24 | 2.60 | 1.40 | 4.31 | 10.24 |
+| +1 | −2 | 88.00 | 0.98 | −0.22 | −0.69 | 5.24 | 2.27 | 1.07 | 3.31 | 9.24 |
+| +1 | −1 | 89.00 | 1.30 | 0.10 | 0.31 | 6.24 | 1.94 | 0.74 | 2.31 | 8.24 |
+| +1 | 0 | 90.00 | 1.62 | 0.42 | 1.31 | 7.24 | 1.62 | 0.42 | 1.31 | 7.24 |
+| +1 | +1 | 91.00 | 1.94 | 0.74 | 2.31 | 8.24 | 1.30 | 0.10 | 0.31 | 6.24 |
+| +1 | +2 | 92.00 | 2.27 | 1.07 | 3.31 | 9.24 | 0.98 | −0.22 | −0.69 | 5.24 |
+| +1 | +3 | 93.00 | 2.60 | 1.40 | 4.31 | 10.24 | 0.68 | −0.52 | −1.69 | 4.24 |
+
+For each stated shaft offset (the offset grid corners −1 mm and +1 mm and the
+0 mm centre), the rest-angle trim needed to bring the upper pad's required
+swing back to the nominal 11.00° (`11.00° − untrimmed required swing`, with
+negating the trim bringing the lower pad to 11.00° and swapping upper and
+lower) is:
+
+| Shaft offset input (mm) | Untrimmed swing (deg) | Trim needed (deg) | Rest angle (deg) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| −1 | 15.17 | −4.17 | 85.83 | 2.33 | 1.13 | 3.96 | 11.00 | 5.00 | 3.80 | 12.30 | 19.34 |
+| 0 | 11.00 | 0.00 | 90.00 | 2.62 | 1.42 | 4.60 | 11.00 | 2.62 | 1.42 | 4.60 | 11.00 |
+| +1 | 7.24 | 3.76 | 93.76 | 2.86 | 1.66 | 5.07 | 11.00 | 0.45 | −0.75 | −2.45 | 3.48 |
+
+The `0 mm` shaft-offset edge matches `#448` (`--rest-trim-sweep`), and the
+`0°` trim edge matches the `#207` `--sweep` shaft-offset slice (`−1, 0, +1 mm`
+at zero foam and print tolerance, nominal torque) on both pads. At the
+`(0 mm, 0°)` centre, zero trim (`0.00°`, `90.00°` rest angle) is needed and
+both pads match the existing nominal figures (`2.62 mm` flat rest clearance,
+`1.42 mm` out-tilted rest clearance, `4.60°` first touch and `11.00°` required
+swing). At the `±1 mm` shaft-offset corners, restoring one pad to `11.00°`
+requires `−4.17°` (`85.83°` rest angle) at `−1 mm` and `+3.76°` (`93.76°` rest
+angle) at `+1 mm` — matching the single-pad magnitudes in `#216` Option 3 and
+exceeding the default `±3°` `#448` trim band (`(−1 mm, −3°)` reaches `12.17°`
+and `(+1 mm, +3°)` reaches `10.24°` on the upper pad). Because shaft offset
+shifts both pads in the same direction relative to the wall while deliberate
+servo rest-angle trim rotates the two rigid spokes in opposite directions,
+no single rest-angle trim restores both pads to `11.00°` simultaneously at any
+nonzero shaft offset: bringing the upper pad to `11.00°` shifts the lower pad
+to `19.34°` at `−1 mm` and to `3.48°` (with `−0.75 mm` out-tilted rest
+clearance and `−2.45°` first touch) at `+1 mm`. Use `--shaft-offsets MM,...`,
+`--rest-trims DEG,...` (keeping both spokes on the modelled 0–180° cosine
+branch), and `--swing DEG` (past nominal first touch up to the nominal spoke
+angle) to evaluate other analysis inputs.
+
 ## Horn spline seating and shaft offset (Issue #266)
 
 **Analysis input.** The 9 g servo class is modeled with an assumed 25-tooth

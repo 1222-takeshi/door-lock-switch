@@ -2140,6 +2140,248 @@ class ArmSensitivityTest(unittest.TestCase):
                     self.assertEqual(out.stdout, expected.stdout)
                     self.assertEqual(out.stderr, expected.stderr)
 
+    def test_trim_offset_sweep_default_grid_edges_and_compensation(self):
+        out = run("--trim-offset-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("Combined servo rest-angle trim and shaft offset sensitivity", text)
+        self.assertIn("analysis inputs, not measurements", text)
+        self.assertIn("CAD shaft_offset_y 5.2 mm", text)
+        self.assertIn("1.75 mm of press depth", text)
+        self.assertIn("not a new criterion or threshold", text)
+        self.assertIn("no single rest-angle trim restores both pads simultaneously", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+
+        grid_text, comp_text = text.split(
+            "\nRest-angle trim needed to return required swing to 11.00 deg by shaft offset", 1,
+        )
+        grid_rows = parse_sweep_table(grid_text)
+        self.assertEqual(grid_rows, [
+            ["-1", "-3", "87.00", "2.68", "1.48", "5.13", "12.17", "4.60", "3.40", "11.13", "18.17"],
+            ["-1", "-2", "88.00", "2.98", "1.78", "6.13", "13.17", "4.27", "3.07", "10.13", "17.17"],
+            ["-1", "-1", "89.00", "3.30", "2.10", "7.13", "14.17", "3.94", "2.74", "9.13", "16.17"],
+            ["-1", "0", "90.00", "3.62", "2.42", "8.13", "15.17", "3.62", "2.42", "8.13", "15.17"],
+            ["-1", "+1", "91.00", "3.94", "2.74", "9.13", "16.17", "3.30", "2.10", "7.13", "14.17"],
+            ["-1", "+2", "92.00", "4.27", "3.07", "10.13", "17.17", "2.98", "1.78", "6.13", "13.17"],
+            ["-1", "+3", "93.00", "4.60", "3.40", "11.13", "18.17", "2.68", "1.48", "5.13", "12.17"],
+            ["0", "-3", "87.00", "1.68", "0.48", "1.60", "8.00", "3.60", "2.40", "7.60", "14.00"],
+            ["0", "-2", "88.00", "1.98", "0.78", "2.60", "9.00", "3.27", "2.07", "6.60", "13.00"],
+            ["0", "-1", "89.00", "2.30", "1.10", "3.60", "10.00", "2.94", "1.74", "5.60", "12.00"],
+            ["0", "0", "90.00", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["0", "+1", "91.00", "2.94", "1.74", "5.60", "12.00", "2.30", "1.10", "3.60", "10.00"],
+            ["0", "+2", "92.00", "3.27", "2.07", "6.60", "13.00", "1.98", "0.78", "2.60", "9.00"],
+            ["0", "+3", "93.00", "3.60", "2.40", "7.60", "14.00", "1.68", "0.48", "1.60", "8.00"],
+            ["+1", "-3", "87.00", "0.68", "-0.52", "-1.69", "4.24", "2.60", "1.40", "4.31", "10.24"],
+            ["+1", "-2", "88.00", "0.98", "-0.22", "-0.69", "5.24", "2.27", "1.07", "3.31", "9.24"],
+            ["+1", "-1", "89.00", "1.30", "0.10", "0.31", "6.24", "1.94", "0.74", "2.31", "8.24"],
+            ["+1", "0", "90.00", "1.62", "0.42", "1.31", "7.24", "1.62", "0.42", "1.31", "7.24"],
+            ["+1", "+1", "91.00", "1.94", "0.74", "2.31", "8.24", "1.30", "0.10", "0.31", "6.24"],
+            ["+1", "+2", "92.00", "2.27", "1.07", "3.31", "9.24", "0.98", "-0.22", "-0.69", "5.24"],
+            ["+1", "+3", "93.00", "2.60", "1.40", "4.31", "10.24", "0.68", "-0.52", "-1.69", "4.24"],
+        ])
+        # Opposite trims at the same shaft offset swap upper and lower pad results.
+        for base in (0, 7, 14):
+            block = grid_rows[base:base + 7]
+            for neg_row, pos_row in zip(block, reversed(block)):
+                self.assertEqual(neg_row[3:7], pos_row[7:11])
+        # Zero-offset edge matches #448 --rest-trim-sweep identically.
+        rest_trim = run("--rest-trim-sweep")
+        self.assertEqual(rest_trim.returncode, 0, rest_trim.stderr)
+        self.assertEqual(
+            [row[1:] for row in grid_rows if row[0] == "0"],
+            parse_sweep_table(rest_trim.stdout),
+        )
+        # Zero-trim edge matches #207 --sweep shaft-offset slice (zero foam and print, nominal torque).
+        sweep_207 = run("--sweep", "--shaft-offsets", "-1,0,1", "--foam-tapes", "0",
+                        "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(sweep_207.returncode, 0, sweep_207.stderr)
+        zero_trim_rows = [row for row in grid_rows if row[1] == "0"]
+        for combined_row, sweep_row in zip(zero_trim_rows, parse_sweep_table(sweep_207.stdout)):
+            self.assertEqual(combined_row[0], sweep_row[0])
+            self.assertEqual(combined_row[3:7], sweep_row[4:8])
+            self.assertEqual(combined_row[7:11], sweep_row[4:8])
+
+        comp_rows = parse_sweep_table(comp_text)
+        self.assertEqual(comp_rows, [
+            ["-1", "15.17", "-4.17", "85.83", "2.33", "1.13", "3.96", "11.00", "5.00", "3.80", "12.30", "19.34"],
+            ["0", "11.00", "0.00", "90.00", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["+1", "7.24", "3.76", "93.76", "2.86", "1.66", "5.07", "11.00", "0.45", "-0.75", "-2.45", "3.48"],
+        ])
+        # Zero-offset point requires zero trim and matches the nominal --sweep figures on both pads.
+        nom_row = parse_sweep_table(sweep_207.stdout)[1]
+        self.assertEqual(comp_rows[1][1:4], ["11.00", "0.00", "90.00"])
+        self.assertEqual(comp_rows[1][4:8], nom_row[4:8])
+        self.assertEqual(comp_rows[1][8:12], nom_row[4:8])
+
+    def test_trim_offset_sweep_custom_inputs_swing_and_unreachable_cases(self):
+        out = run("--trim-offset-sweep", "--shaft-offsets", "-5,-0,0.5,20,60",
+                  "--rest-trims", "-4,-0,4")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        grid_text, comp_text = out.stdout.split(
+            "\nRest-angle trim needed to return required swing to 11.00 deg by shaft offset", 1,
+        )
+        grid_rows = parse_sweep_table(grid_text)
+        self.assertEqual(len(grid_rows), 15)
+        self.assertEqual([row[0] for row in grid_rows[::3]], ["-5", "0", "+0.5", "+20", "+60"])
+        self.assertEqual([row[1] for row in grid_rows[:3]], ["-4", "0", "+4"])
+        # -5 mm and +60 mm cannot reach the target press depth (n/a).
+        self.assertEqual(grid_rows[1][6], "n/a")
+        self.assertEqual(grid_rows[1][10], "n/a")
+        self.assertEqual(grid_rows[-2][5:7], ["n/a", "n/a"])
+        self.assertEqual(grid_rows[-2][9:11], ["n/a", "n/a"])
+
+        comp_rows = parse_sweep_table(comp_text)
+        self.assertEqual(len(comp_rows), 5)
+        # Unreachable shaft offsets (-5 mm, +60 mm) report n/a across compensation metrics.
+        self.assertEqual(comp_rows[0], ["-5", *(["n/a"] * 11)])
+        self.assertEqual(comp_rows[4], ["+60", *(["n/a"] * 11)])
+        # Zero offset reports zero trim and nominal figures.
+        self.assertEqual(comp_rows[1], [
+            "0", "11.00", "0.00", "90.00",
+            "2.62", "1.42", "4.60", "11.00",
+            "2.62", "1.42", "4.60", "11.00",
+        ])
+        # +0.5 mm needs positive trim and brings upper back to 11.00 deg.
+        self.assertEqual(comp_rows[2][0:4], ["+0.5", "9.08", "1.92", "91.92"])
+        self.assertEqual(comp_rows[2][7], "11.00")
+        self.assertEqual(comp_rows[2][11], "7.15")
+        # +20 mm has reachable untrimmed swing (-41.57 deg) but required trim (+52.57 deg)
+        # places the lower spoke outside the 0-180 deg cosine branch -> n/a.
+        self.assertEqual(comp_rows[3], ["+20", "-41.57", *(["n/a"] * 10)])
+
+        # Custom --swing 12 matches --rest-trim-sweep --swing 12 on the zero-offset edge.
+        deep = run("--trim-offset-sweep", "--shaft-offsets=-1,0,+1", "--rest-trims=-2,0,+2", "--swing", "12")
+        self.assertEqual(deep.returncode, 0, deep.stderr)
+        self.assertIn("2.01 mm of press depth", deep.stdout)
+        deep_grid, deep_comp = deep.stdout.split(
+            "\nRest-angle trim needed to return required swing to 12.00 deg by shaft offset", 1,
+        )
+        rest_deep = run("--rest-trim-sweep", "--rest-trims=-2,0,+2", "--swing", "12")
+        self.assertEqual(rest_deep.returncode, 0, rest_deep.stderr)
+        self.assertEqual(
+            [row[1:] for row in parse_sweep_table(deep_grid) if row[0] == "0"],
+            parse_sweep_table(rest_deep.stdout),
+        )
+        deep_comp_rows = parse_sweep_table(deep_comp)
+        self.assertEqual(deep_comp_rows[1], [
+            "0", "12.00", "0.00", "90.00",
+            "2.62", "1.42", "4.60", "12.00",
+            "2.62", "1.42", "4.60", "12.00",
+        ])
+        self.assertEqual(deep_comp_rows[0][7], "12.00")
+        self.assertEqual(deep_comp_rows[2][7], "12.00")
+
+        # Boundary --swing 45: -1 mm cannot reach target (n/a), 0 mm needs 0.00 trim, +1 mm trims back to 45.00.
+        edge = run("--trim-offset-sweep", "--shaft-offsets=-1,0,1", "--rest-trims", "0", "--swing", "45")
+        self.assertEqual(edge.returncode, 0, edge.stderr)
+        _, edge_comp = edge.stdout.split(
+            "\nRest-angle trim needed to return required swing to 45.00 deg by shaft offset", 1,
+        )
+        edge_comp_rows = parse_sweep_table(edge_comp)
+        self.assertEqual(edge_comp_rows[0], ["-1", *(["n/a"] * 11)])
+        self.assertEqual(edge_comp_rows[1][1:4], ["45.00", "0.00", "90.00"])
+        self.assertEqual(edge_comp_rows[1][7], "45.00")
+        self.assertEqual(edge_comp_rows[1][11], "45.00")
+        self.assertEqual(edge_comp_rows[2][7], "45.00")
+
+    def test_trim_offset_sweep_rejects_invalid_inputs(self):
+        mode = "--trim-offset-sweep"
+        cases = [
+            ("--rest-trims", "0", "--sweep"),
+            ("--rest-trims", "0", "--spline-offset-sweep"),
+            ("--shaft-offsets", "0", "--rest-trim-sweep"),
+            (mode, "--sweep"),
+            (mode, "--seating-error-sweep"),
+            (mode, "--rest-trim-sweep"),
+            (mode, "--seating-fraction-sweep"),
+            (mode, "--spline-offset-sweep"),
+            (mode, "--spline-teeth-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--tape-tolerance-sweep"),
+            (mode, "--felt-compression-sweep"),
+            (mode, "--thickness-stack-sweep"),
+            (mode, "--dome-vertical-sweep"),
+            (mode, "--horn-tolerance-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--foam-tapes", "1"),
+            (mode, "--print-tols", "0"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--dome-heights", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+            (mode, "--swing", "nan"),
+            (mode, "--swing", "inf"),
+        ]
+        bad_offsets = ("", "0,", "nan", "inf", "-inf", "1e999", "1e-999", "abc")
+        bad_trims = (
+            "", "0,", "nan", "inf", "-inf", "1e999", "1e-999", "abc",
+            "-46", "46", "0,-45.1", "0,45.1", "1e308",
+        )
+        cases.extend((mode, "--shaft-offsets", value) for value in bad_offsets)
+        cases.extend((mode, "--rest-trims", value) for value in bad_trims)
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_print_trim_offset_sweep_validates_nominal_and_inputs(self):
+        mod = load_module()
+        nominal = mod.read_inputs(sweep=True)
+        for bad_radius in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad_radius=bad_radius):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(dict(nominal, pad_radius=bad_radius), 11.0, (0.0,), (0.0,))
+        for bad_shaft_y in (float("nan"), float("inf")):
+            with self.subTest(bad_shaft_y=bad_shaft_y):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(dict(nominal, shaft_y=bad_shaft_y), 11.0, (0.0,), (0.0,))
+        for bad_shaft_off_y in (float("nan"), float("inf")):
+            with self.subTest(bad_shaft_off_y=bad_shaft_off_y):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(dict(nominal, shaft_offset_y=bad_shaft_off_y), 11.0, (0.0,), (0.0,))
+        for bad_spoke in (-1.0, 181.0, float("nan"), float("inf")):
+            with self.subTest(bad_spoke=bad_spoke):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(dict(nominal, spoke_angle=bad_spoke), 11.0, (0.0,), (0.0,))
+        for bad_pad_r in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_pad_r=bad_pad_r):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(dict(nominal, pad_r=bad_pad_r), 11.0, (0.0,), (0.0,))
+        for bad_felt in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_felt=bad_felt):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(dict(nominal, felt=bad_felt), 11.0, (0.0,), (0.0,))
+        for bad_swing in (0.0, -1.0, 4.0, 46.0, float("nan"), float("inf")):
+            with self.subTest(bad_swing=bad_swing):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(nominal, bad_swing, (0.0,), (0.0,))
+        with self.assertRaises(ValueError):
+            mod.print_trim_offset_sweep(nominal, 11.0, (), (0.0,))
+        with self.assertRaises(ValueError):
+            mod.print_trim_offset_sweep(nominal, 11.0, (0.0,), ())
+        for bad_off in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad_off=bad_off):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(nominal, 11.0, (bad_off,), (0.0,))
+        for bad_trim in (float("nan"), float("inf"), float("-inf"), -46.0, 46.0):
+            with self.subTest(bad_trim=bad_trim):
+                with self.assertRaises(ValueError):
+                    mod.print_trim_offset_sweep(nominal, 11.0, (0.0,), (bad_trim,))
+        with self.assertRaises(ValueError):
+            mod.print_trim_offset_sweep(dict(nominal, spoke_angle=90.0), 11.0, (0.0,), (91.0,))
+        with self.assertRaises(ValueError):
+            mod.print_trim_offset_sweep(dict(nominal, shaft_y=1e308), 11.0, (-1e308,), (0.0,))
+        with self.assertRaises(ValueError):
+            mod.print_trim_offset_sweep(dict(nominal, shaft_y=1e308), 11.0, (0.0,), (0.0,))
+
     def test_spline_teeth_sweep_default_counts_and_25_tooth_match(self):
         out = run("--spline-teeth-sweep")
         self.assertEqual(out.returncode, 0, out.stderr)

@@ -88,6 +88,16 @@ rest angle, flat and out-tilted rest clearances, first touch and required
 swing for both pads at nominal geometry. See the
 [servo rest-angle trim study](OFFSET_MITIGATION.md#servo-rest-angle-trim-issue-448).
 
+Run `python3 tools/arm_sensitivity.py --trim-offset-sweep [--swing DEG] [--shaft-offsets MM,...] [--rest-trims DEG,...]`
+to sweep stated shaft-offset deltas (default −1, 0 and +1 mm from `#207`) and
+stated deliberate servo rest-angle trim offsets around 90° (default −3° to +3°
+in 1° steps from `#448`) together at nominal geometry, reporting flat and
+out-tilted rest clearances, first touch and required swing for both pads across
+the combined grid and the rest-angle trim needed at each stated shaft offset
+(offset grid corners and centre) to return required swing to the nominal
+11.00°. See the
+[combined rest-angle trim and shaft offset study](OFFSET_MITIGATION.md#combined-rest-angle-trim-and-shaft-offset-issue-464).
+
 Run `python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]`
 to report each pad's rest clearances and required swing with the horn seated
 one tooth off in either direction. See the
