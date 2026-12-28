@@ -877,18 +877,20 @@ def print_dome_vertical_sweep(nominal, swing, dome_heights, vertical_offsets):
             if not isfinite(shift):
                 raise ValueError(f"--vertical-offsets value {offset:g} overflows face shift")
             row = [f"{height:g}", _fmt_signed(offset)]
+            # Preserve the sign of near-zero clearances on the #338 edge.
+            format_clearance = "{:.2f}".format if offset == 0 else _fmt_num
             for face_shift in (shift, -shift):  # upper, lower
                 tilted_y = TILTED_FACE + height + face_shift
                 pad_target_y = target_y + height + face_shift
                 rest_tilted = rest_y - tilted_y
                 if not (isfinite(tilted_y) and isfinite(pad_target_y) and isfinite(rest_tilted)):
                     raise ValueError("combined dome height and vertical offset overflow face position")
-                row.extend(map(_fmt_num, (
-                    rest_flat,
-                    rest_tilted,
-                    swing_for_front_y(nominal, tilted_y),
-                    swing_for_front_y(nominal, pad_target_y),
-                )))
+                row.extend((
+                    format_clearance(rest_flat),
+                    format_clearance(rest_tilted),
+                    _fmt_num(swing_for_front_y(nominal, tilted_y)),
+                    _fmt_num(swing_for_front_y(nominal, pad_target_y)),
+                ))
             table_rows.append(row)
 
     print("Combined plate dome and vertical centre offset at nominal arm geometry (descriptive analysis).")

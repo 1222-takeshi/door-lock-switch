@@ -357,6 +357,18 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertIn("INVALID", out.stderr)
                 self.assertEqual(out.stdout, "")
 
+    def test_dome_vertical_sweep_preserves_dome_clearance_sign_near_contact(self):
+        # Each height puts one of the faces just past the pad's rest position.
+        heights = ("--dome-heights", "1.4152236892,2.6152236892")
+        dome = run("--plate-dome-sweep", *heights)
+        combined = run("--dome-vertical-sweep", *heights, "--vertical-offsets", "0")
+        self.assertEqual(dome.returncode, 0, dome.stderr)
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        self.assertEqual(
+            [row[2:5] + row[6:9] for row in parse_sweep_table(combined.stdout)],
+            [[cell.split()[0] for cell in row[1:]] for row in parse_sweep_table(dome.stdout)],
+        )
+
     def test_dome_vertical_options_preserve_dome_heights_abbreviations(self):
         expected = run("--plate-dome-sweep", "--dome-heights", "0,0.5")
         self.assertEqual(expected.returncode, 0, expected.stderr)
