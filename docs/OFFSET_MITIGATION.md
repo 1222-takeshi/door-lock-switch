@@ -384,6 +384,58 @@ target, every nonzero error in the grid takes one pad below the existing
 11–15° tuning range. Use `--swing DEG` to set the nominal target depth
 for both pads.
 
+## Servo rest-angle trim (Issue #448)
+
+```sh
+python3 tools/arm_sensitivity.py --rest-trim-sweep
+```
+
+The −3°, −2°, −1°, 0°, +1°, +2° and +3° trim offsets around the 90° servo rest
+angle (87°–93°) are stated analysis inputs framed as a deliberate servo
+rest-angle trim, not measurements. This axis models an intentional trim of the
+nominal 90° rest command at nominal arm and bracket geometry (`shaft_y` 37 mm,
+`spoke_angle` 45°, `pad_radius` 26 mm, `pad_r` 5 mm, felt 2 mm, zero shaft,
+foam and print offsets, and nominal torque), distinct from the
+[`#247` rest-angle seating error axis](#rest-angle-seating-error-issue-247)
+(which models an unintended arm-on-horn seating error).
+
+In the model, a positive trim increases the servo rest angle above 90°, adding
+the trim angle to the upper spoke's angle from the wall-pointing direction and
+subtracting it from the lower spoke's angle. The upper pad moves away from the
+wall at rest and needs more swing, while the lower pad moves toward the wall
+and needs less swing; negative trims swap the upper and lower pads (the
+physical upper/lower direction depends on horn mounting). First touch is at
+each pad's out-tilted half, and required swing targets the nominal 1.75 mm
+press depth from the 11° reference swing, measured from the trimmed rest
+position toward the wall.
+
+| Trim input (deg) | Rest angle (deg) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| −3 | 87.00 | 1.68 | 0.48 | 1.60 | 8.00 | 3.60 | 2.40 | 7.60 | 14.00 |
+| −2 | 88.00 | 1.98 | 0.78 | 2.60 | 9.00 | 3.27 | 2.07 | 6.60 | 13.00 |
+| −1 | 89.00 | 2.30 | 1.10 | 3.60 | 10.00 | 2.94 | 1.74 | 5.60 | 12.00 |
+| 0 | 90.00 | 2.62 | 1.42 | 4.60 | 11.00 | 2.62 | 1.42 | 4.60 | 11.00 |
+| +1 | 91.00 | 2.94 | 1.74 | 5.60 | 12.00 | 2.30 | 1.10 | 3.60 | 10.00 |
+| +2 | 92.00 | 3.27 | 2.07 | 6.60 | 13.00 | 1.98 | 0.78 | 2.60 | 9.00 |
+| +3 | 93.00 | 3.60 | 2.40 | 7.60 | 14.00 | 1.68 | 0.48 | 1.60 | 8.00 |
+
+At 0° trim (90.00° rest angle), both pads match the existing nominal figures
+(2.62 mm flat rest clearance, 1.42 mm out-tilted rest clearance, 4.60° first
+touch and 11.00° required swing). Across the ±3° trim band, first touch shifts
+1:1 with trim from 1.60° to 7.60° and required swing shifts 1:1 from 8.00° to
+14.00°, while flat rest clearance spans 1.68–3.60 mm and out-tilted rest
+clearance spans 0.48–2.40 mm. Because trimming the servo rest angle moves both
+spokes together in opposite directions relative to the wall, any nonzero trim
+gains rest clearance and required swing on one pad while narrowing clearance
+and required swing on the other. Use `--rest-trims DEG,...` to supply other
+analysis inputs (keeping both spokes on the modelled 0–180° cosine branch,
+i.e. −45° to +45° at nominal `spoke_angle` 45°) and `--swing DEG` to change
+the nominal press-depth target (past nominal first touch up to the nominal
+spoke angle). Beyond the default band, at ±4° (86°/94°) the farther pad
+reaches the 15.00° top of the existing 11–15° tuning window while the closer
+pad narrows to 0.18 mm out-tilted clearance (0.60° first touch), and past
+±4.60° the closer pad loses positive out-tilted rest clearance.
+
 ## Horn spline seating and shaft offset (Issue #266)
 
 **Analysis input.** The 9 g servo class is modeled with an assumed 25-tooth

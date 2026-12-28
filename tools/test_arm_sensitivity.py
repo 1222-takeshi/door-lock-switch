@@ -33,7 +33,7 @@ def parse_sweep_table(text):
                         "horn twist (deg)", "lag (%)", "cancellation (%)",
                         "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
                         "elapsed (months)", "radius diff (mm)", "horn tol (mm)",
-                        "tape (mm)") or set(cells[0]) == {"-"}:
+                        "tape (mm)", "trim (deg)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -1970,6 +1970,175 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout, expected.stdout)
                 self.assertEqual(out.stderr, expected.stderr)
+
+    def test_rest_trim_sweep_default_band_and_zero_trim_nominal_match(self):
+        out = run("--rest-trim-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("Servo rest-angle trim around the 90 deg rest angle", text)
+        self.assertIn("analysis inputs framed as a deliberate servo rest-angle trim", text)
+        self.assertIn("distinct from the #247 rest-angle seating error axis", text)
+        self.assertIn("1.75 mm of press depth", text)
+        self.assertIn("not a new criterion or threshold", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        self.assertIn("trim (deg)", text)
+        self.assertIn("rest angle (deg)", text)
+        for pad in ("upper", "lower"):
+            for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)"):
+                self.assertIn(f"{pad} {metric}", text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["-3", "87.00", "1.68", "0.48", "1.60", "8.00", "3.60", "2.40", "7.60", "14.00"],
+            ["-2", "88.00", "1.98", "0.78", "2.60", "9.00", "3.27", "2.07", "6.60", "13.00"],
+            ["-1", "89.00", "2.30", "1.10", "3.60", "10.00", "2.94", "1.74", "5.60", "12.00"],
+            ["0", "90.00", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["+1", "91.00", "2.94", "1.74", "5.60", "12.00", "2.30", "1.10", "3.60", "10.00"],
+            ["+2", "92.00", "3.27", "2.07", "6.60", "13.00", "1.98", "0.78", "2.60", "9.00"],
+            ["+3", "93.00", "3.60", "2.40", "7.60", "14.00", "1.68", "0.48", "1.60", "8.00"],
+        ])
+        # Opposite trim offsets swap upper and lower pad results.
+        for neg_row, pos_row in zip(rows, reversed(rows)):
+            self.assertEqual(neg_row[2:6], pos_row[6:10])
+        # Zero-trim row matches the nominal --sweep figures for both pads.
+        nominal_sweep = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                            "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(nominal_sweep.returncode, 0, nominal_sweep.stderr)
+        nom_row = parse_sweep_table(nominal_sweep.stdout)[0]
+        self.assertEqual(rows[3][2:6], nom_row[4:8])
+        self.assertEqual(rows[3][6:10], nom_row[4:8])
+        # Rest clearances and required swings agree with --seating-error-sweep at the same angles.
+        seating = run("--seating-error-sweep")
+        self.assertEqual(seating.returncode, 0, seating.stderr)
+        seating_rows = parse_sweep_table(seating.stdout)
+        for trim_row, seat_row in zip(rows, seating_rows):
+            self.assertEqual(trim_row[0], seat_row[0])
+            self.assertEqual([trim_row[2], trim_row[3], trim_row[5]], seat_row[1:4])
+            self.assertEqual([trim_row[6], trim_row[7], trim_row[9]], seat_row[4:7])
+
+    def test_rest_trim_sweep_custom_trims_and_swing(self):
+        out = run("--rest-trim-sweep", "--rest-trims", "-5,-0,0.5,4,45")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["-5", "85.00", "1.08", "-0.12", "-0.40", "6.00", "4.29", "3.09", "9.60", "16.00"],
+            ["0", "90.00", "2.62", "1.42", "4.60", "11.00", "2.62", "1.42", "4.60", "11.00"],
+            ["+0.5", "90.50", "2.78", "1.58", "5.10", "11.50", "2.46", "1.26", "4.10", "10.50"],
+            ["+4", "94.00", "3.94", "2.74", "8.60", "15.00", "1.38", "0.18", "0.60", "7.00"],
+            ["+45", "135.00", "21.00", "19.80", "49.60", "56.00", "-5.00", "-6.20", "-40.40", "-34.00"],
+        ])
+        deep = run("--rest-trim-sweep", "--rest-trims=-2,0,+2", "--swing", "12")
+        self.assertEqual(deep.returncode, 0, deep.stderr)
+        self.assertIn("2.01 mm of press depth", deep.stdout)
+        self.assertEqual(parse_sweep_table(deep.stdout), [
+            ["-2", "88.00", "1.98", "0.78", "2.60", "10.00", "3.27", "2.07", "6.60", "14.00"],
+            ["0", "90.00", "2.62", "1.42", "4.60", "12.00", "2.62", "1.42", "4.60", "12.00"],
+            ["+2", "92.00", "3.27", "2.07", "6.60", "14.00", "1.98", "0.78", "2.60", "10.00"],
+        ])
+        edge = run("--rest-trim-sweep", "--rest-trims", "-45,0,45", "--swing", "45")
+        self.assertEqual(edge.returncode, 0, edge.stderr)
+        edge_rows = parse_sweep_table(edge.stdout)
+        self.assertEqual(edge_rows[0], ["-45", "45.00", "-5.00", "-6.20", "-40.40", "0.00",
+                                        "21.00", "19.80", "49.60", "90.00"])
+        self.assertEqual(edge_rows[1], ["0", "90.00", "2.62", "1.42", "4.60", "45.00",
+                                        "2.62", "1.42", "4.60", "45.00"])
+        self.assertEqual(edge_rows[2], ["+45", "135.00", "21.00", "19.80", "49.60", "90.00",
+                                        "-5.00", "-6.20", "-40.40", "0.00"])
+
+    def test_rest_trim_sweep_rejects_invalid_inputs(self):
+        mode = "--rest-trim-sweep"
+        trims = "--rest-trims"
+        cases = [
+            (trims, "0"),
+            (trims, "0", "--sweep"),
+            (trims, "0", "--seating-error-sweep"),
+            (trims, "0", "--monte-carlo"),
+            (mode, "--sweep"),
+            (mode, "--seating-error-sweep"),
+            (mode, "--seating-fraction-sweep"),
+            (mode, "--spline-offset-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--tape-tolerance-sweep"),
+            (mode, "--felt-compression-sweep"),
+            (mode, "--thickness-stack-sweep"),
+            (mode, "--horn-tolerance-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--foam-tapes", "1"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--print-tols", "0"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+            (mode, "--swing", "nan"),
+            (mode, "--swing", "inf"),
+        ]
+        bad_trims = (
+            "", "0,", "nan", "inf", "-inf", "1e999", "1e-999", "abc",
+            "-46", "46", "0,-45.1", "0,45.1", "1e308",
+        )
+        cases.extend((mode, trims, value) for value in bad_trims)
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_print_rest_trim_sweep_validates_nominal_and_inputs(self):
+        mod = load_module()
+        nominal = mod.read_inputs()
+        for bad_radius in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad_radius=bad_radius):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(dict(nominal, pad_radius=bad_radius), 11.0, (0.0,))
+        for bad_shaft_y in (float("nan"), float("inf")):
+            with self.subTest(bad_shaft_y=bad_shaft_y):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(dict(nominal, shaft_y=bad_shaft_y), 11.0, (0.0,))
+        for bad_spoke in (-1.0, 181.0, float("nan"), float("inf")):
+            with self.subTest(bad_spoke=bad_spoke):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(dict(nominal, spoke_angle=bad_spoke), 11.0, (0.0,))
+        for bad_pad_r in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_pad_r=bad_pad_r):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(dict(nominal, pad_r=bad_pad_r), 11.0, (0.0,))
+        for bad_felt in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_felt=bad_felt):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(dict(nominal, felt=bad_felt), 11.0, (0.0,))
+        for bad_swing in (0.0, -1.0, 4.0, 46.0, float("nan"), float("inf")):
+            with self.subTest(bad_swing=bad_swing):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(nominal, bad_swing, (0.0,))
+        with self.assertRaises(ValueError):
+            mod.print_rest_trim_sweep(nominal, 11.0, ())
+        for bad_trim in (float("nan"), float("inf"), float("-inf"), -46.0, 46.0):
+            with self.subTest(bad_trim=bad_trim):
+                with self.assertRaises(ValueError):
+                    mod.print_rest_trim_sweep(nominal, 11.0, (bad_trim,))
+        with self.assertRaises(ValueError):
+            mod.print_rest_trim_sweep(dict(nominal, spoke_angle=90.0), 11.0, (91.0,))
+        with self.assertRaises(ValueError):
+            mod.print_rest_trim_sweep(dict(nominal, shaft_y=1e308), 11.0, (0.0,))
+
+    def test_rest_trim_options_preserve_rest_angle_abbreviations(self):
+        expected = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                       "--print-tols", "0", "--torque-scales", "1",
+                       "--rest-angle-offsets", "-1,0,1")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for option in ("--re", "--res", "--rest", "--rest-"):
+            for rest_args in ((option, "-1,0,1"), (f"{option}=-1,0,1",)):
+                with self.subTest(rest_args=rest_args):
+                    out = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                              "--print-tols", "0", "--torque-scales", "1", *rest_args)
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertEqual(out.stdout, expected.stdout)
+                    self.assertEqual(out.stderr, expected.stderr)
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")
