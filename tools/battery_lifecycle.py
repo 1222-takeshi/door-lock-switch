@@ -18,6 +18,7 @@
                                      [--compare-divider-drain] [--compare-divider-drain-ma MA] ...
                                      [--compare-notification-cadence ATTEMPTS] ...
                                      [--compare-held-button-drain CYCLES] ...
+                                     [--compare-storage-months MONTHS] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -156,6 +157,16 @@ top of each baseline scenario's light presses/day, standalone or alongside
 --compare-start-charge-pct, --compare-divider-drain/--compare-divider-drain-ma
 and --compare-notification-cadence. Omitting --compare-held-button-drain (or
 stating only 0) reproduces the default comparison output exactly.
+Repeat --compare-storage-months (storage duration in 30-day months, >= 0, e.g.
+0, 3, 6 or 12 from --storage-months) with --profile-compare to also compare
+both profiles after stated storage period(s), reusing the storage-period model
+(each profile's configured self-discharge and the resistor-based divider
+standing drain, or --divider-drain-ma including 0), standalone or alongside
+--compare-sleep-ma, --compare-temperature, --compare-usage-pattern,
+--compare-start-charge-pct, --compare-divider-drain/--compare-divider-drain-ma,
+--compare-notification-cadence and --compare-held-button-drain. Omitting
+--compare-storage-months (or stating only 0) reproduces the default comparison
+output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1197,18 +1208,40 @@ def _format_int_ranges(values):
     return ", ".join(ranges)
 
 
+def _storage_consumed_mah(profile, storage_months, storage_divider_ma):
+    daily_mah = _self_discharge_daily_mah(profile) + _standing_daily_mah(storage_divider_ma)
+    return daily_mah * (storage_months * SELF_DISCHARGE_MONTH_DAYS)
+
+
+def _effective_start_charge_pct(profile, start_charge_pct, storage_months, storage_divider_ma):
+    if storage_months == 0:
+        return start_charge_pct
+    storage_consumed = _storage_consumed_mah(profile, storage_months, storage_divider_ma)
+    if storage_consumed == 0:
+        return start_charge_pct
+    pre_consumed = profile.capacity_mah * (Decimal(100) - start_charge_pct) / Decimal(100)
+    return percent_from_consumed_mah(profile, pre_consumed + storage_consumed)
+
+
 def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by_profile,
                                  press_range=CROSSOVER_LIGHT_PRESS_RANGE,
                                  temperature_indices=(0, 1, 2),
                                  start_charge_pct=Decimal(100),
-                                 extra_light_presses_per_day=Decimal(0)):
+                                 extra_light_presses_per_day=Decimal(0),
+                                 storage_months=Decimal(0),
+                                 storage_divider_ma=None):
     alkaline, nimh = profiles
     presses = tuple(press_range)
     cache = {}
+    if storage_divider_ma is None and storage_months > 0:
+        storage_divider_ma = divider_standing_drain_ma()
 
     def days_for(profile, rate):
         key = (profile.key, rate)
         if key not in cache:
+            effective_start = _effective_start_charge_pct(
+                profile, start_charge_pct, storage_months, storage_divider_ma,
+            )
             cache[key] = [
                 simulate_lifecycle(
                     profile,
@@ -1218,7 +1251,7 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
                     ),
                     constants,
                     temperature_derating_pct=rate,
-                    start_charge_pct=start_charge_pct,
+                    start_charge_pct=effective_start,
                 ).days_to_replace
                 for count in presses
             ]
@@ -1296,7 +1329,9 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                compare_start_charge_pcts=(),
                                compare_divider_drain_ma=(),
                                compare_notification_cadences=(),
-                               compare_held_button_cycles=()):
+                               compare_held_button_cycles=(),
+                               compare_storage_months=(),
+                               storage_divider_ma=None):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1404,6 +1439,38 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_held_button.append(val)
 
+    validated_storage = []
+    for raw in compare_storage_months:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_storage_months: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID compare_storage_months: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_storage.append(val)
+
+    if storage_divider_ma is None:
+        validated_storage_divider = divider_standing_drain_ma()
+    else:
+        try:
+            validated_storage_divider = _to_decimal(storage_divider_ma)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID storage_divider_ma: {storage_divider_ma!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not validated_storage_divider.is_finite() or not 0 <= validated_storage_divider <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID storage_divider_ma: {storage_divider_ma!r} "
+                f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1438,6 +1505,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     )
     held_button_cycles = sorted({Decimal(0), *validated_held_button})
     has_extra_held_button = len(held_button_cycles) > 1
+    storage_months = sorted({Decimal(0), *validated_storage})
+    has_extra_storage = len(storage_months) > 1
     has_scenario_override = has_extra_cadence or has_extra_held_button
     usage_notification_note = "" if has_extra_cadence else ", zero notifications"
 
@@ -1544,6 +1613,43 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"  Each assumed extra wake cycle adds {_fmt_num(constants.mah_per_light_push)} mAh "
             "from the placeholder light-press cost on top of each baseline scenario's light presses/day."
         )
+    if has_extra_storage:
+        storage_list = ", ".join(
+            f"{_fmt_num(months)} months (baseline)" if months == 0
+            else f"{_fmt_num(months)} {'month' if months == 1 else 'months'}"
+            for months in storage_months
+        )
+        lines.append(f"  Storage periods compared: {storage_list}.")
+        if has_extra_start_charge:
+            lines.append(
+                "  Storage uses only each profile's self-discharge and divider standing drain "
+                f"({_fmt_estimated_drain(validated_storage_divider)} mA) over "
+                f"{SELF_DISCHARGE_MONTH_DAYS}-day months; with compared starting charges, "
+                "storage loss adds to each stated starting-charge offset before installation."
+            )
+        else:
+            lines.append(
+                "  Storage uses only each profile's self-discharge and divider standing drain "
+                f"({_fmt_estimated_drain(validated_storage_divider)} mA) over "
+                f"{SELF_DISCHARGE_MONTH_DAYS}-day months, starting from full nominal capacity."
+            )
+            lines.append(
+                "  Post-storage starting charge offsets counted consumption at installation; "
+                "Day 0 means the estimator reports that level or a more severe level at installation."
+            )
+        profile_pair = " / ".join(profile.label for profile in profiles)
+        post_storage_entries = []
+        for months in storage_months:
+            pcts = " / ".join(
+                f"{_effective_start_charge_pct(profile, Decimal(100), months, validated_storage_divider):.2f}%"
+                for profile in profiles
+            )
+            unit = "month" if months == 1 else "months"
+            post_storage_entries.append(f"{_fmt_num(months)} {unit} {pcts}")
+        lines.append(
+            f"  Post-storage starting charge from 100% ({profile_pair}): "
+            + ", ".join(post_storage_entries) + "."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1568,6 +1674,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         table_headers.append("Notification cadence (attempts/day) | Added drain once Low/Replace (mAh/day)")
     if has_extra_held_button:
         table_headers.append("Extra light-press wake cycles/day | Extra drain (mAh/day)")
+    if has_extra_storage:
+        table_headers.append("Storage months")
     table_headers.append("Temperature")
     table_headers.extend(profile.label for profile in profiles)
     lines.append("    " + " | ".join(table_headers))
@@ -1607,42 +1715,47 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                     divider_drain_ma=divider,
                                     notifications_per_day=cadence,
                                 )
-                            days_by_profile = [
-                                _selected_temperature_days(
-                                    variant, profile, constants, derating_by_profile, selected_indices,
-                                    start_charge_pct=pct,
-                                )
-                                for profile in profiles
-                            ]
-                            for temperature, *days in zip(temperatures, *days_by_profile):
-                                row = [scenario.name]
-                                if has_extra_sleep and has_extra_divider:
-                                    row.extend([
-                                        _fmt_num(current),
-                                        divider_labels[divider],
-                                        _fmt_num(daily_drain),
-                                    ])
-                                elif has_extra_sleep:
-                                    row.extend([_fmt_num(current), _fmt_num(daily_drain)])
-                                elif has_extra_divider:
-                                    row.extend([
-                                        divider_labels[divider],
-                                        _fmt_estimated_drain(_standing_daily_mah(divider)),
-                                    ])
-                                if has_extra_start_charge:
-                                    row.append(f"{_fmt_num(pct)}%")
-                                if has_extra_cadence:
-                                    row.extend([
-                                        _fmt_num(cadence),
-                                        _fmt_num(cadence * constants.mah_per_notify),
-                                    ])
-                                if has_extra_held_button:
-                                    row.extend([
-                                        _fmt_num(extra_cycles),
-                                        _fmt_num(extra_cycles * constants.mah_per_light_push),
-                                    ])
-                                row.extend([temperature, *days])
-                                lines.append("    " + " | ".join(row))
+                            for months in storage_months:
+                                days_by_profile = [
+                                    _selected_temperature_days(
+                                        variant, profile, constants, derating_by_profile, selected_indices,
+                                        start_charge_pct=_effective_start_charge_pct(
+                                            profile, pct, months, validated_storage_divider,
+                                        ),
+                                    )
+                                    for profile in profiles
+                                ]
+                                for temperature, *days in zip(temperatures, *days_by_profile):
+                                    row = [scenario.name]
+                                    if has_extra_sleep and has_extra_divider:
+                                        row.extend([
+                                            _fmt_num(current),
+                                            divider_labels[divider],
+                                            _fmt_num(daily_drain),
+                                        ])
+                                    elif has_extra_sleep:
+                                        row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                                    elif has_extra_divider:
+                                        row.extend([
+                                            divider_labels[divider],
+                                            _fmt_estimated_drain(_standing_daily_mah(divider)),
+                                        ])
+                                    if has_extra_start_charge:
+                                        row.append(f"{_fmt_num(pct)}%")
+                                    if has_extra_cadence:
+                                        row.extend([
+                                            _fmt_num(cadence),
+                                            _fmt_num(cadence * constants.mah_per_notify),
+                                        ])
+                                    if has_extra_held_button:
+                                        row.extend([
+                                            _fmt_num(extra_cycles),
+                                            _fmt_num(extra_cycles * constants.mah_per_light_push),
+                                        ])
+                                    if has_extra_storage:
+                                        row.append(_fmt_num(months))
+                                    row.extend([temperature, *days])
+                                    lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1668,6 +1781,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         compared_parts.append("notification cadences")
     if has_extra_held_button:
         compared_parts.append("held-button drains")
+    if has_extra_storage:
+        compared_parts.append("storage periods")
     report_parts.extend(("self-discharge", "temperature derating"))
     if compared_parts:
         crossover_inputs = (
@@ -1698,6 +1813,17 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             "  Each row adds the stated extra held-button wake cycles/day "
             "on top of the swept light presses/day."
         )
+    if has_extra_storage:
+        storage_note = (
+            "Each row adds the stated storage period's loss (from each profile's self-discharge "
+            f"and {_fmt_estimated_drain(validated_storage_divider)} mA storage divider drain) "
+            "to the stated starting-charge offset before installation."
+            if has_extra_start_charge else
+            "Each row starts each profile from its post-storage charge "
+            "(from each profile's self-discharge and "
+            f"{_fmt_estimated_drain(validated_storage_divider)} mA storage divider drain)."
+        )
+        lines.append(f"  {storage_note}")
     crossover_headers = []
     if has_extra_sleep:
         crossover_headers.append(crossover_sleep_col)
@@ -1709,6 +1835,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         crossover_headers.append("Notification cadence (attempts/day)")
     if has_extra_held_button:
         crossover_headers.append("Extra light-press wake cycles/day")
+    if has_extra_storage:
+        crossover_headers.append("Storage months")
     crossover_headers.extend([
         "Temperature",
         f"{alkaline.label} longer (presses/day)",
@@ -1734,26 +1862,31 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                             notifications_per_day=cadence,
                         )
                     for extra_cycles in held_button_cycles:
-                        summaries = _summarize_profile_crossover(
-                            variant, constants, profiles, derating_by_profile,
-                            temperature_indices=selected_indices,
-                            start_charge_pct=pct,
-                            extra_light_presses_per_day=extra_cycles,
-                        )
-                        for temperature, summary in zip(temperatures, summaries):
-                            row = []
-                            if has_extra_sleep:
-                                row.append(_fmt_num(current))
-                            if has_extra_divider:
-                                row.append(divider_labels[divider])
-                            if has_extra_start_charge:
-                                row.append(f"{_fmt_num(pct)}%")
-                            if has_extra_cadence:
-                                row.append(_fmt_num(cadence))
-                            if has_extra_held_button:
-                                row.append(_fmt_num(extra_cycles))
-                            row.extend((temperature, *summary))
-                            lines.append("    " + " | ".join(row))
+                        for months in storage_months:
+                            summaries = _summarize_profile_crossover(
+                                variant, constants, profiles, derating_by_profile,
+                                temperature_indices=selected_indices,
+                                start_charge_pct=pct,
+                                extra_light_presses_per_day=extra_cycles,
+                                storage_months=months,
+                                storage_divider_ma=validated_storage_divider,
+                            )
+                            for temperature, summary in zip(temperatures, summaries):
+                                row = []
+                                if has_extra_sleep:
+                                    row.append(_fmt_num(current))
+                                if has_extra_divider:
+                                    row.append(divider_labels[divider])
+                                if has_extra_start_charge:
+                                    row.append(f"{_fmt_num(pct)}%")
+                                if has_extra_cadence:
+                                    row.append(_fmt_num(cadence))
+                                if has_extra_held_button:
+                                    row.append(_fmt_num(extra_cycles))
+                                if has_extra_storage:
+                                    row.append(_fmt_num(months))
+                                row.extend((temperature, *summary))
+                                lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2079,8 +2212,6 @@ def _format_year_away_period(constants, profiles, rhythm, seasons, derating_by_p
 
 
 def _format_storage_period(profiles, storage_months, divider_ma):
-    divider_daily_mah = _standing_daily_mah(divider_ma)
-    daily_drains = [_self_discharge_daily_mah(profile) + divider_daily_mah for profile in profiles]
     labels = [
         f"{profile.label} ({_fmt_num(profile.self_discharge_pct_per_month)}%/month)"
         for profile in profiles
@@ -2092,10 +2223,9 @@ def _format_storage_period(profiles, storage_months, divider_ma):
         "    Storage months | " + " | ".join(labels),
     ]
     for months in sorted(set(storage_months)):
-        days = months * SELF_DISCHARGE_MONTH_DAYS
         percentages = [
-            f"{percent_from_consumed_mah(profile, daily_mah * days):.2f}%"
-            for profile, daily_mah in zip(profiles, daily_drains)
+            f"{percent_from_consumed_mah(profile, _storage_consumed_mah(profile, months, divider_ma)):.2f}%"
+            for profile in profiles
         ]
         lines.append(f"    {_fmt_num(months)} | " + " | ".join(percentages))
     return "\n".join(lines)
@@ -2438,6 +2568,9 @@ def main(argv=None):
                         help="assumed starting battery charge percentage at installation (0–100, repeatable) "
                              "to also compare both profiles under --profile-compare; omitting or stating only 100 "
                              "keeps the default comparison output unchanged")
+    # Preserve the prefix accepted before --compare-storage-months was added.
+    parser.add_argument("--compare-st", dest="compare_start_charge_pct", action="append",
+                        default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--compare-divider-drain", action="store_true",
                         help="also compare both profiles under --profile-compare with the resistor-based "
                              "estimated divider standing drain component; matching only the report's divider drain "
@@ -2456,6 +2589,11 @@ def main(argv=None):
                              "(limitation #117; >= 0, e.g. 0, 10, 60; repeatable) to also compare both profiles "
                              "under --profile-compare; omitting or stating only 0 keeps the default comparison "
                              "output unchanged")
+    parser.add_argument("--compare-storage-months", action="append", default=[], metavar="MONTHS",
+                        help="assumed storage duration before installation in 30-day months (>= 0, e.g. 0, 3, 6, 12; "
+                             "repeatable) to also compare both profiles under --profile-compare using the "
+                             "configured self-discharge rates and storage divider drain; omitting or stating only 0 "
+                             "keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2554,6 +2692,10 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--compare-held-button-drain", parser)
         for raw in args.compare_held_button_drain
     ]
+    compare_storage_months = [
+        _nonnegative_decimal(raw, "--compare-storage-months", parser)
+        for raw in args.compare_storage_months
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2612,6 +2754,7 @@ def main(argv=None):
         print("\n" + _format_combined_spread(results_by_scenario, constants, profiles, estimated_divider_ma))
     if args.usage_patterns:
         print("\n" + _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma))
+    storage_divider_ma = estimated_divider_ma if args.divider_drain_ma is None else divider_drain_ma
     if args.profile_compare:
         print("\n" + _format_profile_comparison(
             scenarios, constants, configured_profiles, derating_by_profile,
@@ -2622,6 +2765,8 @@ def main(argv=None):
             compare_divider_drain_ma=compare_divider_drains,
             compare_notification_cadences=compare_notification_cadences,
             compare_held_button_cycles=compare_held_button_cycles,
+            compare_storage_months=compare_storage_months,
+            storage_divider_ma=storage_divider_ma,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
@@ -2661,7 +2806,6 @@ def main(argv=None):
             results_by_scenario, constants, custom_sleep_ma, divider_drain_ma, timer_wake_durations,
         ))
     if any(storage_months):
-        storage_divider_ma = estimated_divider_ma if args.divider_drain_ma is None else divider_drain_ma
         print("\n" + _format_storage_period(configured_profiles, storage_months, storage_divider_ma))
     if any(pct != 100 for pct in start_charge_pcts):
         print("\n" + _format_starting_charge(

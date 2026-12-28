@@ -278,6 +278,36 @@ python3 tools/battery_lifecycle.py \
   --compare-held-button-drain 10 --compare-held-button-drain 60
 ```
 
+Repeat `--compare-storage-months` (storage duration before installation in
+30-day months, >= 0, e.g. the `0`, `3`, `6` and `12` months from
+`--storage-months`) with `--profile-compare` to also compare both packs after
+stated storage period(s), reusing the storage-period model (each pack's
+configured self-discharge rate and the resistor-based divider standing drain,
+or `--divider-drain-ma` including `0` for a disconnected divider), standalone
+or alongside `--compare-sleep-ma`, `--compare-temperature`,
+`--compare-usage-pattern`, `--compare-start-charge-pct`,
+`--compare-divider-drain` / `--compare-divider-drain-ma`,
+`--compare-notification-cadence` and `--compare-held-button-drain`. When
+combined with `--compare-start-charge-pct`, storage loss adds to each stated
+starting-charge offset before installation. Omitting
+`--compare-storage-months`, or stating only `0`, reproduces the default
+comparison output exactly.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --profile-compare --compare-usage-pattern moderate --compare-usage-pattern heavy \
+  --compare-sleep-ma 0.2 --compare-sleep-ma 0.5 \
+  --compare-divider-drain --compare-divider-drain-ma 0.05 \
+  --compare-temperature winter \
+  --compare-start-charge-pct 90 \
+  --compare-notification-cadence 1 --compare-notification-cadence 4 \
+  --compare-held-button-drain 10 --compare-held-button-drain 60 \
+  --compare-storage-months 6
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all

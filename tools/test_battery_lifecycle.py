@@ -3763,6 +3763,548 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_held_button_cycles=(bad,),
                     )
 
+    def test_cli_profile_compare_storage_preserves_start_charge_and_sleep_abbreviations(self):
+        args = (
+            "--profile-compare", "--compare-temperature", "winter",
+            "--compare-usage-pattern", "moderate", "--compare-storage-months", "6",
+        )
+        full = run_cli(*args, "--compare-sleep-ma", "0.2", "--compare-start-charge-pct", "90")
+        abbreviated = run_cli(*args, "--compare-s=0.2", "--compare-st=90")
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertEqual(abbreviated.returncode, 0, abbreviated.stderr)
+        self.assertEqual(abbreviated.stdout, full.stdout)
+        self.assertEqual(abbreviated.stderr, full.stderr)
+
+    def test_cli_profile_compare_storage_default_and_without_flag_reproduce_existing_outputs(self):
+        # Omitting or stating only 0 reproduces the default comparison output byte-identically.
+        for base_args, zero_flags in (
+            (("--profile-compare",),
+             (("--compare-storage-months", "0"), ("--compare-storage-months", "0.0"),
+              ("--compare-storage-months", "0", "--compare-storage-months", "0.0"))),
+            (("--profile-compare", "--light-presses", "4", "--divider-drain"),
+             (("--compare-storage-months", "0"), ("--compare-storage-months", "0.0"))),
+            (("--profile-compare", "--compare-usage-pattern", "moderate",
+              "--alkaline-self-discharge-pct-per-month", "0.25",
+              "--nimh-self-discharge-pct-per-month", "1.25"),
+             (("--compare-storage-months", "0"),)),
+            (("--profile-compare", "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+              "--compare-sleep-ma", "0.2", "--compare-divider-drain",
+              "--compare-temperature", "winter", "--compare-start-charge-pct", "90",
+              "--compare-notification-cadence", "4", "--compare-held-button-drain", "10",
+              "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+             (("--compare-storage-months", "0"), ("--compare-storage-months", "0.0"))),
+            (("--profile-compare", "--light-presses", "4", "--storage-months", "6"),
+             (("--compare-storage-months", "0"),)),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for storage_flags in zero_flags:
+                with self.subTest(base_args=base_args, storage_flags=storage_flags):
+                    repeated = run_cli(*base_args, *storage_flags)
+                    self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                    self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or zero-only compare_storage_months match default calls.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_usage_patterns": ("moderate",)},
+            {"compare_start_charge_pcts": (Decimal(90),)},
+            {"compare_divider_drain_ma": (Decimal("0.05"),)},
+            {"compare_notification_cadences": (Decimal(4),)},
+            {"compare_held_button_cycles": (Decimal(10),)},
+            {
+                "compare_sleep_ma": (Decimal("0.2"),),
+                "compare_temperatures": ("winter",),
+                "compare_usage_patterns": ("moderate",),
+                "compare_start_charge_pcts": (Decimal(90),),
+                "compare_divider_drain_ma": (Decimal("0.05"),),
+                "compare_notification_cadences": (Decimal(4),),
+                "compare_held_button_cycles": (Decimal(10),),
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                for zero_arg in ((), (Decimal(0),), (Decimal(0), Decimal("0.0"))):
+                    self.assertEqual(
+                        bl._format_profile_comparison(
+                            scenarios, self.constants, profiles, derating,
+                            compare_storage_months=zero_arg, **kwargs,
+                        ),
+                        default_text,
+                    )
+
+        # Without --profile-compare, --compare-storage-months leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+            ("--sleep-ma", "0.2", "--storage-months", "6"),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for extra in (
+                ("--compare-storage-months", "6"),
+                ("--compare-storage-months", "3", "--compare-storage-months", "12"),
+            ):
+                with self.subTest(without_compare=base_args, extra=extra):
+                    with_storage = run_cli(*base_args, *extra)
+                    self.assertEqual(with_storage.returncode, 0, with_storage.stderr)
+                    self.assertEqual(with_storage.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_storage_compares_stated_periods_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        full_cmp = run_cli(*base_args, "--profile-compare")
+        storage_335 = run_cli(
+            *base_args,
+            "--storage-months", "0", "--storage-months", "3",
+            "--storage-months", "6", "--storage-months", "12",
+        )
+        compared = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-storage-months", "12",
+            "--compare-storage-months", "6.0",
+            "--compare-storage-months", "6",
+            "--compare-storage-months", "3",
+            "--compare-storage-months", "0",
+        )
+        for res in (main_only, full_cmp, storage_335, compared):
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        report, combined = compared.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn(
+            "Storage periods compared: 0 months (baseline), 3 months, 6 months, 12 months.",
+            table,
+        )
+        self.assertIn(
+            "Storage uses only each profile's self-discharge and divider standing drain "
+            "(0.0272727 mA) over 30-day months, starting from full nominal capacity.",
+            table,
+        )
+        self.assertIn(
+            "Post-storage starting charge offsets counted consumption at installation; "
+            "Day 0 means the estimator reports that level or a more severe level at installation.",
+            table,
+        )
+        self.assertIn(
+            "Post-storage starting charge from 100% (Alkaline AA x4 / NiMH AA x5): "
+            "0 months 100.00% / 100.00%, 3 months 96.30% / 93.15%, "
+            "6 months 92.61% / 86.30%, 12 months 85.22% / 72.60%.",
+            table,
+        )
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, notify 0/day on Low/Replace, lock 0/day, "
+            "and the compared storage periods plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs.",
+            crossover,
+        )
+        self.assertIn(
+            "Each row starts each profile from its post-storage charge "
+            "(from each profile's self-discharge and 0.0272727 mA storage divider drain).",
+            crossover,
+        )
+        lower = combined.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        # 0-month rows match default --profile-compare identically in both table and crossover.
+        _, full_combined = full_cmp.stdout.split("\nBattery profile comparison", 1)
+        full_table, full_cross = full_combined.split("\n\nProfile crossover summary", 1)
+        full_table_rows = [line.strip().split(" | ") for line in full_table.splitlines() if " | " in line][1:]
+        full_cross_rows = [line.strip().split(" | ") for line in full_cross.splitlines() if " | " in line][1:]
+        got_table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(
+            got_table_rows[0],
+            ["Scenario", "Storage months", "Temperature", "Alkaline AA x4", "NiMH AA x5"],
+        )
+        self.assertEqual(
+            got_cross_rows[0],
+            [
+                "Storage months", "Temperature",
+                "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+                "Equal (presses/day)", "Crossover (presses/day)",
+            ],
+        )
+        self.assertEqual(len(got_table_rows), 1 + 4 * 3)
+        self.assertEqual(len(got_cross_rows), 1 + 4 * 3)
+        self.assertEqual(
+            [[row[0], row[2], row[3], row[4]] for row in got_table_rows[1:4]],
+            full_table_rows,
+        )
+        self.assertEqual(
+            [row[1:] for row in got_cross_rows[1:4]],
+            full_cross_rows,
+        )
+
+        # Cross-check post-storage percentages against #335 --storage-months and lifecycle results
+        # against direct simulate_lifecycle(..., start_charge_pct=storage_pct) across all temperatures.
+        _, s335_table = storage_335.stdout.split("\nStorage period", 1)
+        s335_pcts = {}
+        for line in s335_table.splitlines():
+            if "% |" in line:
+                m_str, alk_p, nimh_p = [part.strip() for part in line.split(" | ")]
+                s335_pcts[m_str] = (alk_p, nimh_p)
+        alk_sd = replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh_sd = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        scen = bl.Scenario("Custom scenario", Decimal(4), self.constants.default_timer_wakes_per_day,
+                           Decimal(0), sleep_ma=Decimal("0.2"))
+        div_ma = bl.divider_standing_drain_ma()
+        derating_pairs = ((Decimal(0), Decimal(0)), (Decimal(20), Decimal(10)), (Decimal(5), Decimal(3)))
+        for idx, months in enumerate((Decimal(0), Decimal(3), Decimal(6), Decimal(12))):
+            alk_pct = bl._effective_start_charge_pct(alk_sd, Decimal(100), months, div_ma)
+            nimh_pct = bl._effective_start_charge_pct(nimh_sd, Decimal(100), months, div_ma)
+            self.assertEqual((f"{alk_pct:.2f}%", f"{nimh_pct:.2f}%"), s335_pcts[str(months)])
+            for t_idx, (alk_der, nimh_der) in enumerate(derating_pairs):
+                row = got_table_rows[1 + 3 * idx + t_idx]
+                self.assertEqual(row[1], str(months))
+                ra = bl.simulate_lifecycle(alk_sd, scen, self.constants,
+                                           temperature_derating_pct=alk_der, start_charge_pct=alk_pct)
+                rn = bl.simulate_lifecycle(nimh_sd, scen, self.constants,
+                                           temperature_derating_pct=nimh_der, start_charge_pct=nimh_pct)
+                self.assertEqual(row[3], f"{ra.days_to_low} / {ra.days_to_replace}")
+                self.assertEqual(row[4], f"{rn.days_to_low} / {rn.days_to_replace}")
+
+        # Winter crossover shifts as NiMH loses more charge in storage than Alkaline.
+        winter_cross = [row for row in got_cross_rows[1:] if row[1] == "Winter (0 °C)"]
+        self.assertEqual(winter_cross[0], ["0", "Winter (0 °C)", "0–5", "10–100", "6–9", "10 (equal at 6–9)"])
+        self.assertEqual(winter_cross[1][0], "3")
+        self.assertEqual(winter_cross[1][5], "46 (equal at 38–45)")
+        self.assertEqual(winter_cross[2], ["6", "Winter (0 °C)", "0–99", "none", "100", "none"])
+        self.assertEqual(winter_cross[3], ["12", "Winter (0 °C)", "0–100", "none", "none", "none"])
+
+        # Reuses #335 storage divider inputs: resistor pair, --divider-drain-ma override, and 0 (disconnected).
+        resistor_cmp = run_cli(
+            "--light-presses", "4", "--divider-top-ohm", "110000", "--divider-bottom-ohm", "90000",
+            "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-storage-months", "0.5", "--compare-storage-months", "100",
+        )
+        self.assertEqual(resistor_cmp.returncode, 0, resistor_cmp.stderr)
+        _, res_comb = resistor_cmp.stdout.split("\nBattery profile comparison", 1)
+        res_tbl, res_cross = res_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn("divider standing drain (0.03 mA)", res_tbl)
+        self.assertIn("0.5 months 99.46% / 99.43%, 100 months 0.00% / 0.00%", res_tbl)
+        self.assertIn("Custom scenario | 100 | Nominal (20–25 °C) | 0 / 0 | 0 / 0", res_tbl)
+        self.assertIn("100 | Nominal (20–25 °C) | none | none | 0–100 | none", res_cross)
+
+        for div_override, expected_pcts in (
+            ("0.05", "1 month 98.20% / 98.11%"),
+            ("0", "1 month 100.00% / 100.00%"),
+        ):
+            with self.subTest(div_override=div_override):
+                ov = run_cli(
+                    "--light-presses", "4", "--divider-drain", "--divider-drain-ma", div_override,
+                    "--profile-compare", "--compare-temperature", "nominal",
+                    "--compare-storage-months", "1",
+                )
+                self.assertEqual(ov.returncode, 0, ov.stderr)
+                _, ov_comb = ov.stdout.split("\nBattery profile comparison", 1)
+                self.assertIn(f"divider standing drain ({div_override} mA)", ov_comb)
+                self.assertIn(expected_pcts, ov_comb)
+
+        # Disconnected divider (0 mA) with self-discharge still drains by self-discharge alone.
+        sd_only = run_cli(
+            "--light-presses", "4", "--divider-drain-ma", "0",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-storage-months", "12",
+        )
+        self.assertEqual(sd_only.returncode, 0, sd_only.stderr)
+        self.assertIn("12 months 97.00% / 85.00%", sd_only.stdout)
+
+        # Composes independently with --storage-months without altering either section.
+        both = run_cli(
+            *base_args, "--profile-compare", "--compare-storage-months", "6",
+            "--storage-months", "3",
+        )
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertIn("Storage periods compared: 0 months (baseline), 6 months.", both.stdout)
+        self.assertIn("\nStorage period (starting percentages at installation", both.stdout)
+        self.assertIn("    3 | 96.30% | 93.15%", both.stdout)
+
+    def test_cli_profile_compare_storage_combines_with_all_compare_options_unbounded_and_parsed_costs(self):
+        # Exact docs/POWER_BUDGET.md example combining all eight --compare-* options.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        seven_flags = (
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-divider-drain", "--compare-divider-drain-ma", "0.05",
+            "--compare-temperature", "winter",
+            "--compare-start-charge-pct", "90",
+            "--compare-notification-cadence", "1", "--compare-notification-cadence", "4",
+            "--compare-held-button-drain", "10", "--compare-held-button-drain", "60",
+        )
+        without_storage = run_cli(*base_args, *seven_flags)
+        combined_cmp = run_cli(*base_args, *seven_flags, "--compare-storage-months", "6")
+        self.assertEqual(without_storage.returncode, 0, without_storage.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn("Storage periods compared: 0 months (baseline), 6 months.", table)
+        self.assertIn(
+            "with compared starting charges, storage loss adds to each stated starting-charge offset "
+            "before installation.",
+            table,
+        )
+        self.assertIn(
+            "Sweeps 0–100 light presses/day (step 1) with timer 4/day, lock 0/day, "
+            "and the compared sleep currents, divider drains, starting charges, notification cadences, "
+            "held-button drains and storage periods plus the report's self-discharge and temperature derating inputs "
+            "at the compared temperature.",
+            crossover,
+        )
+        self.assertIn(
+            "Each row adds the stated storage period's loss (from each profile's self-discharge "
+            "and 0.0272727 mA storage divider drain) to the stated starting-charge offset before installation.",
+            crossover,
+        )
+
+        table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(table_rows[0], [
+            "Baseline scenario", "Board sleep input (mA)", "Divider drain (mA)",
+            "Total standing drain incl. divider (mAh/day)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
+            "Extra light-press wake cycles/day", "Extra drain (mAh/day)",
+            "Storage months", "Temperature", "Alkaline AA x4", "NiMH AA x5",
+        ])
+        self.assertEqual(cross_rows[0], [
+            "Board sleep input (mA)", "Divider drain (mA)", "Starting charge (%)",
+            "Notification cadence (attempts/day)", "Extra light-press wake cycles/day",
+            "Storage months", "Temperature",
+            "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+            "Equal (presses/day)", "Crossover (presses/day)",
+        ])
+        self.assertEqual(len(table_rows), 1 + 2 * 3 * 3 * 2 * 3 * 3 * 2)
+        self.assertEqual(len(cross_rows), 1 + 3 * 3 * 2 * 3 * 3 * 2)
+
+        # Every 0-month row matches the 7-option run without --compare-storage-months identically.
+        _, ws_comb = without_storage.stdout.split("\nBattery profile comparison", 1)
+        ws_tbl, ws_cross = ws_comb.split("\n\nProfile crossover summary", 1)
+        ws_tbl_rows = [line.strip().split(" | ") for line in ws_tbl.splitlines() if " | " in line][1:]
+        ws_cross_rows = [line.strip().split(" | ") for line in ws_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [[*r[:9], *r[10:]] for r in table_rows[1:] if r[9] == "0"],
+            ws_tbl_rows,
+        )
+        self.assertEqual(
+            [[*r[:5], *r[6:]] for r in cross_rows[1:] if r[5] == "0"],
+            ws_cross_rows,
+        )
+
+        # Verify combining --compare-start-charge-pct 90 with --compare-storage-months 6 adds storage loss
+        # onto the 90% starting-charge offset for both profiles.
+        alk_sd = replace(self.constants.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh_sd = replace(self.constants.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        _, _, mod_s, _ = bl._usage_pattern_scenarios(self.constants, Decimal(0), Decimal(0))
+        div_ma = bl.divider_standing_drain_ma()
+        alk_90_6 = bl.simulate_lifecycle(
+            alk_sd, mod_s, self.constants, temperature_derating_pct=Decimal(20),
+            start_charge_pct=bl._effective_start_charge_pct(alk_sd, Decimal(90), Decimal(6), div_ma),
+        )
+        nimh_90_6 = bl.simulate_lifecycle(
+            nimh_sd, mod_s, self.constants, temperature_derating_pct=Decimal(10),
+            start_charge_pct=bl._effective_start_charge_pct(nimh_sd, Decimal(90), Decimal(6), div_ma),
+        )
+        row_90_6 = next(
+            r for r in table_rows[1:]
+            if r[:10] == ["Moderate use (4 presses/day, notify off)", "0", "0", "0", "90%", "0", "0", "0", "0", "6"]
+        )
+        self.assertEqual(row_90_6[11], f"{alk_90_6.days_to_low} / {alk_90_6.days_to_replace}")
+        self.assertEqual(row_90_6[12], f"{nimh_90_6.days_to_low} / {nimh_90_6.days_to_replace}")
+
+        # Pairwise combinations verify crossover prose and headers.
+        for extra_flags, expected_prose in (
+            (("--compare-sleep-ma", "0.2"),
+             "and the compared sleep currents and storage periods plus the report's "
+             "divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-divider-drain",),
+             "and the compared divider drains and storage periods plus the report's "
+             "sleep, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-start-charge-pct", "90"),
+             "and the compared starting charges and storage periods plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-notification-cadence", "4"),
+             "and the compared notification cadences and storage periods plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+            (("--compare-held-button-drain", "10"),
+             "and the compared held-button drains and storage periods plus the report's "
+             "sleep, divider, self-discharge and temperature derating inputs at the compared temperature."),
+        ):
+            with self.subTest(extra_flags=extra_flags):
+                pair = run_cli(
+                    "--light-presses", "4", "--profile-compare",
+                    "--compare-temperature", "nominal",
+                    "--compare-storage-months", "6",
+                    *extra_flags,
+                )
+                self.assertEqual(pair.returncode, 0, pair.stderr)
+                self.assertIn(expected_prose, pair.stdout)
+
+        # Zero-drain unbounded behavior across 0 months, already-Low storage, and depleted storage.
+        zero_drain = run_cli(
+            "--timer-wakes", "0", "--profile-compare",
+            "--compare-temperature", "nominal",
+            "--compare-storage-months", "65",
+            "--compare-storage-months", "100",
+        )
+        self.assertEqual(zero_drain.returncode, 0, zero_drain.stderr)
+        _, zd_comb = zero_drain.stdout.split("\nBattery profile comparison", 1)
+        zd_tbl, zd_cross = zd_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Custom scenario | 0 | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            zd_tbl,
+        )
+        self.assertIn(
+            "Custom scenario | 65 | Nominal (20–25 °C) | 0 / unbounded | 0 / unbounded",
+            zd_tbl,
+        )
+        self.assertIn(
+            "Custom scenario | 100 | Nominal (20–25 °C) | 0 / 0 | 0 / 0",
+            zd_tbl,
+        )
+        self.assertIn("100 | Nominal (20–25 °C) | none | none | 0–100 | none", zd_cross)
+
+        # Notifications apply from installation when storage drops a pack below LEVEL_OK_MIN.
+        notify_cmp = run_cli(
+            "--light-presses", "4", "--notifications", "4",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-storage-months", "30",
+        )
+        self.assertEqual(notify_cmp.returncode, 0, notify_cmp.stderr)
+        notify_scen = bl.Scenario("Custom scenario", Decimal(4),
+                                  self.constants.default_timer_wakes_per_day, Decimal(4))
+        alk_30 = bl.simulate_lifecycle(
+            alk_sd, notify_scen, self.constants,
+            start_charge_pct=bl._effective_start_charge_pct(alk_sd, Decimal(100), Decimal(30), div_ma),
+        )
+        nimh_30 = bl.simulate_lifecycle(
+            nimh_sd, notify_scen, self.constants,
+            start_charge_pct=bl._effective_start_charge_pct(nimh_sd, Decimal(100), Decimal(30), div_ma),
+        )
+        self.assertGreater(alk_30.days_to_low, 0)
+        self.assertEqual(nimh_30.days_to_low, 0)
+        self.assertIn(
+            f"Custom scenario | 30 | Nominal (20–25 °C) | "
+            f"{alk_30.days_to_low} / {alk_30.days_to_replace} | "
+            f"0 / {nimh_30.days_to_replace}",
+            notify_cmp.stdout,
+        )
+
+        # All 10 default scenarios expand cleanly across 0 + stated storage months.
+        all_sc = run_cli(
+            "--profile-compare",
+            "--compare-storage-months", "3",
+            "--compare-storage-months", "6",
+        )
+        self.assertEqual(all_sc.returncode, 0, all_sc.stderr)
+        _, all_comb = all_sc.stdout.split("\nBattery profile comparison", 1)
+        all_tbl, _ = all_comb.split("\n\nProfile crossover summary", 1)
+        all_rows = [line.strip().split(" | ") for line in all_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(all_rows), 10 * 3 * 3)
+
+        # Recomputes dynamically from parsed firmware constants (capacity, thresholds, event cost).
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            hdr = (ROOT_DIR / "firmware/battery_estimator.h").read_text(encoding="utf-8")
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_hdr, rep_h = re.subn(r"(okMinPercent\s*=\s*)40\.0f", r"\g<1>50.0f", hdr)
+            changed_ino, rep_i1 = re.subn(r"(LEVEL_OK_MIN\s*=\s*)40\.0f", r"\g<1>50.0f", ino)
+            changed_ino, rep_i2 = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.8f", changed_ino)
+            self.assertEqual((rep_h, rep_i1, rep_i2), (1, 1, 1))
+            (fw / "battery_estimator.h").write_text(changed_hdr, encoding="utf-8")
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--nimh-self-discharge-pct-per-month", "1.25",
+                "--compare-usage-pattern", "moderate",
+                "--compare-temperature", "nominal",
+                "--compare-storage-months", "24",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        c_mod = replace(
+            self.constants,
+            mah_per_light_push=Decimal("0.8"),
+            level_ok_min=Decimal("50.0"),
+        )
+        _, _, mod_p, _ = bl._usage_pattern_scenarios(c_mod, Decimal(0), Decimal(0))
+        nimh_p = replace(c_mod.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        alk_24 = bl.simulate_lifecycle(
+            c_mod.alkaline, mod_p, c_mod,
+            start_charge_pct=bl._effective_start_charge_pct(c_mod.alkaline, Decimal(100), Decimal(24), div_ma),
+        )
+        nimh_24 = bl.simulate_lifecycle(
+            nimh_p, mod_p, c_mod,
+            start_charge_pct=bl._effective_start_charge_pct(nimh_p, Decimal(100), Decimal(24), div_ma),
+        )
+        self.assertEqual(nimh_24.days_to_low, 0)
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 24 | Nominal (20–25 °C) | "
+            f"{alk_24.days_to_low} / {alk_24.days_to_replace} | "
+            f"0 / {nimh_24.days_to_replace}",
+            parsed.stdout,
+        )
+
+    def test_cli_profile_compare_storage_rejects_invalid_values(self):
+        for bad in ("-1", "-0.1", "abc", "nan", "inf", "-inf", "1e12", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-storage-months={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("INVALID: --compare-storage-months", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            bl.MAX_CLI_VALUE + 1, True, False, "abc", "", None,
+        ):
+            with self.subTest(direct_bad_months=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_storage_months=(bad,),
+                    )
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            bl.MAX_CLI_VALUE + 1, True, False, "abc", "",
+        ):
+            with self.subTest(direct_bad_divider=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_storage_months=(Decimal(6),), storage_divider_ma=bad,
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
