@@ -298,6 +298,8 @@ tolerance displacement are removed at the bracket center, while felt
 compression, pad tilt, plate protrusion, rest-angle error and horn length
 tolerance still contribute to required swing.
 
+<a name="rest-trim-mitigation-monte-carlo"></a>
+
 Add `--rest-trim-mitigation` (optionally with `--rest-trims DEG,...`, default
 `-3` to `3` deg; the minimum and maximum set the range) to `--monte-carlo` to
 append a rest-angle trim mitigation view. A deliberate servo rest-angle trim
