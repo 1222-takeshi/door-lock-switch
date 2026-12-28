@@ -677,6 +677,7 @@ after STOP.
 - [Servo horn torsional flex sweep (#362)](OFFSET_MITIGATION.md#servo-horn-torsional-flex-issue-362) shows how each degree of modeled horn twist reduces effective swing and full-press margin by one degree and adds one degree of commanded swing to reach full press, while the first-touch threshold and margin stay fixed.
 - [Asymmetric pad radius sweep (#370)](OFFSET_MITIGATION.md#asymmetric-pad-radius-issue-370) shows how lengthening one modeled pad radius reduces its flat and out-tilted rest clearances, first-touch swing, and required swing (and shortening it increases all four) while leaving the nominal pad unchanged.
 - [Vertical centre offset sweep (#378)](OFFSET_MITIGATION.md#vertical-centre-offset-issue-378) shows how placing the modeled servo centre above rocker-centre height reduces the upper pad's out-tilted rest clearance, first-touch swing, and required swing while increasing all three for the lower pad (and placing it below reverses the effect), with both flat rest clearances fixed.
+- [Seating-cancellation fraction sweep (#400)](OFFSET_MITIGATION.md#seating-cancellation-fraction-sweep-issue-400) shows how increasing modeled per-unit seating cancellation from 0% to 100% narrows the 81-row required-swing range from 5.47–22.70° (27/81 in the 11–15° tuning window) to 11.00° (81/81 in window), with 75% cancellation bringing all 60 non-negative-displacement rows inside the window.
 
 ### Exit evidence
 
