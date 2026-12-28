@@ -440,6 +440,62 @@ Use `--vertical-offsets MM,...` to supply other analysis inputs and
 `--swing DEG` to change the nominal target press depth. The reference swing
 must reach past nominal first touch and can go up to the nominal spoke angle.
 
+## Combined plate dome and vertical centre offset (Issue #408)
+
+```sh
+python3 tools/arm_sensitivity.py --dome-vertical-sweep
+```
+
+This combined sweep pairs the stated plate dome height analysis inputs
+(0, 0.5, 1.0 and 1.5 mm from `#338`) with the stated vertical centre offset
+analysis inputs (−3, −1.5, 0, +1.5 and +3 mm from `#378`) at nominal arm
+and bracket geometry. Neither axis is a measurement. Dome height adds an
+equal outward rise to both pads' flat and out-tilted faces while holding the
+bracket and arm fixed, leaving the nominal 1.2 mm rocker tilt rise at the
+18.38 mm rest pad height unchanged. Vertical offset keeps the flat face
+fixed and adds the local-slope shift away from the wall on the upper
+out-tilted face and toward the wall on the lower out-tilted face for positive
+offsets (and the reverse for negative offsets). First touch is at each pad's
+out-tilted face, and required swing targets the nominal 1.75 mm press depth
+from the 11° reference swing.
+
+| Dome height input (mm) | Vertical offset input (mm) | Upper flat rest (mm) | Upper tilted rest (mm) | Upper first touch (deg) | Upper required swing (deg) | Lower flat rest (mm) | Lower tilted rest (mm) | Lower first touch (deg) | Lower required swing (deg) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | −3 | 2.62 | 1.61 | 5.27 | 11.78 | 2.62 | 1.22 | 3.94 | 10.24 |
+| 0 | −1.5 | 2.62 | 1.51 | 4.93 | 11.39 | 2.62 | 1.32 | 4.27 | 10.62 |
+| 0 | 0 | 2.62 | 1.42 | 4.60 | 11.00 | 2.62 | 1.42 | 4.60 | 11.00 |
+| 0 | +1.5 | 2.62 | 1.32 | 4.27 | 10.62 | 2.62 | 1.51 | 4.93 | 11.39 |
+| 0 | +3 | 2.62 | 1.22 | 3.94 | 10.24 | 2.62 | 1.61 | 5.27 | 11.78 |
+| 0.5 | −3 | 2.12 | 1.11 | 3.58 | 9.82 | 2.12 | 0.72 | 2.29 | 8.35 |
+| 0.5 | −1.5 | 2.12 | 1.01 | 3.25 | 9.45 | 2.12 | 0.82 | 2.61 | 8.71 |
+| 0.5 | 0 | 2.12 | 0.92 | 2.93 | 9.08 | 2.12 | 0.92 | 2.93 | 9.08 |
+| 0.5 | +1.5 | 2.12 | 0.82 | 2.61 | 8.71 | 2.12 | 1.01 | 3.25 | 9.45 |
+| 0.5 | +3 | 2.12 | 0.72 | 2.29 | 8.35 | 2.12 | 1.11 | 3.58 | 9.82 |
+| 1 | −3 | 1.62 | 0.61 | 1.94 | 7.95 | 1.62 | 0.22 | 0.69 | 6.54 |
+| 1 | −1.5 | 1.62 | 0.51 | 1.62 | 7.59 | 1.62 | 0.32 | 1.00 | 6.89 |
+| 1 | 0 | 1.62 | 0.42 | 1.31 | 7.24 | 1.62 | 0.42 | 1.31 | 7.24 |
+| 1 | +1.5 | 1.62 | 0.32 | 1.00 | 6.89 | 1.62 | 0.51 | 1.62 | 7.59 |
+| 1 | +3 | 1.62 | 0.22 | 0.69 | 6.54 | 1.62 | 0.61 | 1.94 | 7.95 |
+| 1.5 | −3 | 1.12 | 0.11 | 0.35 | 6.16 | 1.12 | −0.28 | −0.87 | 4.80 |
+| 1.5 | −1.5 | 1.12 | 0.01 | 0.04 | 5.82 | 1.12 | −0.18 | −0.57 | 5.14 |
+| 1.5 | 0 | 1.12 | −0.08 | −0.26 | 5.47 | 1.12 | −0.08 | −0.26 | 5.47 |
+| 1.5 | +1.5 | 1.12 | −0.18 | −0.57 | 5.14 | 1.12 | 0.01 | 0.04 | 5.82 |
+| 1.5 | +3 | 1.12 | −0.28 | −0.87 | 4.80 | 1.12 | 0.11 | 0.35 | 6.16 |
+
+The zero-dome edge matches `#378` (`--vertical-offset-sweep`), and the
+zero-vertical-offset edge matches `#338` (`--plate-dome-sweep`) rest
+clearances and first-touch swings. Across the 20 combinations, flat rest
+clearance spans 1.12–2.62 mm, out-tilted rest clearance spans −0.28 to
++1.61 mm, first-touch swing spans −0.87° to 5.27°, and required swing spans
+4.80°–11.78°. Opposite vertical offsets at the same dome height swap the
+upper and lower pad results. At 1.5 mm dome height, a nonzero vertical offset
+reinforces the negative out-tilted rest clearance on one pad (down to
+−0.28 mm and −0.87° first touch at ±3 mm) while partially offsetting it on
+the opposite pad (back to +0.01 mm at ±1.5 mm and +0.11 mm at ±3 mm). Use
+`--dome-heights MM,...` (nonnegative), `--vertical-offsets MM,...`, and
+`--swing DEG` (past nominal first touch up to the nominal spoke angle) to
+evaluate other analysis inputs.
+
 ## Effective arm radius (Issue #285)
 
 ```sh

@@ -17,6 +17,8 @@
   python3 tools/arm_sensitivity.py --plate-dome-sweep [--dome-heights MM,...]
   python3 tools/arm_sensitivity.py --rocker-pivot-offset-sweep [--swing DEG] [--pivot-offsets MM,...]
   python3 tools/arm_sensitivity.py --vertical-offset-sweep [--swing DEG] [--vertical-offsets MM,...]
+  python3 tools/arm_sensitivity.py --dome-vertical-sweep [--swing DEG]
+      [--dome-heights MM,...] [--vertical-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --asymmetric-pad-radius-sweep [--swing DEG] [--radius-diffs MM,...]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
@@ -285,6 +287,8 @@ def normalize_argv(argv):
             arg = f"--shaft-offsets{separator}{value}"
         if option in ("--se", "--sea", "--seat", "--seati", "--seatin", "--seating", "--seating-"):
             arg = f"--seating-error-sweep{separator}{value}"
+        if option in ("--do", "--dom", "--dome", "--dome-"):
+            arg = f"--dome-heights{separator}{value}"
         if option == "--h":
             arg = f"--help{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
@@ -846,6 +850,73 @@ def print_vertical_offset_sweep(nominal, swing, vertical_offsets):
     print_table(headers, table_rows)
 
 
+def print_dome_vertical_sweep(nominal, swing, dome_heights, vertical_offsets):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --dome-vertical-sweep")
+    rest_y = front_y(nominal)
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --dome-vertical-sweep")
+    pad_height = nominal["pad_radius"] * sin(radians(nominal["spoke_angle"]))
+    if not isfinite(pad_height) or pad_height <= 0:
+        raise ValueError("nominal rest pad height must be finite and positive for --dome-vertical-sweep")
+    # Combine the #338 uniform outward dome rise with the #378 vertical-offset slope shift.
+    # Because dome adds the same rise to both flat and out-tilted faces, the rocker tilt
+    # rise (TILTED_FACE - FLAT_FACE) and local slope rise_per_mm are unchanged.
+    rise_per_mm = (TILTED_FACE - FLAT_FACE) / pad_height
+    table_rows = []
+    for raw_height in dome_heights:
+        height = 0.0 if raw_height == 0 else raw_height
+        flat_y = FLAT_FACE + height
+        rest_flat = rest_y - flat_y
+        if not (isfinite(flat_y) and isfinite(rest_flat)):
+            raise ValueError(f"--dome-heights value {height:g} overflows face position")
+        for offset in vertical_offsets:
+            shift = offset * rise_per_mm
+            if not isfinite(shift):
+                raise ValueError(f"--vertical-offsets value {offset:g} overflows face shift")
+            row = [f"{height:g}", _fmt_signed(offset)]
+            # Preserve the sign of near-zero clearances on the #338 edge.
+            format_clearance = "{:.2f}".format if offset == 0 else _fmt_num
+            for face_shift in (shift, -shift):  # upper, lower
+                tilted_y = TILTED_FACE + height + face_shift
+                pad_target_y = target_y + height + face_shift
+                rest_tilted = rest_y - tilted_y
+                if not (isfinite(tilted_y) and isfinite(pad_target_y) and isfinite(rest_tilted)):
+                    raise ValueError("combined dome height and vertical offset overflow face position")
+                row.extend((
+                    format_clearance(rest_flat),
+                    format_clearance(rest_tilted),
+                    _fmt_num(swing_for_front_y(nominal, tilted_y)),
+                    _fmt_num(swing_for_front_y(nominal, pad_target_y)),
+                ))
+            table_rows.append(row)
+
+    print("Combined plate dome and vertical centre offset at nominal arm geometry (descriptive analysis).")
+    print("Dome heights and vertical offsets are stated analysis inputs, not measurements.")
+    print("Dome height adds an equal outward rise to each pad's flat and out-tilted faces "
+          "with the bracket and arm fixed (#338).")
+    print(f"Vertical offset is relative to rocker-centre height (positive places the servo centre above "
+          f"rocker-centre height; negative places it below), using the nominal "
+          f"{TILTED_FACE - FLAT_FACE:g} mm rise at the {pad_height:.2f} mm rest pad height to estimate "
+          "a local slope (#378).")
+    print("In the combined model, flat rest clearance depends only on dome height, while positive "
+          "vertical offset shifts the out-tilted face away from the wall for the upper pad and toward "
+          "the wall for the lower pad in addition to the dome rise.")
+    print(f"First touch is at each pad's out-tilted face. Required swing targets {nominal_depth:.2f} mm "
+          f"into that face (zero-dome, zero-offset depth at {swing:g} deg swing).")
+    print("At zero dome height the rows match --vertical-offset-sweep (#378); at zero vertical offset "
+          "the rest clearances and first-touch swings match --plate-dome-sweep (#338).")
+    print("Negative rest clearance or negative swing means the pad is already past that face or target "
+          "at rest. n/a means the face or target is unreachable in this model.\n")
+    headers = ("dome height (mm)", "vertical offset (mm)") + tuple(
+        f"{pad} {metric}" for pad in ("upper", "lower")
+        for metric in ("rest flat (mm)", "rest tilted (mm)", "first touch (deg)", "required swing (deg)")
+    )
+    print_table(headers, table_rows)
+
+
 def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest, *, cancel_seating=False):
     edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
     varied = dict(nominal, shaft_y=nominal["shaft_y"] + edge_shift, felt=felt)
@@ -1388,6 +1459,8 @@ def main(argv=None):
     parser.add_argument("--vertical-offsets",
                         help="comma-separated servo centre vertical offset analysis inputs from rocker-centre height, "
                              f"mm (default {DEFAULT_VERTICAL_OFFSETS})")
+    parser.add_argument("--dome-vertical-sweep", action="store_true",
+                        help="compare combined plate dome heights and servo centre vertical offsets at nominal arm geometry")
     parser.add_argument("--arm-radius-sweep", action="store_true",
                         help="compare arm radii from nominal minus 2 mm to nominal plus 2 mm")
     parser.add_argument("--asymmetric-pad-radius-sweep", action="store_true",
@@ -1473,8 +1546,13 @@ def main(argv=None):
         if name not in ("vertical_offset_sweep", "swing", "vertical_offsets")
     ):
         parser.exit(2, "INVALID: --vertical-offset-sweep is a standalone study mode\n")
-    if args.vertical_offsets is not None and not args.vertical_offset_sweep:
-        parser.exit(2, "INVALID: --vertical-offsets requires --vertical-offset-sweep\n")
+    if args.dome_vertical_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("dome_vertical_sweep", "swing", "dome_heights", "vertical_offsets")
+    ):
+        parser.exit(2, "INVALID: --dome-vertical-sweep is a standalone study mode\n")
+    if args.vertical_offsets is not None and not (args.vertical_offset_sweep or args.dome_vertical_sweep):
+        parser.exit(2, "INVALID: --vertical-offsets requires --vertical-offset-sweep or --dome-vertical-sweep\n")
     if args.travel_scale_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("travel_scale_sweep", "swing", "travel_scales")
@@ -1493,8 +1571,8 @@ def main(argv=None):
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
     sweep_opts_given = sweep_only_opts_given or args.torque_scales is not None
-    if args.dome_heights is not None and not args.plate_dome_sweep:
-        parser.exit(2, "INVALID: --dome-heights requires --plate-dome-sweep\n")
+    if args.dome_heights is not None and not (args.plate_dome_sweep or args.dome_vertical_sweep):
+        parser.exit(2, "INVALID: --dome-heights requires --plate-dome-sweep or --dome-vertical-sweep\n")
     if args.plate_dome_sweep and (
         args.sweep or args.seating_error_sweep or args.pad_tilt_sweep or args.inverse_tuning
         or args.felt_compression_sweep or args.spline_offset_sweep or args.plate_protrusion_sweep
@@ -1626,7 +1704,8 @@ def main(argv=None):
             or args.travel_scale_sweep or args.torque_scale_sweep
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.horn_flex_sweep or args.command_lag_sweep
-            or args.rocker_pivot_offset_sweep or args.vertical_offset_sweep) and swing > nominal["spoke_angle"]:
+            or args.rocker_pivot_offset_sweep or args.vertical_offset_sweep
+            or args.dome_vertical_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.bracket_creep_sweep:
         months = parse_number_list(
@@ -1665,6 +1744,20 @@ def main(argv=None):
         )
         try:
             print_vertical_offset_sweep(nominal, swing, vertical_offsets)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.dome_vertical_sweep:
+        dome_heights = parse_number_list(
+            DEFAULT_DOME_HEIGHTS if args.dome_heights is None else args.dome_heights,
+            "--dome-heights", parser, allow_negative=False,
+        )
+        vertical_offsets = parse_number_list(
+            DEFAULT_VERTICAL_OFFSETS if args.vertical_offsets is None else args.vertical_offsets,
+            "--vertical-offsets", parser,
+        )
+        try:
+            print_dome_vertical_sweep(nominal, swing, dome_heights, vertical_offsets)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0

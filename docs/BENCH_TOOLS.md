@@ -138,6 +138,13 @@ the servo centre above and below rocker-centre height (default −3, −1.5, 0,
 +1.5 and +3 mm as analysis inputs). See the
 [vertical centre offset study](OFFSET_MITIGATION.md#vertical-centre-offset-issue-378).
 
+Run `python3 tools/arm_sensitivity.py --dome-vertical-sweep [--swing DEG] [--dome-heights MM,...] [--vertical-offsets MM,...]`
+to sweep plate dome height (default 0, 0.5, 1.0 and 1.5 mm) and servo centre
+vertical offset (default −3, −1.5, 0, +1.5 and +3 mm) together as stated
+analysis inputs at nominal arm geometry, reporting flat and out-tilted rest
+clearances, first-touch swing and required swing for both pads. See the
+[combined plate dome and vertical centre offset study](OFFSET_MITIGATION.md#combined-plate-dome-and-vertical-centre-offset-issue-408).
+
 Run `python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]`
 to compare rest clearances, first touch, required swing and wall-directed
 force projection for arm radii of 24–28 mm around the nominal 26 mm.
