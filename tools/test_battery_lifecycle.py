@@ -1998,6 +1998,434 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_usage_patterns=(bad,),
                     )
 
+    def test_cli_profile_compare_start_charge_preserves_sleep_abbreviation(self):
+        args = (
+            "--profile-compare", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter", "--compare-usage-pattern", "moderate",
+            "--compare-start-charge-pct", "90",
+        )
+        full = run_cli(*args, "--compare-sleep-ma", "0.2")
+        abbreviated = run_cli(*args, "--compare-s=0.2")
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertEqual(abbreviated.returncode, 0, abbreviated.stderr)
+        self.assertEqual(abbreviated.stdout, full.stdout)
+        self.assertEqual(abbreviated.stderr, full.stderr)
+
+    def test_cli_profile_compare_start_charge_default_and_without_flag_reproduce_existing_outputs(self):
+        # Stating only 100% reproduces the default comparison output byte-identically across
+        # standalone, combined compare flags, and existing --start-charge-pct.
+        for base_args in (
+            ("--profile-compare",),
+            ("--profile-compare", "--light-presses", "4", "--divider-drain"),
+            ("--profile-compare", "--sleep-ma", "0.2", "--light-presses", "4",
+             "--alkaline-self-discharge-pct-per-month", "0.25",
+             "--nimh-self-discharge-pct-per-month", "1.25",
+             "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+             "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3"),
+            ("--profile-compare", "--compare-usage-pattern", "moderate",
+             "--compare-sleep-ma", "0.2", "--compare-temperature", "winter",
+             "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+            ("--profile-compare", "--light-presses", "4", "--start-charge-pct", "95"),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for hundred_flags in (
+                ("--compare-start-charge-pct", "100"),
+                ("--compare-start-charge-pct", "100", "--compare-start-charge-pct", "100.0"),
+            ):
+                with self.subTest(base_args=base_args, hundred_flags=hundred_flags):
+                    repeated = run_cli(*base_args, *hundred_flags)
+                    self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                    self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or 100%-only compare_start_charge_pcts match default calls.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_usage_patterns": ("moderate",)},
+            {
+                "compare_sleep_ma": (Decimal("0.2"),),
+                "compare_temperatures": ("winter",),
+                "compare_usage_patterns": ("moderate",),
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_start_charge_pcts=(), **kwargs,
+                    ),
+                    default_text,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_start_charge_pcts=(Decimal(100), Decimal("100.0")), **kwargs,
+                    ),
+                    default_text,
+                )
+
+        # Without --profile-compare, --compare-start-charge-pct leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+            ("--sleep-ma", "0.2", "--start-charge-pct", "95"),
+        ):
+            with self.subTest(without_compare=base_args):
+                baseline = run_cli(*base_args)
+                with_start = run_cli(*base_args, "--compare-start-charge-pct", "90")
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(with_start.returncode, 0, with_start.stderr)
+                self.assertEqual(with_start.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_start_charge_compares_stated_percentages_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        full_cmp = run_cli(*base_args, "--profile-compare")
+        start_section = run_cli(*base_args, "--start-charge-pct", "95", "--start-charge-pct", "90")
+        compared = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-start-charge-pct", "90",
+            "--compare-start-charge-pct", "95.0",
+            "--compare-start-charge-pct", "95",
+            "--compare-start-charge-pct", "100",
+        )
+        self.assertEqual(main_only.returncode, 0, main_only.stderr)
+        self.assertEqual(full_cmp.returncode, 0, full_cmp.stderr)
+        self.assertEqual(start_section.returncode, 0, start_section.stderr)
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+
+        report, combined = compared.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn("Starting charges compared: 100% (baseline), 95%, 90%.", table)
+        self.assertIn(
+            "Starting charge offsets counted consumption at installation; "
+            "Day 0 means the estimator reports that level or a more severe level at installation.",
+            table,
+        )
+        self.assertIn(
+            "and the compared starting charges plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs.",
+            crossover,
+        )
+        lower = combined.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        # 100% rows match default --profile-compare identically in both table and crossover.
+        _, full_combined = full_cmp.stdout.split("\nBattery profile comparison", 1)
+        full_table, full_cross = full_combined.split("\n\nProfile crossover summary", 1)
+        full_table_rows = [line.strip().split(" | ") for line in full_table.splitlines() if " | " in line][1:]
+        full_cross_rows = [line.strip().split(" | ") for line in full_cross.splitlines() if " | " in line][1:]
+        got_table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(
+            got_table_rows[0],
+            ["Scenario", "Starting charge (%)", "Temperature", "Alkaline AA x4", "NiMH AA x5"],
+        )
+        self.assertEqual(
+            got_cross_rows[0],
+            [
+                "Starting charge (%)", "Temperature",
+                "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+                "Equal (presses/day)", "Crossover (presses/day)",
+            ],
+        )
+        self.assertEqual(len(got_table_rows), 1 + 3 * 3)
+        self.assertEqual(len(got_cross_rows), 1 + 3 * 3)
+        self.assertEqual(
+            [[row[0], row[2], row[3], row[4]] for row in got_table_rows[1:4]],
+            full_table_rows,
+        )
+        self.assertEqual(
+            [row[1:] for row in got_cross_rows[1:4]],
+            full_cross_rows,
+        )
+
+        # Nominal rows match #367 --start-charge-pct identically for both profiles.
+        _, sc_table = start_section.stdout.split("\nStarting charge at installation", 1)
+        sc_by_pct = {}
+        for line in sc_table.splitlines():
+            if "% |" in line:
+                pct_label, alk_cell, nimh_cell = [part.strip() for part in line.split(" | ")]
+                sc_by_pct[pct_label] = [alk_cell.split(" (")[0], nimh_cell.split(" (")[0]]
+        for pct_label, row in zip(("100%", "95%", "90%"), got_table_rows[1::3]):
+            self.assertEqual(row[1], pct_label)
+            self.assertEqual(row[2], "Nominal (20–25 °C)")
+            self.assertEqual(row[3:], sc_by_pct[pct_label])
+
+        # Threshold boundaries (40%, 39%, 15%, 14%, 0%) show Day 0 at installation and equal crossover at <=14%.
+        thresholds = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-temperature", "nominal",
+            "--compare-start-charge-pct", "40",
+            "--compare-start-charge-pct", "39",
+            "--compare-start-charge-pct", "15",
+            "--compare-start-charge-pct", "14",
+            "--compare-start-charge-pct", "0",
+        )
+        self.assertEqual(thresholds.returncode, 0, thresholds.stderr)
+        _, th_combined = thresholds.stdout.split("\nBattery profile comparison", 1)
+        th_table, th_cross = th_combined.split("\n\nProfile crossover summary", 1)
+        th_rows = [line.strip() for line in th_table.splitlines() if " | " in line]
+        self.assertEqual(th_rows, [
+            "Scenario | Starting charge (%) | Temperature | Alkaline AA x4 | NiMH AA x5",
+            "Custom scenario | 100% | Nominal (20–25 °C) | 429 / 608 | 408 / 577",
+            "Custom scenario | 40% | Nominal (20–25 °C) | 1 / 179 | 1 / 170",
+            "Custom scenario | 39% | Nominal (20–25 °C) | 0 / 172 | 0 / 163",
+            "Custom scenario | 15% | Nominal (20–25 °C) | 0 / 1 | 0 / 1",
+            "Custom scenario | 14% | Nominal (20–25 °C) | 0 / 0 | 0 / 0",
+            "Custom scenario | 0% | Nominal (20–25 °C) | 0 / 0 | 0 / 0",
+        ])
+        th_cross_rows = [line.strip() for line in th_cross.splitlines() if " | " in line]
+        self.assertEqual(th_cross_rows[-3:], [
+            "15% | Nominal (20–25 °C) | none | none | 0–100 | none",
+            "14% | Nominal (20–25 °C) | none | none | 0–100 | none",
+            "0% | Nominal (20–25 °C) | none | none | 0–100 | none",
+        ])
+
+        # Composes independently with --start-charge-pct without altering either section.
+        both = run_cli(
+            "--light-presses", "4", "--sleep-ma", "0.2",
+            "--profile-compare", "--compare-start-charge-pct", "95",
+            "--start-charge-pct", "90",
+        )
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertIn("Starting charges compared: 100% (baseline), 95%.", both.stdout)
+        self.assertIn("\nStarting charge at installation", both.stdout)
+        self.assertIn("    90% | 132 / 198 (-26 / -26) | 126 / 188 (-25 / -25)", both.stdout)
+
+    def test_cli_profile_compare_start_charge_combines_with_sleep_temperature_usage_divider_unbounded_and_parsed_costs(self):
+        # Exact docs/POWER_BUDGET.md example combining all four --compare-* options.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        without_start = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter",
+        )
+        combined_cmp = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter",
+            "--compare-start-charge-pct", "90",
+        )
+        self.assertEqual(without_start.returncode, 0, without_start.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Usage patterns compared: Moderate use (4 presses/day, notify off), "
+            "Heavy use (10 presses/day, notify off).",
+            table,
+        )
+        self.assertIn("Sleep currents compared: 0 mA (baseline), 0.2 mA, 0.5 mA.", table)
+        self.assertIn("Starting charges compared: 100% (baseline), 90%.", table)
+        self.assertIn("Temperature compared: Winter (0 °C).", table)
+        self.assertIn(
+            "and the compared sleep currents and starting charges plus the report's "
+            "divider, self-discharge and temperature derating inputs at the compared temperature.",
+            crossover,
+        )
+        table_rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(table_rows, [
+            "Scenario | Sleep input (mA) | Sleep drain (mAh/day) | Starting charge (%) | "
+            "Temperature | Alkaline AA x4 | NiMH AA x5",
+            "Moderate use (4 presses/day, notify off) | 0 | 0 | 100% | Winter (0 °C) | 324 / 459 | 286 / 405",
+            "Moderate use (4 presses/day, notify off) | 0 | 0 | 90% | Winter (0 °C) | 270 / 405 | 239 / 358",
+            "Moderate use (4 presses/day, notify off) | 0.2 | 4.8 | 100% | Winter (0 °C) | 124 / 176 | 123 / 174",
+            "Moderate use (4 presses/day, notify off) | 0.2 | 4.8 | 90% | Winter (0 °C) | 104 / 155 | 102 / 153",
+            "Moderate use (4 presses/day, notify off) | 0.5 | 12 | 100% | Winter (0 °C) | 65 / 91 | 66 / 94",
+            "Moderate use (4 presses/day, notify off) | 0.5 | 12 | 90% | Winter (0 °C) | 54 / 81 | 55 / 83",
+            "Heavy use (10 presses/day, notify off) | 0 | 0 | 100% | Winter (0 °C) | 179 / 254 | 172 / 243",
+            "Heavy use (10 presses/day, notify off) | 0 | 0 | 90% | Winter (0 °C) | 150 / 224 | 143 / 215",
+            "Heavy use (10 presses/day, notify off) | 0.2 | 4.8 | 100% | Winter (0 °C) | 95 / 134 | 96 / 135",
+            "Heavy use (10 presses/day, notify off) | 0.2 | 4.8 | 90% | Winter (0 °C) | 79 / 119 | 80 / 119",
+            "Heavy use (10 presses/day, notify off) | 0.5 | 12 | 100% | Winter (0 °C) | 56 / 79 | 58 / 81",
+            "Heavy use (10 presses/day, notify off) | 0.5 | 12 | 90% | Winter (0 °C) | 47 / 70 | 48 / 72",
+        ])
+        cross_rows = [line.strip() for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(cross_rows, [
+            "Sleep input (mA) | Starting charge (%) | Temperature | Alkaline AA x4 longer (presses/day) | "
+            "NiMH AA x5 longer (presses/day) | Equal (presses/day) | Crossover (presses/day)",
+            "0 | 100% | Winter (0 °C) | 0–17 | 22–100 | 18–21 | 22 (equal at 18–21)",
+            "0 | 90% | Winter (0 °C) | 0–18 | 21, 23–100 | 19–20, 22 | 21 (equal at 19–20)",
+            "0.2 | 100% | Winter (0 °C) | 0–5 | 10–100 | 6–9 | 10 (equal at 6–9)",
+            "0.2 | 90% | Winter (0 °C) | 0–6 | 9, 11–100 | 7–8, 10 | 9 (equal at 7–8)",
+            "0.5 | 100% | Winter (0 °C) | none | 0–100 | none | none",
+            "0.5 | 90% | Winter (0 °C) | none | 0–100 | none | none",
+        ])
+
+        # Every 100% row matches the comparison without --compare-start-charge-pct identically.
+        _, ws_comb = without_start.stdout.split("\nBattery profile comparison", 1)
+        ws_tbl, ws_cross = ws_comb.split("\n\nProfile crossover summary", 1)
+        ws_tbl_rows = [line.strip() for line in ws_tbl.splitlines() if " | " in line][1:]
+        ws_cross_rows = [line.strip() for line in ws_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [row.replace(" | 100% | ", " | ") for row in table_rows[1:] if " | 100% | " in row],
+            ws_tbl_rows,
+        )
+        self.assertEqual(
+            [row.replace(" | 100% | ", " | ") for row in cross_rows[1:] if " | 100% | " in row],
+            ws_cross_rows,
+        )
+
+        # Separate divider drain + all four --compare-* options.
+        div_cmp = run_cli(
+            "--sleep-ma", "0.2", "--divider-drain",
+            "--derating-alkaline-pct-at-40c", "5", "--derating-nimh-pct-at-40c", "3",
+            "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-sleep-ma", "0.5", "--compare-temperature", "summer",
+            "--compare-start-charge-pct", "90",
+        )
+        self.assertEqual(div_cmp.returncode, 0, div_cmp.stderr)
+        _, div_comb = div_cmp.stdout.split("\nBattery profile comparison", 1)
+        div_tbl, div_cross = div_comb.split("\n\nProfile crossover summary", 1)
+        div_rows = [line.strip() for line in div_tbl.splitlines() if " | " in line]
+        self.assertEqual(div_rows[0], (
+            "Scenario | Board sleep input (mA) | Total standing drain incl. divider (mAh/day) | "
+            "Starting charge (%) | Temperature | Alkaline AA x4 | NiMH AA x5"
+        ))
+        self.assertEqual(len(div_rows), 1 + 2 * 2)
+        self.assertIn(
+            "Board sleep input (mA) | Starting charge (%) | Temperature | Alkaline AA x4 longer (presses/day)",
+            div_cross,
+        )
+
+        # Zero-drain unbounded behavior at 100%, 90%, 39% (Low at installation) and 10% (Replace at installation).
+        unbounded = run_cli(
+            "--timer-wakes", "0", "--sleep-ma", "0.2",
+            "--profile-compare", "--compare-sleep-ma", "0", "--compare-temperature", "nominal",
+            "--compare-start-charge-pct", "90",
+            "--compare-start-charge-pct", "39",
+            "--compare-start-charge-pct", "10",
+        )
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        _, ub_comb = unbounded.stdout.split("\nBattery profile comparison", 1)
+        ub_tbl, ub_cross = ub_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Custom scenario | 0 | 0 | 100% | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            ub_tbl,
+        )
+        self.assertIn(
+            "Custom scenario | 0 | 0 | 90% | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            ub_tbl,
+        )
+        self.assertIn(
+            "Custom scenario | 0 | 0 | 39% | Nominal (20–25 °C) | 0 / unbounded | 0 / unbounded",
+            ub_tbl,
+        )
+        self.assertIn(
+            "Custom scenario | 0 | 0 | 10% | Nominal (20–25 °C) | 0 / 0 | 0 / 0",
+            ub_tbl,
+        )
+        self.assertIn("0 | 10% | Nominal (20–25 °C) | none | none | 0–100 | none", ub_cross)
+
+        # Notifications apply from installation when starting below LEVEL_OK_MIN (39%).
+        notify_cmp = run_cli(
+            "--light-presses", "4", "--notifications", "4", "--profile-compare",
+            "--compare-temperature", "nominal", "--compare-start-charge-pct", "39",
+        )
+        self.assertEqual(notify_cmp.returncode, 0, notify_cmp.stderr)
+        notify_scenario = bl.Scenario(
+            "Custom scenario", Decimal(4), self.constants.default_timer_wakes_per_day, Decimal(4),
+        )
+        alk_39 = bl.simulate_lifecycle(self.constants.alkaline, notify_scenario, self.constants, start_charge_pct=39)
+        nimh_39 = bl.simulate_lifecycle(self.constants.nimh, notify_scenario, self.constants, start_charge_pct=39)
+        self.assertIn(
+            f"Custom scenario | 39% | Nominal (20–25 °C) | "
+            f"0 / {alk_39.days_to_replace} | 0 / {nimh_39.days_to_replace}",
+            notify_cmp.stdout,
+        )
+
+        # All 10 default scenarios expand cleanly across 100% + stated starting charge(s).
+        all_scenarios = run_cli("--profile-compare", "--compare-start-charge-pct", "90")
+        self.assertEqual(all_scenarios.returncode, 0, all_scenarios.stderr)
+        _, all_comb = all_scenarios.stdout.split("\nBattery profile comparison", 1)
+        all_tbl, _ = all_comb.split("\n\nProfile crossover summary", 1)
+        all_rows = [line.strip() for line in all_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(all_rows), len(bl.default_scenarios(self.constants)) * 2 * 3)
+
+        # Recomputes dynamically from parsed firmware constants (event cost and thresholds).
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            hdr = (ROOT_DIR / "firmware/battery_estimator.h").read_text(encoding="utf-8")
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_hdr, rep_h = re.subn(r"(okMinPercent\s*=\s*)40\.0f", r"\g<1>50.0f", hdr)
+            changed_ino, rep_i1 = re.subn(r"(LEVEL_OK_MIN\s*=\s*)40\.0f", r"\g<1>50.0f", ino)
+            changed_ino, rep_i2 = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.8f", changed_ino)
+            self.assertEqual((rep_h, rep_i1, rep_i2), (1, 1, 1))
+            (fw / "battery_estimator.h").write_text(changed_hdr, encoding="utf-8")
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--compare-usage-pattern", "moderate",
+                "--compare-temperature", "nominal",
+                "--compare-start-charge-pct", "45",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        c_mod = replace(
+            self.constants,
+            mah_per_light_push=Decimal("0.8"),
+            level_ok_min=Decimal("50.0"),
+        )
+        _, _, mod_s, _ = bl._usage_pattern_scenarios(c_mod, Decimal(0), Decimal(0))
+        alk_45 = bl.simulate_lifecycle(c_mod.alkaline, mod_s, c_mod, start_charge_pct=45)
+        nimh_45 = bl.simulate_lifecycle(c_mod.nimh, mod_s, c_mod, start_charge_pct=45)
+        self.assertEqual((alk_45.days_to_low, nimh_45.days_to_low), (0, 0))
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 45% | Nominal (20–25 °C) | "
+            f"0 / {alk_45.days_to_replace} | 0 / {nimh_45.days_to_replace}",
+            parsed.stdout,
+        )
+
+    def test_cli_profile_compare_start_charge_rejects_invalid_values(self):
+        for bad in ("-1", "-0.1", "100.1", "101", "NaN", "Infinity", "-inf", "abc", "1e12", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-start-charge-pct={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("INVALID: --compare-start-charge-pct", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("100.1"), 101,
+            Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            True, False, "abc", "", None,
+        ):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_start_charge_pcts=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
