@@ -41,6 +41,7 @@
   python3 tools/arm_sensitivity.py --monte-carlo --rest-trim-mitigation [--rest-trims DEG,...]
   python3 tools/arm_sensitivity.py --monte-carlo --mc-axis-ranking
   python3 tools/arm_sensitivity.py --monte-carlo --mc-cancel-fraction [--cancel-fraction-range LOW,HIGH]
+  python3 tools/arm_sensitivity.py --monte-carlo --mc-delta-fractions
   python3 tools/arm_sensitivity.py --monte-carlo [--correlated-draws] [--shaft-tilt-correlations CORR,...]
       [--tolerance-axes] [--horn-tolerances MM,...] [--tape-thicknesses MM,...]
 
@@ -1804,9 +1805,38 @@ def print_mc_cancel_fraction(nominal, axes, target_y, base_draws, fraction_range
     )
 
 
+MC_TUNING_DELTAS = tuple(range(int(TUNED_SWING_MIN), int(TUNED_SWING_MAX) + 1))
+
+
+def delta_coverage(swings, deltas=MC_TUNING_DELTAS):
+    """Count draws whose required swing is at or below each delta (unreachable never counts)."""
+    return [sum(1 for swing in swings if swing is not None and swing <= delta + SWING_EPS)
+            for delta in deltas]
+
+
+def print_mc_delta_fractions(baseline, mitigated):
+    """Report the cumulative fraction of the existing draws covered by each integer tuning delta."""
+    draws = len(baseline)
+    columns = [delta_coverage(swings) for swings in (baseline, mitigated)]
+    rows = [(f"{delta:g}", *(f"{col[i]}/{draws} ({col[i] / draws:.2%})" for col in columns))
+            for i, delta in enumerate(MC_TUNING_DELTAS)]
+    print("\nTuning delta coverage Monte Carlo (descriptive analysis).")
+    print(f"For each integer tuning delta from {MC_TUNING_DELTAS[0]:g} to {MC_TUNING_DELTAS[-1]:g} "
+          "deg, the fraction of the same seeded draws above whose required swing is at or below "
+          "that delta; unreachable draws are never covered and count in the denominator. The "
+          "fractions are cumulative and consistent with the quartiles reported above (at least "
+          "50% of reachable draws are at or below the reported median). No new random draws are "
+          "taken, so the existing outputs are unchanged. The deltas are analysis inputs, not a "
+          "measurement or a recommended setting.")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws.")
+    print_table(("Tuning delta (deg)", "Unmitigated covered", "Full seating cancellation covered"),
+                rows)
+
+
 def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
                       correlations=None, horn_tolerances=None, tape_thicknesses=None,
-                      trim_offsets=None, axis_ranking=False, cancel_fraction_range=None):
+                      trim_offsets=None, axis_ranking=False, cancel_fraction_range=None,
+                      delta_fractions=False):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
     if not isfinite(nominal["shaft_y"]):
@@ -1885,6 +1915,9 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
 
     if cancel_fraction_range is not None:
         print_mc_cancel_fraction(nominal, axes, target_y, base_draws, cancel_fraction_range)
+
+    if delta_fractions:
+        print_mc_delta_fractions(baseline, mitigated)
 
     if correlations is not None:
         table_rows = []
@@ -2480,6 +2513,9 @@ def main(argv=None):
     parser.add_argument("--mc-cancel-fraction", action="store_true",
                         help="append a view to --monte-carlo drawing the seating-cancellation "
                              "fraction per unit, uniformly within --cancel-fraction-range")
+    parser.add_argument("--mc-delta-fractions", action="store_true",
+                        help="append the fraction of --monte-carlo draws covered by each integer "
+                             "tuning delta, unmitigated and with full seating cancellation")
     parser.add_argument("--cancel-fraction-range", default=None,
                         help="LOW,HIGH percent range (0 to 100) for --mc-cancel-fraction "
                              "(default 0,100)")
@@ -2497,6 +2533,8 @@ def main(argv=None):
         parser.exit(2, "INVALID: --mc-axis-ranking requires --monte-carlo\n")
     if args.mc_cancel_fraction and not args.monte_carlo:
         parser.exit(2, "INVALID: --mc-cancel-fraction requires --monte-carlo\n")
+    if args.mc_delta_fractions and not args.monte_carlo:
+        parser.exit(2, "INVALID: --mc-delta-fractions requires --monte-carlo\n")
     if args.cancel_fraction_range is not None and not args.mc_cancel_fraction:
         parser.exit(2, "INVALID: --cancel-fraction-range requires --mc-cancel-fraction\n")
     if args.tolerance_axes and not args.monte_carlo:
@@ -2506,7 +2544,7 @@ def main(argv=None):
         if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations",
                         "tolerance_axes", "horn_tolerances", "tape_thicknesses",
                         "rest_trim_mitigation", "rest_trims", "mc_axis_ranking",
-                        "mc_cancel_fraction", "cancel_fraction_range")
+                        "mc_cancel_fraction", "cancel_fraction_range", "mc_delta_fractions")
     ):
         parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
@@ -2879,6 +2917,7 @@ def main(argv=None):
                 print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets,
                                   correlations=correlations, trim_offsets=trim_offsets,
                                   cancel_fraction_range=cancel_fraction_range,
+                                  delta_fractions=args.mc_delta_fractions,
                                   axis_ranking=args.mc_axis_ranking,
                                   horn_tolerances=horn_tolerances,
                                   tape_thicknesses=tape_thicknesses)

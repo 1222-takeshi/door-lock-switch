@@ -337,6 +337,17 @@ A `0,0` range reproduces the unmitigated table and `100,100` the full
 cancellation table exactly. The range is a descriptive analysis input, not a
 measurement or a recommended setting.
 
+<a name="mc-delta-fractions-monte-carlo"></a>
+Add `--mc-delta-fractions` to `--monte-carlo` to append the fraction of the
+seeded draws whose required swing is at or below each integer tuning delta from
+11 to 15 degrees, unmitigated and with full seating cancellation. The view reuses
+the existing seed 351 draws and takes no new random draws, so the existing
+outputs are unchanged and repeated runs are byte-identical. Unreachable draws are
+never covered and stay in the denominator. The fractions are cumulative and
+consistent with the reported quartiles (for example, a delta below the median
+covers under half of the draws). This is descriptive analysis only; it does not
+change any design value, firmware constant or criterion.
+
 See the [U6 bench study results in the session runbook](SESSION_RUNBOOK.md#bench-study-results)
 for a summary of the extended Monte Carlo results.
 
