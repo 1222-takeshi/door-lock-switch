@@ -4078,6 +4078,110 @@ void runTimerWakeWithNotification(battery::Level expectedLevel, bool connects,
 }
 #endif
 
+void testBatteryResetWithHeldLightButtonThenPressAfterRelease() {
+  // Pins a battery reset during a held light button followed by a fresh press
+  // after release (#489, extending #425 reset-while-held and #457 held-button).
+  // Runs in both notification configurations; the closing timer wake notifies
+  // Low only in the configured build and makes no network calls otherwise.
+  //   - Wake 1 (reset gesture, GPIO33 held): zeroes charge, caches 100%, skips
+  //     light/lock/Wi-Fi, and latches an immediate light re-wake.
+  //   - Wakes 2-3 (documented held-button limitation, #117, asserted as-is):
+  //     the held button re-wakes the device, pressing both sides once each on
+  //     top of the zeroed accumulator; GPIO33 releases before Wake 3 sleeps.
+  //   - Wake 4 (first press after release): a fresh press, not a continuation
+  //     of the held wakes. It flips the next side, adds MAH_PER_LIGHT_PUSH, and
+  //     leaves no re-wake latched.
+  //   - Wake 5 (open-door timer wake): integrates 3 presses + timer from zero.
+  for (const bool lastPressUpper : {false, true}) {
+    resetFixture();
+    modelDoorExt1Wake = true;
+    batteryAdcMilliVolts = 2240;  // Rest voltage alone gives Low.
+    g_lockCycleCount = 7;
+    g_consumedMah = activeProfile().capacityMah * 0.9f;
+    runWake();
+    assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+    assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+    if (lastPressUpper) tapLightButton(true);
+
+    const bool nextUpper = g_lightNextUpper;
+    const unsigned changesBefore = rockerChanges;
+    const uint32_t bootBefore = g_bootCount;
+
+    // Wake 1: reset gesture completes while GPIO33 is held HIGH.
+    lightButtonHeld = true;
+    runBatteryResetWake(8000, 8000, lockWakeBit);
+    assert(g_bootCount == bootBefore + 1);
+    assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+    assert(g_lightNextUpper == nextUpper && rockerChanges == changesBefore);
+    assert(g_lockCycleCount == 7);
+    assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+
+    // Wake 2: held-button re-wake presses the preserved pending side and
+    // re-latches while GPIO33 stays held.
+    runLightWake(nextUpper);
+    assert(g_bootCount == bootBefore + 2);
+    assert(rockerUpperIn == nextUpper && g_lightNextUpper == !nextUpper);
+    assert(g_consumedMah == MAH_PER_LIGHT_PUSH && g_lastBatteryPct == 100.0f);
+    assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+    assertNoNetworkCalls();
+
+    // Wake 3: GPIO33 releases before sleep; opposite side pressed, no re-wake.
+    lightButtonHeld = false;
+    runLightWake(!nextUpper);
+    assert(g_bootCount == bootBefore + 3);
+    assert(rockerUpperIn == !nextUpper && g_lightNextUpper == nextUpper);
+    assert(g_consumedMah == 2.0f * MAH_PER_LIGHT_PUSH);
+    assert(g_lastBatteryPct == 100.0f);
+    assert(wakeCause == 0 && wakeExt1Status == 0);
+    assertNoNetworkCalls();
+
+    // Wake 4: first press after release is a fresh toggle with its own charge.
+    tapLightButton(true);
+    const float chargeAfterPresses = 3.0f * MAH_PER_LIGHT_PUSH;
+    assert(g_bootCount == bootBefore + 4);
+    assert(rockerUpperIn == nextUpper && g_lightNextUpper == !nextUpper);
+    assert(rockerChanges == changesBefore + 3u);
+    assert(g_consumedMah == chargeAfterPresses);
+    assert(g_lastBatteryPct == 100.0f && g_lockCycleCount == 7);
+    assert(wakeCause == 0 && wakeExt1Status == 0);
+    assertNoNetworkCalls();
+
+#ifdef LIGHT_FAULTS_REGRESSION_489
+    // Deliberate regression: pretend the reset accounting was lost.
+    g_consumedMah += activeProfile().capacityMah * 0.9f;
+#endif
+
+    // Wake 5: open-door timer wake sees only the post-reset charge.
+    const float expectedCharge = chargeAfterPresses + MAH_PER_TIMER_WAKE;
+    assert(g_consumedMah == chargeAfterPresses);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+    const float expectedPct = battery::estimatePercent(
+        activeProfile(), fixtureRestVolts(), -1.0f, expectedCharge,
+        LOAD_CELL_MIN_V);
+    assert(batteryLevel(expectedPct) == battery::Level::Low);
+    expectNotification(battery::Level::Low, expectedPct, true, true, 200);
+    wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+    wakeExt1Status = 0;
+    wakeDeadlineMs = nowMs + WIFI_TIMEOUT_MS + 200u;
+    runWake();
+    wakeDeadlineMs = 0;
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1 && network.postCalls == 1);
+    assert(network.chargeAtPost == expectedCharge);
+    assert(g_consumedMah == expectedCharge + MAH_PER_NOTIFY);
+    assert(g_lastBatteryPct == expectedPct);
+#else
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Low);
+    assert(g_consumedMah == expectedCharge);
+    assertNoNetworkCalls();
+#endif
+    assert(g_bootCount == bootBefore + 5);
+    assert(wakeTrace.chargeAtFirstAdc == expectedCharge);
+    assert(g_lightNextUpper == !nextUpper && rockerUpperIn == nextUpper);
+    assert(rockerChanges == changesBefore + 3u && g_lockCycleCount == 7);
+  }
+}
+
 void assertNextLightPressStillWorks() {
   network = StubNetwork();  // Unexpected network calls would assert.
   const bool nextUpper = g_lightNextUpper;
@@ -7267,6 +7371,7 @@ int main() {
   testBatteryResetWithHeldLightButton();
   testBatteryResetWithLightButtonReleasedBeforeSleep();
   testBatteryResetReleaseCapWithHeldLightButton();
+  testBatteryResetWithHeldLightButtonThenPressAfterRelease();
   testLightPressesWithStoredBatteryLevel(2240, battery::Level::Low, 2);
   testLightPressesWithStoredBatteryLevel(2100, battery::Level::Replace, 3);
   testLightPressesAcrossBatteryThresholds();
