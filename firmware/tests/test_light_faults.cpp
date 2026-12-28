@@ -65,6 +65,7 @@ struct WakeTrace {
   bool doorClosedMidStroke = false;
   bool doorReopenedMidStroke = false;
   float chargeAtDoorClose = -1.0f;
+  float chargeAtLightDetach = -1.0f;
   int lightButtonReads = 0;
   int lockButtonReads = 0;
 };
@@ -254,11 +255,7 @@ struct Servo {
   void setPeriodHertz(int) {}
   void attach(int pin, int, int);
   void write(int angle);
-  void detach() {
-    assert(attached);
-    attached = false;
-    attachedServoPin = -1;
-  }
+  void detach();
 };
 
 #ifndef LIGHT_FAULTS_NOTIFY_CONFIGURED
@@ -362,6 +359,15 @@ void Servo::write(int angle) {
       ++rockerChanges;
     }
   }
+}
+
+void Servo::detach() {
+  assert(attached);
+  if (inSetup && attachedServoPin == PIN_LIGHT_SERVO) {
+    wakeTrace.chargeAtLightDetach = g_consumedMah;
+  }
+  attached = false;
+  attachedServoPin = -1;
 }
 
 void delay(uint32_t ms) {
@@ -597,6 +603,7 @@ void runLightWake(bool upper, CutAt interruption = CutAt::None) {
   }
 
   assertCompletedMotion(upper);
+  assert(wakeTrace.chargeAtLightDetach == consumedBefore);
   assert(g_bootCount == bootBefore + 1);
   assert(g_lockCycleCount == lockCyclesBefore);
   assert(wakeTrace.doorSensorReads == 0);
