@@ -1642,6 +1642,362 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_temperatures=(bad,),
                     )
 
+    def test_cli_profile_compare_usage_pattern_default_and_without_flag_reproduce_existing_outputs(self):
+        # Direct helper calls with empty compare_usage_patterns match default calls byte-identically.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_sleep_ma": (Decimal("0.2"),), "compare_temperatures": ("winter",)},
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_usage_patterns=(), **kwargs,
+                    ),
+                    default_text,
+                )
+
+        # Redundant baseline-only --compare-sleep-ma or all-three --compare-temperature flags
+        # keep --compare-usage-pattern output byte-identical.
+        usage_base = (
+            "--sleep-ma", "0.2",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+            "--profile-compare", "--compare-usage-pattern", "moderate",
+        )
+        baseline_usage = run_cli(*usage_base)
+        self.assertEqual(baseline_usage.returncode, 0, baseline_usage.stderr)
+        for extra in (
+            ("--compare-sleep-ma", "0.2"),
+            ("--compare-temperature", "summer", "--compare-temperature", "nominal",
+             "--compare-temperature", "winter"),
+        ):
+            with self.subTest(redundant_extra=extra):
+                repeated = run_cli(*usage_base, *extra)
+                self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                self.assertEqual(repeated.stdout, baseline_usage.stdout)
+
+        # Without --profile-compare, --compare-usage-pattern leaves all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+        ):
+            with self.subTest(without_compare=base_args):
+                baseline = run_cli(*base_args)
+                with_usage = run_cli(*base_args, "--compare-usage-pattern", "moderate")
+                self.assertEqual(baseline.returncode, 0, baseline.stderr)
+                self.assertEqual(with_usage.returncode, 0, with_usage.stderr)
+                self.assertEqual(with_usage.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_usage_pattern_selects_builtin_patterns_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        full_cmp = run_cli(*base_args, "--profile-compare")
+        usage_all_profiles = run_cli(
+            "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--usage-patterns",
+        )
+        self.assertEqual(main_only.returncode, 0, main_only.stderr)
+        self.assertEqual(full_cmp.returncode, 0, full_cmp.stderr)
+        self.assertEqual(usage_all_profiles.returncode, 0, usage_all_profiles.stderr)
+
+        _, full_combined = full_cmp.stdout.split("\nBattery profile comparison", 1)
+        full_table, full_cross = full_combined.split("\n\nProfile crossover summary", 1)
+        full_table_rows = [line.strip() for line in full_table.splitlines() if " | " in line]
+        full_cross_rows = [line.strip() for line in full_cross.splitlines() if " | " in line]
+
+        _, usage_table = usage_all_profiles.stdout.split("\nUsage pattern sensitivity", 1)
+        usage_rows_by_name = {
+            parts[0]: parts[1:]
+            for parts in (line.strip().split(" | ") for line in usage_table.splitlines() if " | " in line)
+        }
+
+        patterns = (
+            ("idle", "Idle (timer only, notify off)"),
+            ("light", "Light use (2 presses/day, notify off)"),
+            ("moderate", "Moderate use (4 presses/day, notify off)"),
+            ("heavy", "Heavy use (10 presses/day, notify off)"),
+        )
+        for key, label in patterns:
+            with self.subTest(pattern=key):
+                single = run_cli(*base_args, "--profile-compare", "--compare-usage-pattern", key)
+                self.assertEqual(single.returncode, 0, single.stderr)
+                report, combined = single.stdout.split("\nBattery profile comparison", 1)
+                table, crossover = combined.split("\n\nProfile crossover summary", 1)
+                self.assertEqual(report, main_only.stdout)
+                self.assertNotIn("NiMH AA x5", report)
+                self.assertIn(
+                    "Uses the stated usage-pattern inputs (4 timer wakes/day from firmware, "
+                    "zero notifications and zero lock cycles), the report's sleep and divider inputs, "
+                    "and each profile's self-discharge and temperature derating assumptions.",
+                    table,
+                )
+                self.assertIn(f"Usage pattern compared: {label}.", table)
+                expected_rows = [full_table_rows[0], *(r for r in full_table_rows[1:] if r.startswith(f"{label} | "))]
+                got_rows = [line.strip() for line in table.splitlines() if " | " in line]
+                self.assertEqual(got_rows, expected_rows)
+                self.assertEqual(len(got_rows), 4)
+                # Nominal row matches #264 --usage-patterns identically for both profiles.
+                nominal_parts = got_rows[1].split(" | ")
+                self.assertEqual(nominal_parts[1], "Nominal (20–25 °C)")
+                self.assertEqual(nominal_parts[2:], usage_rows_by_name[label])
+                # Crossover rows match the default comparison identically.
+                self.assertEqual(
+                    [line.strip() for line in crossover.splitlines() if " | " in line],
+                    full_cross_rows,
+                )
+                lower = combined.lower()
+                for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+                    self.assertNotIn(word, lower)
+
+        # Multiple patterns are deduplicated and shown in canonical order (idle, light, moderate, heavy).
+        multi = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-usage-pattern", "heavy",
+            "--compare-usage-pattern", "light",
+            "--compare-usage-pattern", "heavy",
+        )
+        self.assertEqual(multi.returncode, 0, multi.stderr)
+        _, multi_combined = multi.stdout.split("\nBattery profile comparison", 1)
+        multi_table, _ = multi_combined.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Usage patterns compared: Light use (2 presses/day, notify off), "
+            "Heavy use (10 presses/day, notify off).",
+            multi_table,
+        )
+        expected_multi = [
+            full_table_rows[0],
+            *(r for r in full_table_rows[1:]
+              if r.startswith("Light use (2 presses/day, notify off) | ")
+              or r.startswith("Heavy use (10 presses/day, notify off) | ")),
+        ]
+        self.assertEqual(
+            [line.strip() for line in multi_table.splitlines() if " | " in line],
+            expected_multi,
+        )
+
+        # Selecting all four built-in usage patterns compares those 4 patterns (not all 10 default scenarios).
+        all_four = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-usage-pattern", "heavy", "--compare-usage-pattern", "idle",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "light",
+        )
+        self.assertEqual(all_four.returncode, 0, all_four.stderr)
+        _, all4_combined = all_four.stdout.split("\nBattery profile comparison", 1)
+        all4_table, _ = all4_combined.split("\n\nProfile crossover summary", 1)
+        all4_rows = [line.strip() for line in all4_table.splitlines() if " | " in line][1:]
+        self.assertEqual(len(all4_rows), 4 * 3)
+        self.assertEqual(
+            [row.split(" | ")[0] for row in all4_rows[::3]],
+            [label for _, label in patterns],
+        )
+
+        # Custom main-report event flags do not alter --compare-usage-pattern (reuses #264 inputs),
+        # while the custom main report stays unchanged.
+        custom_args = (
+            *base_args, "--timer-wakes", "0", "--light-presses", "100",
+            "--notifications", "4", "--lock-cycles", "2",
+        )
+        custom_main = run_cli(*custom_args)
+        custom_usage_cmp = run_cli(*custom_args, "--profile-compare", "--compare-usage-pattern", "moderate")
+        plain_usage_cmp = run_cli(*base_args, "--profile-compare", "--compare-usage-pattern", "moderate")
+        self.assertEqual(custom_main.returncode, 0, custom_main.stderr)
+        self.assertEqual(custom_usage_cmp.returncode, 0, custom_usage_cmp.stderr)
+        self.assertEqual(plain_usage_cmp.returncode, 0, plain_usage_cmp.stderr)
+        custom_report, custom_section = custom_usage_cmp.stdout.split("\nBattery profile comparison", 1)
+        _, plain_section = plain_usage_cmp.stdout.split("\nBattery profile comparison", 1)
+        self.assertEqual(custom_report, custom_main.stdout)
+        self.assertEqual(custom_section, plain_section)
+
+    def test_cli_profile_compare_usage_pattern_combines_with_sleep_temperature_divider_unbounded_and_parsed_costs(self):
+        # Exact docs/POWER_BUDGET.md example: --compare-usage-pattern + --compare-sleep-ma + --compare-temperature.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        full_sleep_temp = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter",
+        )
+        combined_cmp = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter",
+        )
+        self.assertEqual(full_sleep_temp.returncode, 0, full_sleep_temp.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Usage patterns compared: Moderate use (4 presses/day, notify off), "
+            "Heavy use (10 presses/day, notify off).",
+            table,
+        )
+        self.assertIn("Sleep currents compared: 0 mA (baseline), 0.2 mA, 0.5 mA.", table)
+        self.assertIn("Temperature compared: Winter (0 °C).", table)
+        self.assertIn(
+            "Applied temperature derating: Alkaline AA x4 20% at 0 °C; NiMH AA x5 10% at 0 °C.",
+            table,
+        )
+        table_rows = [line.strip() for line in table.splitlines() if " | " in line]
+        self.assertEqual(table_rows, [
+            "Scenario | Sleep input (mA) | Sleep drain (mAh/day) | Temperature | Alkaline AA x4 | NiMH AA x5",
+            "Moderate use (4 presses/day, notify off) | 0 | 0 | Winter (0 °C) | 324 / 459 | 286 / 405",
+            "Moderate use (4 presses/day, notify off) | 0.2 | 4.8 | Winter (0 °C) | 124 / 176 | 123 / 174",
+            "Moderate use (4 presses/day, notify off) | 0.5 | 12 | Winter (0 °C) | 65 / 91 | 66 / 94",
+            "Heavy use (10 presses/day, notify off) | 0 | 0 | Winter (0 °C) | 179 / 254 | 172 / 243",
+            "Heavy use (10 presses/day, notify off) | 0.2 | 4.8 | Winter (0 °C) | 95 / 134 | 96 / 135",
+            "Heavy use (10 presses/day, notify off) | 0.5 | 12 | Winter (0 °C) | 56 / 79 | 58 / 81",
+        ])
+        cross_rows = [line.strip() for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(cross_rows, [
+            "Sleep input (mA) | Temperature | Alkaline AA x4 longer (presses/day) | "
+            "NiMH AA x5 longer (presses/day) | Equal (presses/day) | Crossover (presses/day)",
+            "0 | Winter (0 °C) | 0–17 | 22–100 | 18–21 | 22 (equal at 18–21)",
+            "0.2 | Winter (0 °C) | 0–5 | 10–100 | 6–9 | 10 (equal at 6–9)",
+            "0.5 | Winter (0 °C) | none | 0–100 | none | none",
+        ])
+
+        # Every row matches the Moderate + Heavy slice of the unfiltered sleep+temperature comparison.
+        _, full_comb = full_sleep_temp.stdout.split("\nBattery profile comparison", 1)
+        full_tbl, full_cross = full_comb.split("\n\nProfile crossover summary", 1)
+        full_tbl_rows = [line.strip() for line in full_tbl.splitlines() if " | " in line]
+        full_cross_rows = [line.strip() for line in full_cross.splitlines() if " | " in line]
+        self.assertEqual(
+            table_rows[1:],
+            [r for r in full_tbl_rows[1:]
+             if r.startswith("Moderate use (4 presses/day, notify off) | ")
+             or r.startswith("Heavy use (10 presses/day, notify off) | ")],
+        )
+        self.assertEqual(cross_rows, full_cross_rows)
+
+        # Separate divider drain + --compare-usage-pattern + --compare-sleep-ma + --compare-temperature.
+        div_cmp = run_cli(
+            "--sleep-ma", "0.2", "--divider-drain",
+            "--derating-alkaline-pct-at-40c", "5", "--derating-nimh-pct-at-40c", "3",
+            "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-sleep-ma", "0.5", "--compare-temperature", "summer",
+        )
+        self.assertEqual(div_cmp.returncode, 0, div_cmp.stderr)
+        _, div_comb = div_cmp.stdout.split("\nBattery profile comparison", 1)
+        div_tbl, div_cross = div_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn("Usage pattern compared: Moderate use (4 presses/day, notify off).", div_tbl)
+        self.assertIn(
+            "Sleep currents compared (board sleep inputs; separate divider drain included): "
+            "0.2 mA (baseline), 0.5 mA.",
+            div_tbl,
+        )
+        self.assertIn("Temperature compared: Summer (40 °C).", div_tbl)
+        div_rows = [line.strip() for line in div_tbl.splitlines() if " | " in line]
+        self.assertEqual(div_rows[0], (
+            "Scenario | Board sleep input (mA) | Total standing drain incl. divider (mAh/day) | "
+            "Temperature | Alkaline AA x4 | NiMH AA x5"
+        ))
+        self.assertEqual(len(div_rows), 3)
+        self.assertTrue(all(
+            row.startswith("Moderate use (4 presses/day, notify off) | ") and " | Summer (40 °C) | " in row
+            for row in div_rows[1:]
+        ))
+        self.assertIn("Board sleep input (mA) | Temperature | Alkaline AA x4 longer (presses/day)", div_cross)
+
+        # Recomputes from parsed firmware constants (event cost + timer wake interval + zero-drain unbounded).
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, rep_push = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.8f", ino)
+            changed_ino, rep_timer = re.subn(
+                r"(TIMER_WAKEUP_US\s*=\s*)[^;]+;", r"\g<1>2ULL * 60ULL * 60ULL * 1000000ULL;", changed_ino,
+            )
+            self.assertEqual(rep_push, 1)
+            self.assertEqual(rep_timer, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--alkaline-self-discharge-pct-per-month", "0.25",
+                "--nimh-self-discharge-pct-per-month", "1.25",
+                "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+                "--compare-usage-pattern", "moderate",
+                "--compare-sleep-ma", "0.2", "--compare-temperature", "winter",
+            )
+            zero_timer_ino, rep_zero = re.subn(r"(MAH_PER_TIMER_WAKE\s*=\s*)[\d.]+f", r"\g<1>0.0f", ino)
+            self.assertEqual(rep_zero, 1)
+            (fw / "door_lock.ino").write_text(zero_timer_ino, encoding="utf-8")
+            unbounded = run_cli(
+                "--root", tmp, "--sleep-ma", "0.2",
+                "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10",
+                "--profile-compare", "--compare-usage-pattern", "idle",
+                "--compare-sleep-ma", "0", "--compare-temperature", "winter",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertIn("12 timer wakes/day from firmware", parsed.stdout)
+        self.assertIn("timer 12/day, notify 0/day on Low/Replace, lock 0/day", parsed.stdout)
+        c_mod = replace(
+            self.constants,
+            mah_per_light_push=Decimal("0.8"),
+            default_timer_wakes_per_day=Decimal(12),
+        )
+        alk_mod = replace(c_mod.alkaline, self_discharge_pct_per_month=Decimal("0.25"))
+        nimh_mod = replace(c_mod.nimh, self_discharge_pct_per_month=Decimal("1.25"))
+        _, _, mod_scenario, _ = bl._usage_pattern_scenarios(c_mod, Decimal("0.2"), Decimal(0))
+        alk_res = bl.simulate_lifecycle(alk_mod, mod_scenario, c_mod, temperature_derating_pct=Decimal(20))
+        nimh_res = bl.simulate_lifecycle(nimh_mod, mod_scenario, c_mod, temperature_derating_pct=Decimal(10))
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 0.2 | 4.8 | Winter (0 °C) | "
+            f"{alk_res.days_to_low} / {alk_res.days_to_replace} | "
+            f"{nimh_res.days_to_low} / {nimh_res.days_to_replace}",
+            parsed.stdout,
+        )
+
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        self.assertIn(
+            "Idle (timer only, notify off) | 0 | 0 | Winter (0 °C) | "
+            "unbounded / unbounded | unbounded / unbounded",
+            unbounded.stdout,
+        )
+
+    def test_cli_profile_compare_usage_pattern_rejects_invalid_values(self):
+        for bad in ("all", "medium", "custom", "Idle", "4", "weekend-heavy", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-usage-pattern={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("error:", out.stderr)
+                    self.assertIn("--compare-usage-pattern", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in ("all", "medium", "custom", "Idle", "", 0, 4, Decimal(4), True, None):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_usage_patterns=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
