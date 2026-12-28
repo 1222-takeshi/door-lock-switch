@@ -2426,6 +2426,441 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_start_charge_pcts=(bad,),
                     )
 
+    def test_cli_profile_compare_divider_default_and_without_flag_reproduce_existing_outputs(self):
+        # Matching only the report's divider drain reproduces the default comparison output byte-identically.
+        for base_args, same_divider_flags in (
+            (("--profile-compare",), (("--compare-divider-drain-ma", "0"), ("--compare-divider-drain-ma", "0.0"))),
+            (("--profile-compare", "--light-presses", "4", "--sleep-ma", "0.2"),
+             (("--compare-divider-drain-ma", "0"), ("--compare-divider-drain-ma", "0", "--compare-divider-drain-ma", "0.0"))),
+            (("--profile-compare", "--light-presses", "4", "--divider-drain"),
+             (("--compare-divider-drain",),)),
+            (("--profile-compare", "--light-presses", "4",
+              "--divider-top-ohm", "110000", "--divider-bottom-ohm", "90000", "--divider-drain"),
+             (("--compare-divider-drain",), ("--compare-divider-drain-ma", "0.03"),
+              ("--compare-divider-drain", "--compare-divider-drain-ma", "0.030"))),
+            (("--profile-compare", "--light-presses", "4", "--divider-drain-ma", "0.05"),
+             (("--compare-divider-drain-ma", "0.05"), ("--compare-divider-drain-ma", "0.050"))),
+            (("--profile-compare", "--compare-usage-pattern", "moderate",
+              "--compare-sleep-ma", "0.2", "--compare-temperature", "winter",
+              "--compare-start-charge-pct", "90",
+              "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+             (("--compare-divider-drain-ma", "0"),)),
+            (("--profile-compare", "--divider-drain", "--compare-usage-pattern", "moderate",
+              "--compare-sleep-ma", "0.2", "--compare-temperature", "winter",
+              "--compare-start-charge-pct", "90",
+              "--derating-alkaline-pct-at-0c", "20", "--derating-nimh-pct-at-0c", "10"),
+             (("--compare-divider-drain",),)),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for divider_flags in same_divider_flags:
+                with self.subTest(base_args=base_args, divider_flags=divider_flags):
+                    repeated = run_cli(*base_args, *divider_flags)
+                    self.assertEqual(repeated.returncode, 0, repeated.stderr)
+                    self.assertEqual(repeated.stdout, baseline.stdout)
+
+        # Direct helper calls with empty or baseline-only compare_divider_drain_ma match default calls.
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        for kwargs in (
+            {},
+            {"compare_sleep_ma": (Decimal("0.2"),)},
+            {"compare_temperatures": ("winter",)},
+            {"compare_usage_patterns": ("moderate",)},
+            {"compare_start_charge_pcts": (Decimal(90),)},
+            {
+                "compare_sleep_ma": (Decimal("0.2"),),
+                "compare_temperatures": ("winter",),
+                "compare_usage_patterns": ("moderate",),
+                "compare_start_charge_pcts": (Decimal(90),),
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                default_text = bl._format_profile_comparison(
+                    scenarios, self.constants, profiles, derating, **kwargs,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_divider_drain_ma=(), **kwargs,
+                    ),
+                    default_text,
+                )
+                self.assertEqual(
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating,
+                        compare_divider_drain_ma=(Decimal(0), Decimal("0.0")), **kwargs,
+                    ),
+                    default_text,
+                )
+
+        # Without --profile-compare, --compare-divider-drain and --compare-divider-drain-ma
+        # leave all other outputs byte-identical.
+        for base_args in (
+            (),
+            ("--light-presses", "4"),
+            ("--sleep-ma", "0.2", "--profile", "nimh", "--weekly-rhythm"),
+            ("--year-profile", "--away-month", "8", "--usage-patterns"),
+            ("--sleep-ma", "0.2", "--divider-drain", "--storage-months", "6"),
+        ):
+            baseline = run_cli(*base_args)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            for extra in (
+                ("--compare-divider-drain",),
+                ("--compare-divider-drain-ma", "0.05"),
+                ("--compare-divider-drain", "--compare-divider-drain-ma", "0.05"),
+            ):
+                with self.subTest(without_compare=base_args, extra=extra):
+                    with_div = run_cli(*base_args, *extra)
+                    self.assertEqual(with_div.returncode, 0, with_div.stderr)
+                    self.assertEqual(with_div.stdout, baseline.stdout)
+
+    def test_cli_profile_compare_divider_compares_stated_drains_and_cross_checks_inputs(self):
+        base_args = (
+            "--profile", "alkaline", "--light-presses", "4", "--sleep-ma", "0.2",
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        main_only = run_cli(*base_args)
+        compared = run_cli(
+            *base_args, "--profile-compare",
+            "--compare-divider-drain-ma", "0.05",
+            "--compare-divider-drain",
+            "--compare-divider-drain-ma", "0.050",
+            "--compare-divider-drain-ma", "0",
+        )
+        self.assertEqual(main_only.returncode, 0, main_only.stderr)
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+
+        report, combined = compared.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = combined.split("\n\nProfile crossover summary", 1)
+        self.assertEqual(report, main_only.stdout)
+        self.assertNotIn("NiMH AA x5", report)
+        self.assertIn("Divider standing drains compared: 0 mA (baseline), 0.0272727 mA, 0.05 mA.", table)
+        self.assertIn(
+            "Nonzero divider drain is added separately to the sleep input (board-only sleep); "
+            "0 mA excludes a separate divider component.",
+            table,
+        )
+        self.assertIn(
+            "and the compared divider drains plus the report's "
+            "sleep, self-discharge and temperature derating inputs.",
+            crossover,
+        )
+        lower = combined.lower()
+        for word in ("recommend", "prefer", "choose", "better", "best", "should"):
+            self.assertNotIn(word, lower)
+
+        got_table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(
+            got_table_rows[0],
+            ["Scenario", "Divider drain (mA)", "Divider drain (mAh/day)",
+             "Temperature", "Alkaline AA x4", "NiMH AA x5"],
+        )
+        self.assertEqual(
+            got_cross_rows[0],
+            [
+                "Divider drain (mA)", "Temperature",
+                "Alkaline AA x4 longer (presses/day)", "NiMH AA x5 longer (presses/day)",
+                "Equal (presses/day)", "Crossover (presses/day)",
+            ],
+        )
+        self.assertEqual(len(got_table_rows), 1 + 3 * 3)
+        self.assertEqual(len(got_cross_rows), 1 + 3 * 3)
+        self.assertEqual(
+            [(row[1], row[2]) for row in got_table_rows[1::3]],
+            [("0", "0"), ("0.0272727", "0.654545"), ("0.05", "1.2")],
+        )
+
+        # Cross-check every compared divider drain against standalone --profile-compare.
+        for index, div_flags in enumerate((
+            (),
+            ("--divider-drain",),
+            ("--divider-drain-ma", "0.05"),
+        )):
+            standalone = run_cli(*base_args, *div_flags, "--profile-compare")
+            self.assertEqual(standalone.returncode, 0, standalone.stderr)
+            _, st_combined = standalone.stdout.split("\nBattery profile comparison", 1)
+            st_table, st_cross = st_combined.split("\n\nProfile crossover summary", 1)
+            st_table_rows = [line.strip().split(" | ") for line in st_table.splitlines() if " | " in line][1:]
+            st_cross_rows = [line.strip().split(" | ") for line in st_cross.splitlines() if " | " in line][1:]
+            slice_table = got_table_rows[1 + 3 * index:1 + 3 * (index + 1)]
+            slice_cross = got_cross_rows[1 + 3 * index:1 + 3 * (index + 1)]
+            for got, expected in zip(slice_table, st_table_rows):
+                self.assertEqual([got[0], got[3], got[4], got[5]], expected)
+            for got, expected in zip(slice_cross, st_cross_rows):
+                self.assertEqual(got[1:], expected)
+
+        # Nonzero report baseline (--divider-drain) labels the nominal estimate as baseline and sorts ascending.
+        from_nominal = run_cli(
+            *base_args, "--divider-drain", "--profile-compare",
+            "--compare-divider-drain-ma", "0", "--compare-divider-drain-ma", "0.05",
+        )
+        self.assertEqual(from_nominal.returncode, 0, from_nominal.stderr)
+        self.assertIn("Divider standing drains compared: 0 mA, 0.0272727 mA (baseline), 0.05 mA.", from_nominal.stdout)
+
+        # Custom U5 resistor pair feeds --compare-divider-drain without enabling divider drain on the main report.
+        resistor_args = (
+            "--light-presses", "4", "--sleep-ma", "0.2",
+            "--divider-top-ohm", "110000", "--divider-bottom-ohm", "90000",
+        )
+        resistor_cmp = run_cli(*resistor_args, "--profile-compare", "--compare-divider-drain")
+        resistor_standalone = run_cli(*resistor_args, "--divider-drain", "--profile-compare")
+        self.assertEqual(resistor_cmp.returncode, 0, resistor_cmp.stderr)
+        self.assertEqual(resistor_standalone.returncode, 0, resistor_standalone.stderr)
+        res_report, res_combined = resistor_cmp.stdout.split("\nBattery profile comparison", 1)
+        res_table, res_tail = res_combined.split("\n\nProfile crossover summary", 1)
+        res_cross, res_ratio = res_tail.split("\n\nDivider-ratio error sensitivity", 1)
+        self.assertIn("0.03 mA | 0.72 mAh/day excluded", res_report)
+        self.assertIn("Divider standing drains compared: 0 mA (baseline), 0.03 mA.", res_table)
+        res_rows = [line.strip().split(" | ") for line in res_table.splitlines() if " | " in line][1:]
+        _, st_res_combined = resistor_standalone.stdout.split("\nBattery profile comparison", 1)
+        st_res_table, st_res_tail = st_res_combined.split("\n\nProfile crossover summary", 1)
+        st_res_cross, _ = st_res_tail.split("\n\nDivider-ratio error sensitivity", 1)
+        st_res_rows = [line.strip().split(" | ") for line in st_res_table.splitlines() if " | " in line][1:]
+        st_res_cross_rows = [line.strip().split(" | ") for line in st_res_cross.splitlines() if " | " in line][1:]
+        res_cross_rows = [line.strip().split(" | ") for line in res_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(len(res_cross_rows), 6)
+        self.assertIn("+1.01010% (resistor pair)", res_ratio)
+        self.assertEqual([(r[1], r[2]) for r in res_rows[3:]], [("0.03", "0.72")] * 3)
+        for got, expected in zip(res_rows[3:], st_res_rows):
+            self.assertEqual([got[0], got[3], got[4], got[5]], expected)
+        for got, expected in zip(res_cross_rows[3:], st_res_cross_rows):
+            self.assertEqual(got[1:], expected)
+
+    def test_cli_profile_compare_divider_combines_with_sleep_temperature_usage_start_charge_unbounded_and_parsed_costs(self):
+        # Exact docs/POWER_BUDGET.md example combining all five --compare-* options.
+        base_args = (
+            "--alkaline-self-discharge-pct-per-month", "0.25",
+            "--nimh-self-discharge-pct-per-month", "1.25",
+            "--derating-alkaline-pct-at-0c", "20", "--derating-alkaline-pct-at-40c", "5",
+            "--derating-nimh-pct-at-0c", "10", "--derating-nimh-pct-at-40c", "3",
+        )
+        four_flags = (
+            "--profile-compare",
+            "--compare-usage-pattern", "moderate", "--compare-usage-pattern", "heavy",
+            "--compare-sleep-ma", "0.2", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter",
+            "--compare-start-charge-pct", "90",
+        )
+        without_div = run_cli(*base_args, *four_flags)
+        with_nominal_report_div = run_cli(*base_args, "--divider-drain", *four_flags)
+        combined_cmp = run_cli(
+            *base_args, *four_flags,
+            "--compare-divider-drain", "--compare-divider-drain-ma", "0.05",
+        )
+        self.assertEqual(without_div.returncode, 0, without_div.stderr)
+        self.assertEqual(with_nominal_report_div.returncode, 0, with_nominal_report_div.stderr)
+        self.assertEqual(combined_cmp.returncode, 0, combined_cmp.stderr)
+
+        _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn(
+            "Usage patterns compared: Moderate use (4 presses/day, notify off), "
+            "Heavy use (10 presses/day, notify off).",
+            table,
+        )
+        self.assertIn(
+            "Sleep currents compared (board sleep inputs; combined with each compared divider drain): "
+            "0 mA (baseline), 0.2 mA, 0.5 mA.",
+            table,
+        )
+        self.assertIn("Divider standing drains compared: 0 mA (baseline), 0.0272727 mA, 0.05 mA.", table)
+        self.assertIn("Starting charges compared: 100% (baseline), 90%.", table)
+        self.assertIn("Temperature compared: Winter (0 °C).", table)
+        self.assertIn(
+            "and the compared sleep currents, divider drains and starting charges plus the report's "
+            "self-discharge and temperature derating inputs at the compared temperature.",
+            crossover,
+        )
+
+        table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
+        cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
+        self.assertEqual(table_rows[0], [
+            "Scenario", "Board sleep input (mA)", "Divider drain (mA)",
+            "Total standing drain incl. divider (mAh/day)", "Starting charge (%)",
+            "Temperature", "Alkaline AA x4", "NiMH AA x5",
+        ])
+        self.assertEqual(cross_rows[0], [
+            "Board sleep input (mA)", "Divider drain (mA)", "Starting charge (%)",
+            "Temperature", "Alkaline AA x4 longer (presses/day)",
+            "NiMH AA x5 longer (presses/day)", "Equal (presses/day)", "Crossover (presses/day)",
+        ])
+        self.assertEqual(len(table_rows), 1 + 2 * 3 * 3 * 2)
+        self.assertEqual(len(cross_rows), 1 + 3 * 3 * 2)
+
+        # Every 0 mA divider row matches the 4-option run without divider drain identically.
+        _, wd_comb = without_div.stdout.split("\nBattery profile comparison", 1)
+        wd_tbl, wd_cross = wd_comb.split("\n\nProfile crossover summary", 1)
+        wd_tbl_rows = [line.strip().split(" | ") for line in wd_tbl.splitlines() if " | " in line][1:]
+        wd_cross_rows = [line.strip().split(" | ") for line in wd_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [[r[0], r[1], r[3], r[4], r[5], r[6], r[7]] for r in table_rows[1:] if r[2] == "0"],
+            wd_tbl_rows,
+        )
+        self.assertEqual(
+            [[r[0], *r[2:]] for r in cross_rows[1:] if r[1] == "0"],
+            wd_cross_rows,
+        )
+
+        # Every 0.0272727 mA divider row matches the 4-option run with --divider-drain identically.
+        _, nd_comb = with_nominal_report_div.stdout.split("\nBattery profile comparison", 1)
+        nd_tbl, nd_cross = nd_comb.split("\n\nProfile crossover summary", 1)
+        nd_tbl_rows = [line.strip().split(" | ") for line in nd_tbl.splitlines() if " | " in line][1:]
+        nd_cross_rows = [line.strip().split(" | ") for line in nd_cross.splitlines() if " | " in line][1:]
+        self.assertEqual(
+            [[r[0], r[1], r[3], r[4], r[5], r[6], r[7]] for r in table_rows[1:] if r[2] == "0.0272727"],
+            nd_tbl_rows,
+        )
+        self.assertEqual(
+            [[r[0], *r[2:]] for r in cross_rows[1:] if r[1] == "0.0272727"],
+            nd_cross_rows,
+        )
+
+        # Pairwise combinations verify crossover prose and headers.
+        sleep_div = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-sleep-ma", "0.2", "--compare-divider-drain",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(sleep_div.returncode, 0, sleep_div.stderr)
+        self.assertIn(
+            "and the compared sleep currents and divider drains plus the report's "
+            "self-discharge and temperature derating inputs at the compared temperature.",
+            sleep_div.stdout,
+        )
+        self.assertIn(
+            "Scenario | Board sleep input (mA) | Divider drain (mA) | "
+            "Total standing drain incl. divider (mAh/day) | Temperature | Alkaline AA x4 | NiMH AA x5",
+            sleep_div.stdout,
+        )
+        self.assertIn("Custom scenario | 0.2 | 0 | 4.8 | Nominal (20–25 °C)", sleep_div.stdout)
+        self.assertIn("Custom scenario | 0.2 | 0.0272727 | 5.454545 | Nominal (20–25 °C)", sleep_div.stdout)
+
+        div_start = run_cli(
+            "--light-presses", "4", "--profile-compare",
+            "--compare-divider-drain", "--compare-start-charge-pct", "90",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(div_start.returncode, 0, div_start.stderr)
+        self.assertIn(
+            "and the compared divider drains and starting charges plus the report's "
+            "sleep, self-discharge and temperature derating inputs at the compared temperature.",
+            div_start.stdout,
+        )
+        self.assertIn(
+            "Scenario | Divider drain (mA) | Divider drain (mAh/day) | Starting charge (%) | "
+            "Temperature | Alkaline AA x4 | NiMH AA x5",
+            div_start.stdout,
+        )
+
+        # Preserves --compare-s abbreviation alongside --compare-divider-drain*.
+        abbrev = run_cli(
+            "--profile-compare", "--compare-s=0.2",
+            "--compare-divider-drain", "--compare-temperature", "nominal",
+        )
+        full_opt = run_cli(
+            "--profile-compare", "--compare-sleep-ma", "0.2",
+            "--compare-divider-drain", "--compare-temperature", "nominal",
+        )
+        self.assertEqual(abbrev.returncode, 0, abbrev.stderr)
+        self.assertEqual(abbrev.stdout, full_opt.stdout)
+
+        # Zero-drain unbounded vs finite baseline divider drain.
+        unbounded = run_cli(
+            "--timer-wakes", "0", "--divider-drain",
+            "--profile-compare", "--compare-divider-drain-ma", "0",
+            "--compare-temperature", "nominal",
+        )
+        self.assertEqual(unbounded.returncode, 0, unbounded.stderr)
+        _, ub_comb = unbounded.stdout.split("\nBattery profile comparison", 1)
+        ub_tbl, ub_cross = ub_comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn("Divider standing drains compared: 0 mA, 0.0272727 mA (baseline).", ub_tbl)
+        self.assertIn(
+            "Custom scenario | 0 | 0 | Nominal (20–25 °C) | unbounded / unbounded | unbounded / unbounded",
+            ub_tbl,
+        )
+        self.assertIn("0 | Nominal (20–25 °C) | 1–100 | none | 0 | none", ub_cross)
+        self.assertIn("0.0272727 | Nominal (20–25 °C) | 0–100 | none | none | none", ub_cross)
+
+        # All 10 default scenarios expand cleanly across baseline + stated divider drain.
+        all_scenarios = run_cli("--profile-compare", "--compare-divider-drain")
+        self.assertEqual(all_scenarios.returncode, 0, all_scenarios.stderr)
+        _, all_comb = all_scenarios.stdout.split("\nBattery profile comparison", 1)
+        all_tbl, _ = all_comb.split("\n\nProfile crossover summary", 1)
+        all_rows = [line.strip().split(" | ") for line in all_tbl.splitlines() if " | " in line][1:]
+        self.assertEqual(len(all_rows), len(bl.default_scenarios(self.constants)) * 2 * 3)
+
+        # Recomputes dynamically from parsed firmware constants.
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp, "firmware")
+            fw.mkdir()
+            (fw / "battery_estimator.h").write_bytes((ROOT_DIR / "firmware/battery_estimator.h").read_bytes())
+            ino = (ROOT_DIR / "firmware/door_lock.ino").read_text(encoding="utf-8")
+            changed_ino, replacements = re.subn(r"(MAH_PER_LIGHT_PUSH\s*=\s*)[\d.]+f", r"\g<1>0.8f", ino)
+            self.assertEqual(replacements, 1)
+            (fw / "door_lock.ino").write_text(changed_ino, encoding="utf-8")
+            parsed = run_cli(
+                "--root", tmp, "--profile-compare",
+                "--compare-usage-pattern", "moderate",
+                "--compare-temperature", "nominal",
+                "--compare-divider-drain-ma", "0.05",
+            )
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        c_mod = replace(self.constants, mah_per_light_push=Decimal("0.8"))
+        _, _, mod_s, _ = bl._usage_pattern_scenarios(c_mod, Decimal(0), Decimal("0.05"))
+        alk_div = bl.simulate_lifecycle(c_mod.alkaline, mod_s, c_mod)
+        nimh_div = bl.simulate_lifecycle(c_mod.nimh, mod_s, c_mod)
+        self.assertIn(
+            f"Moderate use (4 presses/day, notify off) | 0.05 | 1.2 | Nominal (20–25 °C) | "
+            f"{alk_div.days_to_low} / {alk_div.days_to_replace} | "
+            f"{nimh_div.days_to_low} / {nimh_div.days_to_replace}",
+            parsed.stdout,
+        )
+
+    def test_cli_profile_compare_divider_distinguishes_drains_that_round_alike(self):
+        drains = ("0.000010000011", "0.000010000019")
+        out = run_cli(
+            "--timer-wakes", "0", "--profile-compare", "--compare-temperature", "nominal",
+            "--compare-divider-drain-ma", drains[0], "--compare-divider-drain-ma", drains[1],
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        _, comparison = out.stdout.split("\nBattery profile comparison", 1)
+        table, crossover = comparison.split("\n\nProfile crossover summary", 1)
+        self.assertIn(f"Divider standing drains compared: 0 mA (baseline), {drains[0]} mA, {drains[1]} mA.", table)
+        rows = [line.strip().split(" | ") for line in table.splitlines() if line.startswith("    Custom scenario |")]
+        self.assertEqual([row[1] for row in rows], ["0", *drains])
+        for first, second in zip(rows[1][-2:], rows[2][-2:]):
+            self.assertNotEqual(first, second)
+        for drain in drains:
+            self.assertIn(f"    {drain} | Nominal (20–25 °C)", crossover)
+
+    def test_cli_profile_compare_divider_rejects_invalid_values(self):
+        for bad in ("-1", "-0.1", "abc", "nan", "inf", "-inf", "1e12", ""):
+            for flags in (("--profile-compare",), ()):
+                with self.subTest(bad=bad, flags=flags):
+                    out = run_cli(*flags, f"--compare-divider-drain-ma={bad}")
+                    self.assertEqual(out.returncode, 2)
+                    self.assertIn("INVALID: --compare-divider-drain-ma", out.stderr)
+                    self.assertEqual(out.stdout, "")
+
+        scenarios = bl.default_scenarios(self.constants)
+        profiles = (self.constants.alkaline, self.constants.nimh)
+        derating = {"alkaline": (Decimal(0), Decimal(0)), "nimh": (Decimal(0), Decimal(0))}
+        for bad in (
+            -1, Decimal("-0.1"), Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"),
+            bl.MAX_CLI_VALUE + 1, True, False, "abc", "", None,
+        ):
+            with self.subTest(direct_bad=bad):
+                with self.assertRaises(ValueError):
+                    bl._format_profile_comparison(
+                        scenarios, self.constants, profiles, derating, compare_divider_drain_ma=(bad,),
+                    )
+
     def test_cli_weekly_rhythm_counts_partial_weeks_and_keeps_flat_baseline(self):
         baseline = run_cli()
         rhythm = run_cli("--weekly-rhythm")
