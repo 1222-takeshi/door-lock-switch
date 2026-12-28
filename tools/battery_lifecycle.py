@@ -12,6 +12,7 @@
                                      [--start-charge-pct PCT] ...
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
+                                     [--compare-sleep-ma MA] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -99,6 +100,11 @@ followed by a light-press crossover summary (0–100 presses/day, step 1)
 reporting where each profile has the longer days-to-Replace and any crossover
 press count in range. It uses the same sleep and divider inputs and each
 profile's configured self-discharge and temperature derating assumptions.
+Repeat --compare-sleep-ma with --profile-compare to also compare both profiles
+at stated non-default sleep currents, reusing the sleep-current sensitivity
+input framing (board sleep plus divider when a separate divider component is
+enabled). Omitting --compare-sleep-ma (or stating only the report's sleep
+current) reproduces the default comparison output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1206,26 +1212,87 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
     return tuple(summaries)
 
 
-def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile):
+def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile, compare_sleep_ma=()):
     winter, summer = DERATING_TEMPERATURES_C
     temperatures = ("Nominal (20–25 °C)", f"Winter ({winter} °C)", f"Summer ({summer} °C)")
+    validated_sleep = []
+    for raw in compare_sleep_ma:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_sleep_ma: {raw!r} (need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID compare_sleep_ma: {raw!r} (need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_sleep.append(val)
+
+    base = scenarios[0]
+    base_sleep_ma = _to_decimal(base.sleep_ma)
+    sleep_currents = sorted({base_sleep_ma, *validated_sleep})
+    has_extra_sleep = len(sleep_currents) > 1 or any(
+        val != _to_decimal(scenario.sleep_ma) for scenario in scenarios for val in validated_sleep
+    )
+
     lines = [
         "Battery profile comparison (estimates only, based on placeholder event costs) — Low / Replace (days)",
         "  Uses each report scenario's usage, sleep and divider inputs and each profile's "
         "self-discharge and temperature derating assumptions.",
-        "    Scenario | Temperature | " + " | ".join(profile.label for profile in profiles),
     ]
-    for scenario in scenarios:
-        days_by_profile = [
-            _temperature_transition_days(
-                scenario, simulate_lifecycle(profile, scenario, constants), constants, derating_by_profile
+    if has_extra_sleep:
+        divider_ma = _to_decimal(base.divider_drain_ma)
+        sleep_col_header = (
+            "Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
+            if divider_ma > 0 else "Sleep input (mA) | Sleep drain (mAh/day)"
+        )
+        crossover_sleep_col = "Board sleep input (mA)" if divider_ma > 0 else "Sleep input (mA)"
+        sleep_list = ", ".join(
+            f"{_fmt_num(current)} mA (baseline)" if current == base_sleep_ma else f"{_fmt_num(current)} mA"
+            for current in sleep_currents
+        )
+        if divider_ma > 0:
+            lines.append(
+                f"  Sleep currents compared (board sleep inputs; separate divider drain included): {sleep_list}."
             )
-            for profile in profiles
-        ]
-        for temperature, *days in zip(temperatures, *days_by_profile):
-            lines.append("    " + " | ".join([scenario.name, temperature, *days]))
+        else:
+            lines.append(f"  Sleep currents compared: {sleep_list}.")
+        lines.append(
+            f"    Scenario | {sleep_col_header} | Temperature | "
+            + " | ".join(profile.label for profile in profiles)
+        )
+        for scenario in scenarios:
+            scenario_sleep_ma = _to_decimal(scenario.sleep_ma)
+            scenario_currents = sorted({scenario_sleep_ma, *validated_sleep})
+            scenario_divider_daily = Decimal(
+                _fmt_estimated_drain(_standing_daily_mah(_to_decimal(scenario.divider_drain_ma)))
+            )
+            for current in scenario_currents:
+                variant = scenario if current == scenario_sleep_ma else replace(scenario, sleep_ma=current)
+                daily_drain = _standing_daily_mah(current) + scenario_divider_daily
+                days_by_profile = [
+                    _temperature_transition_days(
+                        variant, simulate_lifecycle(profile, variant, constants), constants, derating_by_profile
+                    )
+                    for profile in profiles
+                ]
+                for temperature, *days in zip(temperatures, *days_by_profile):
+                    lines.append("    " + " | ".join([
+                        scenario.name, _fmt_num(current), _fmt_num(daily_drain), temperature, *days
+                    ]))
+    else:
+        lines.append("    Scenario | Temperature | " + " | ".join(profile.label for profile in profiles))
+        for scenario in scenarios:
+            days_by_profile = [
+                _temperature_transition_days(
+                    scenario, simulate_lifecycle(profile, scenario, constants), constants, derating_by_profile
+                )
+                for profile in profiles
+            ]
+            for temperature, *days in zip(temperatures, *days_by_profile):
+                lines.append("    " + " | ".join([scenario.name, temperature, *days]))
 
-    base = scenarios[0]
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
     alkaline, nimh = profiles
@@ -1236,16 +1303,33 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         f"timer {_fmt_num(base.timer_wakes_per_day)}/day, "
         f"notify {_fmt_num(base.notifications_per_day)}/day on Low/Replace, "
         f"lock {_fmt_num(base.lock_cycles_per_day)}/day, "
-        "and the report's sleep, divider, self-discharge and temperature derating inputs.",
+        + (
+            "and the compared sleep currents plus the report's divider, self-discharge and temperature derating inputs."
+            if has_extra_sleep
+            else "and the report's sleep, divider, self-discharge and temperature derating inputs."
+        ),
         f"  Reports press counts where each profile has the longer days-to-Replace "
         f"(unbounded > finite) and any press count where the longer profile switches "
         f"within {lo}–{hi} presses/day.",
-        f"    Temperature | {alkaline.label} longer (presses/day) | "
-        f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)",
     ])
-    summaries = _summarize_profile_crossover(base, constants, profiles, derating_by_profile)
-    for temperature, summary in zip(temperatures, summaries):
-        lines.append("    " + " | ".join((temperature, *summary)))
+    if has_extra_sleep:
+        lines.append(
+            f"    {crossover_sleep_col} | Temperature | {alkaline.label} longer (presses/day) | "
+            f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)"
+        )
+        for current in sleep_currents:
+            variant = base if current == base_sleep_ma else replace(base, sleep_ma=current)
+            summaries = _summarize_profile_crossover(variant, constants, profiles, derating_by_profile)
+            for temperature, summary in zip(temperatures, summaries):
+                lines.append("    " + " | ".join((_fmt_num(current), temperature, *summary)))
+    else:
+        lines.append(
+            f"    Temperature | {alkaline.label} longer (presses/day) | "
+            f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)"
+        )
+        summaries = _summarize_profile_crossover(base, constants, profiles, derating_by_profile)
+        for temperature, summary in zip(temperatures, summaries):
+            lines.append("    " + " | ".join((temperature, *summary)))
     return "\n".join(lines)
 
 
@@ -1909,6 +1993,10 @@ def main(argv=None):
     parser.add_argument("--profile-compare", action="store_true",
                         help="append side-by-side estimates and a light-press crossover summary for both profiles "
                              "at the report's usage, sleep and temperature inputs")
+    parser.add_argument("--compare-sleep-ma", action="append", default=[], metavar="MA",
+                        help="stated sleep current in mA (>= 0, repeatable) to also compare both profiles "
+                             "under --profile-compare; omitting or matching only the report's sleep current "
+                             "keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -1985,6 +2073,10 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--away-days", parser, maximum=YEAR_PROFILE_DAYS)
         for raw in args.away_days
     ]
+    compare_sleep_currents = [
+        _nonnegative_decimal(raw, "--compare-sleep-ma", parser)
+        for raw in args.compare_sleep_ma
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2044,7 +2136,10 @@ def main(argv=None):
     if args.usage_patterns:
         print("\n" + _format_usage_patterns(constants, profiles, sleep_ma, divider_drain_ma))
     if args.profile_compare:
-        print("\n" + _format_profile_comparison(scenarios, constants, configured_profiles, derating_by_profile))
+        print("\n" + _format_profile_comparison(
+            scenarios, constants, configured_profiles, derating_by_profile,
+            compare_sleep_ma=compare_sleep_currents,
+        ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
             constants, configured_profiles, sleep_ma, divider_drain_ma,
