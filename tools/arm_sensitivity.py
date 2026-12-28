@@ -6,6 +6,8 @@
       [--print-tols MM,...] [--torque-scales SCALE,...]
       [--rest-angle-offsets DEG,...]
   python3 tools/arm_sensitivity.py --seating-error-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --seating-fraction-sweep [--swing DEG]
+      [--seating-fractions FRACTION,...]
   python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]
   python3 tools/arm_sensitivity.py --pad-tilt-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
@@ -66,6 +68,10 @@ the same nominal target press depth.
 The adhesive pad tilt sweep uses the wall bracket's pad height to model a
 linear wall-normal offset, and compares the default grid with and without
 per-unit seating cancellation at the center of the adhesive pad.
+
+The seating-cancellation fraction sweep evaluates stated fractions from 0% to
+100% of per-unit bracket seating cancellation across the default 81-row grid,
+reporting the required swing range and the in-window fraction at each level.
 
 The wall plate protrusion sweep assumes the rocker follows the plate. In the
 nominal rocker frame, +1 mm of protrusion moves the whole servo assembly 1 mm
@@ -130,6 +136,7 @@ DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
 DEFAULT_FLEX_DEFLECTIONS = "0,1,2,3"
 DEFAULT_HORN_TWISTS = "0,1,2,3"
 DEFAULT_LAG_FRACTIONS = "0,0.10,0.25,0.50"
+DEFAULT_SEATING_FRACTIONS = "0,0.25,0.5,0.75,1"  # seating-cancellation fractions (0% to 100%), analysis inputs
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
 PAD_TILTS = (0, 0.25, 0.5, 0.75, 1)
@@ -143,8 +150,9 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
                     "--travel-scales", "--flex-deflections", "--horn-twists", "--lag-fractions",
-                    "--pivot-offsets", "--vertical-offsets", "--dome-heights", "--creep-months",
-                    "--creep-drifts", "--radius-diffs", "--shaft-tilt-correlations")
+                    "--seating-fractions", "--pivot-offsets", "--vertical-offsets",
+                    "--dome-heights", "--creep-months", "--creep-drifts", "--radius-diffs",
+                    "--shaft-tilt-correlations")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -275,6 +283,8 @@ def normalize_argv(argv):
             arg = f"--command-lag-sweep{separator}{value}"
         if option in ("--sh", "--sha", "--shaf", "--shaft", "--shaft-"):
             arg = f"--shaft-offsets{separator}{value}"
+        if option in ("--se", "--sea", "--seat", "--seati", "--seatin", "--seating", "--seating-"):
+            arg = f"--seating-error-sweep{separator}{value}"
         if option == "--h":
             arg = f"--help{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
@@ -319,14 +329,22 @@ def print_force(v, swing):
 
 
 def sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales,
-               rest_angle_offsets=(0.0,), *, cancel_seating=False):
+               rest_angle_offsets=(0.0,), *, cancel_seating=False, cancel_fraction=None):
+    if cancel_fraction is None:
+        cancel_fraction = 1.0 if cancel_seating else 0.0
+    elif cancel_seating:
+        raise ValueError("cannot specify both cancel_seating and cancel_fraction")
+    if not isfinite(cancel_fraction) or not 0.0 <= cancel_fraction <= 1.0:
+        raise ValueError("cancel_fraction must be finite and from 0 to 1")
     rows = []
     for shaft_off, foam, print_tol, torque_scale, rest_angle_off in product(
         shaft_offsets, foam_tapes, print_tols, torque_scales, rest_angle_offsets
     ):
         shaft_y = nominal["shaft_y"]
-        if not cancel_seating:
+        if cancel_fraction == 0.0:
             shaft_y = shaft_y - shaft_off + foam + print_tol
+        elif cancel_fraction < 1.0:
+            shaft_y = shaft_y + (1.0 - cancel_fraction) * (-shaft_off + foam + print_tol)
         if not isfinite(shaft_y):
             raise ValueError("combined shaft, foam and print offsets overflow")
         spoke_angle = nominal["spoke_angle"] + rest_angle_off
@@ -481,6 +499,43 @@ def print_pad_tilt_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, 
     print("Ranges use reachable edge samples. n/a means every sample is unreachable.\n")
     print_table(("tilt (deg)", "edge shift +/- (mm)", "swing without cancellation (deg)",
                  "swing with cancellation (deg)"), table_rows)
+
+
+def print_seating_fraction_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols,
+                                 torque_scales, fractions):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --seating-fraction-sweep")
+    target_y = front_y(nominal, swing)
+    grid_size = len(shaft_offsets) * len(foam_tapes) * len(print_tols) * len(torque_scales)
+    table_rows = []
+    for raw_frac in fractions:
+        frac = 0.0 if raw_frac == 0 else raw_frac
+        rows = sweep_rows(nominal, target_y, shaft_offsets, foam_tapes, print_tols, torque_scales,
+                          cancel_fraction=frac)
+        in_window = sum(1 for row in rows if row["in_tuned_range"])
+        table_rows.append((
+            f"{frac * 100:.12g}",
+            swing_range(rows),
+            f"{in_window}/{len(rows)} ({in_window / len(rows):.2%})",
+        ))
+
+    print("Bracket seating-cancellation fraction across the 81-row grid (descriptive analysis).")
+    print("Cancellation fractions are stated analysis inputs, not measurements.")
+    print(f"Each fraction evaluates the default {grid_size}-row #207 grid "
+          f"(shaft_off {DEFAULT_SHAFT_OFFSETS} mm, foam {DEFAULT_FOAM_TAPES} mm, "
+          f"print {DEFAULT_PRINT_TOLS} mm, torque {DEFAULT_TORQUE_SCALES}x) "
+          "with zero rest-angle offset.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {swing:g} deg swing).")
+    print("Model: each row's starting shaft displacement dx = -shaft_off + foam + print "
+          "is reduced by the stated cancellation fraction f, leaving residual displacement "
+          "(1 - f) * dx so effective shaft_y = shaft_y + (1 - f) * dx.")
+    print("0% matches the unmitigated #207 baseline grid; 100% matches #216 full seating cancellation.")
+    print(f"In-window counts use the existing {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg "
+          "firmware/docs tuning window before display rounding (not a new criterion or threshold).")
+    print("Ranges use reachable rows. n/a means every row is unreachable.\n")
+    print_table(("cancellation (%)", "required swing (deg)",
+                 f"in {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window"), table_rows)
 
 
 def print_sweep(nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales,
@@ -1281,6 +1336,11 @@ def main(argv=None):
                         help="print a descriptive unit-variation parameter sweep table")
     parser.add_argument("--seating-error-sweep", action="store_true",
                         help="sweep nominal arm seating error from -3 to +3 deg in 1 deg steps")
+    parser.add_argument("--seating-fraction-sweep", action="store_true",
+                        help="sweep bracket seating-cancellation fractions across the default 81-row grid")
+    parser.add_argument("--seating-fractions", default=None,
+                        help="comma-separated seating-cancellation fraction analysis inputs from 0 to 1 "
+                             f"(default {DEFAULT_SEATING_FRACTIONS})")
     parser.add_argument("--pad-tilt-sweep", action="store_true",
                         help="compare adhesive pad tilt across the default sweep grid with and without seating cancellation")
     parser.add_argument("--inverse-tuning", action="store_true",
@@ -1422,6 +1482,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --travel-scale-sweep is a standalone study mode\n")
     if args.travel_scales is not None and not args.travel_scale_sweep:
         parser.exit(2, "INVALID: --travel-scales requires --travel-scale-sweep\n")
+    if args.seating_fraction_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("seating_fraction_sweep", "swing", "seating_fractions")
+    ):
+        parser.exit(2, "INVALID: --seating-fraction-sweep is a standalone study mode\n")
+    if args.seating_fractions is not None and not args.seating_fraction_sweep:
+        parser.exit(2, "INVALID: --seating-fractions requires --seating-fraction-sweep\n")
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -1546,12 +1613,14 @@ def main(argv=None):
     sweep_mode = args.sweep or args.pad_tilt_sweep or args.inverse_tuning or args.spline_offset_sweep
     try:
         nominal = read_inputs(
-            sweep=sweep_mode, pad_tilt=args.pad_tilt_sweep or args.worst_corner or args.monte_carlo,
+            sweep=sweep_mode or args.seating_fraction_sweep,
+            pad_tilt=args.pad_tilt_sweep or args.worst_corner or args.monte_carlo,
         )
     except (OSError, ValueError) as error:
         parser.exit(2, f"INVALID: {error}\n")
 
-    if (sweep_mode or args.seating_error_sweep or args.felt_compression_sweep
+    if (sweep_mode or args.seating_error_sweep or args.seating_fraction_sweep
+            or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
             or args.asymmetric_pad_radius_sweep or args.rocker_stiffness_sweep
             or args.travel_scale_sweep or args.torque_scale_sweep
@@ -1713,6 +1782,24 @@ def main(argv=None):
     if args.seating_error_sweep:
         try:
             print_seating_error_sweep(nominal, swing)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.seating_fraction_sweep:
+        fractions = parse_number_list(
+            DEFAULT_SEATING_FRACTIONS if args.seating_fractions is None else args.seating_fractions,
+            "--seating-fractions", parser, allow_negative=False, maximum=1,
+        )
+        shaft_offsets = parse_number_list(DEFAULT_SHAFT_OFFSETS, "--shaft-offsets", parser)
+        foam_tapes = parse_number_list(DEFAULT_FOAM_TAPES, "--foam-tapes", parser, allow_negative=False)
+        print_tols = parse_number_list(DEFAULT_PRINT_TOLS, "--print-tols", parser)
+        torque_scales = parse_number_list(
+            DEFAULT_TORQUE_SCALES, "--torque-scales", parser, allow_negative=False, allow_zero=False,
+        )
+        try:
+            print_seating_fraction_sweep(
+                nominal, swing, shaft_offsets, foam_tapes, print_tols, torque_scales, fractions,
+            )
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0

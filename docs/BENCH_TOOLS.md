@@ -90,6 +90,13 @@ compare required swing across the default 81-row grid at adhesive pad tilts
 from 0° to 1°, with and without seating cancellation at the pad midpoint.
 See the [adhesive pad tilt study](OFFSET_MITIGATION.md#adhesive-pad-tilt-and-seating-offset-issue-254).
 
+Run `python3 tools/arm_sensitivity.py --seating-fraction-sweep [--swing DEG] [--seating-fractions FRACTION,...]`
+to sweep stated bracket seating-cancellation fractions (default 0%, 25%, 50%,
+75% and 100% as analysis inputs) across the default 81-row grid and report the
+required swing range and in-window fraction inside the existing 11–15° tuning
+window at each fraction. See the
+[seating-cancellation fraction study](OFFSET_MITIGATION.md#seating-cancellation-fraction-sweep-issue-400).
+
 Run `python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]`
 to compare effective pad radius, rest clearances, first touch, required swing
 and wall-directed force projection at three modeled felt thicknesses. See the
