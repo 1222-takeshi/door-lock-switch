@@ -32,7 +32,8 @@ def parse_sweep_table(text):
                         "travel scale (x)", "torque scale (x)", "arm flex (deg)",
                         "horn twist (deg)", "lag (%)", "cancellation (%)",
                         "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
-                        "elapsed (months)", "radius diff (mm)", "horn tol (mm)") or set(cells[0]) == {"-"}:
+                        "elapsed (months)", "radius diff (mm)", "horn tol (mm)",
+                        "tape (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -1387,6 +1388,128 @@ class ArmSensitivityTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     mod.sweep_rows(*args, cancel_fraction=bad)
+
+    def test_tape_tolerance_sweep_default_band_matches_existing_foam_case(self):
+        out = run("--tape-tolerance-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("analysis inputs framed as a manufacturing tolerance band", text)
+        self.assertIn("not measurements", text)
+        self.assertIn("distinct from the #228 foam ageing axis", text)
+        self.assertIn("27-row #207 slice", text)
+        self.assertIn("not a new criterion or threshold", text)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["0.8", "37.80", "3.42", "2.22", "7.40", "14.29", "8.33 to 21.56", "9/27 (33.33%)"],
+            ["0.9", "37.90", "3.52", "2.32", "7.76", "14.73", "8.70 to 22.12", "9/27 (33.33%)"],
+            ["1", "38.00", "3.62", "2.42", "8.13", "15.17", "9.08 to 22.70", "9/27 (33.33%)"],
+            ["1.1", "38.10", "3.72", "2.52", "8.50", "15.62", "9.45 to 23.29", "9/27 (33.33%)"],
+            ["1.2", "38.20", "3.82", "2.62", "8.87", "16.07", "9.84 to 23.89", "9/27 (33.33%)"],
+        ])
+        # Nominal 1 mm point matches the existing #228 / --sweep single-point foam case.
+        foam_single = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "1",
+                          "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(foam_single.returncode, 0, foam_single.stderr)
+        foam_single_row, = parse_sweep_table(foam_single.stdout)
+        self.assertEqual(rows[2][2:6], foam_single_row[4:8])
+        # Nominal 1 mm grid range and in-window fraction match Option 1 (--sweep --foam-tapes 1).
+        foam_grid = run("--sweep", "--foam-tapes", "1")
+        self.assertEqual(foam_grid.returncode, 0, foam_grid.stderr)
+        grid_rows = parse_sweep_table(foam_grid.stdout)
+        grid_swings = [float(row[7]) for row in grid_rows]
+        grid_in = sum(1 for row in grid_rows if row[8] == "yes")
+        self.assertEqual(len(grid_rows), 27)
+        self.assertEqual(rows[2][6], f"{min(grid_swings):.2f} to {max(grid_swings):.2f}")
+        self.assertEqual(rows[2][7], f"{grid_in}/27 ({grid_in / 27:.2%})")
+
+    def test_tape_tolerance_sweep_custom_thicknesses_swing_and_unreachable(self):
+        out = run("--tape-tolerance-sweep", "--tape-thicknesses", "-0,0.5,0.98,1.5")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(parse_sweep_table(out.stdout), [
+            ["0", "37.00", "2.62", "1.42", "4.60", "11.00", "5.47 to 17.47", "9/27 (33.33%)"],
+            ["0.5", "37.50", "3.12", "1.92", "6.33", "13.02", "7.24 to 19.95", "9/27 (33.33%)"],
+            ["0.98", "37.98", "3.60", "2.40", "8.06", "15.08", "9.00 to 22.58", "6/27 (22.22%)"],
+            ["1.5", "38.50", "4.12", "2.92", "10.01", "17.47", "11.00 to 25.81", "6/27 (22.22%)"],
+        ])
+        deep = run("--tape-tolerance-sweep", "--tape-thicknesses", "0,1,4.5,6", "--swing", "12")
+        self.assertEqual(deep.returncode, 0, deep.stderr)
+        self.assertEqual(parse_sweep_table(deep.stdout), [
+            ["0", "37.00", "2.62", "1.42", "4.60", "12.00", "6.35 to 18.68", "9/27 (33.33%)"],
+            ["1", "38.00", "3.62", "2.42", "8.13", "16.30", "10.03 to 24.20", "9/27 (33.33%)"],
+            ["4.5", "41.50", "7.12", "5.92", "24.17", "n/a", "27.56 to 37.99 (15/27 unreachable)", "0/27 (0.00%)"],
+            ["6", "43.00", "8.62", "7.42", "37.89", "n/a", "n/a", "0/27 (0.00%)"],
+        ])
+
+    def test_tape_tolerance_sweep_rejects_invalid_inputs(self):
+        mode = "--tape-tolerance-sweep"
+        thicknesses = "--tape-thicknesses"
+        cases = [
+            (thicknesses, "1"),
+            (thicknesses, "1", "--sweep"),
+            (thicknesses, "1", "--felt-compression-sweep"),
+            (thicknesses, "1", "--seating-fraction-sweep"),
+            (mode, "--sweep"),
+            (mode, "--felt-compression-sweep"),
+            (mode, "--seating-fraction-sweep"),
+            (mode, "--horn-tolerance-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--foam-tapes", "1"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--print-tols", "0"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend(
+            (mode, thicknesses, value)
+            for value in ("", "1,", "-0.1", "-0.1,1", "nan", "inf", "-inf", "1e999", "1e-999", "abc")
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_print_tape_tolerance_sweep_validates_nominal_and_inputs(self):
+        mod = load_module()
+        nominal = mod.read_inputs(sweep=True)
+        for bad_radius in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad_radius=bad_radius):
+                with self.assertRaises(ValueError):
+                    mod.print_tape_tolerance_sweep(
+                        dict(nominal, pad_radius=bad_radius), 11.0, (-1.0, 0.0, 1.0),
+                        (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2), (1.0,),
+                    )
+        for bad_shaft_y in (float("nan"), float("inf")):
+            with self.subTest(bad_shaft_y=bad_shaft_y):
+                with self.assertRaises(ValueError):
+                    mod.print_tape_tolerance_sweep(
+                        dict(nominal, shaft_y=bad_shaft_y), 11.0, (-1.0, 0.0, 1.0),
+                        (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2), (1.0,),
+                    )
+        with self.assertRaises(ValueError):
+            mod.print_tape_tolerance_sweep(
+                nominal, 4.0, (-1.0, 0.0, 1.0), (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2), (1.0,),
+            )
+        for bad_tape in (-0.1, float("nan"), float("inf")):
+            with self.subTest(bad_tape=bad_tape):
+                with self.assertRaises(ValueError):
+                    mod.print_tape_tolerance_sweep(
+                        nominal, 11.0, (-1.0, 0.0, 1.0), (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2), (bad_tape,),
+                    )
+        with self.assertRaises(ValueError):
+            mod.print_tape_tolerance_sweep(
+                dict(nominal, shaft_y=1e308), 11.0, (-1.0, 0.0, 1.0), (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2), (1e308,),
+            )
 
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")

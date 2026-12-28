@@ -212,6 +212,53 @@ python3 tools/arm_sensitivity.py --sweep --swing 11 --shaft-offsets 0 \
   --rest-angle-offsets 0
 ```
 
+## Adhesive tape thickness tolerance (Issue #424)
+
+```sh
+python3 tools/arm_sensitivity.py --tape-tolerance-sweep
+```
+
+The 0.8, 0.9, 1.0, 1.1 and 1.2 mm tape thicknesses are stated analysis inputs
+framed as a ±0.2 mm (±20%) manufacturing tolerance band around the nominal
+1 mm foam tape case, not measurements. This axis models nominal-tape
+thickness variation as supplied, distinct from the
+[`#228` foam ageing axis](#foam-compression-with-ageing-issue-228)
+(which models progressive compression down to 0.50 and 0.25 mm).
+
+Each stated thickness shifts `shaft_y` away from the wall by `+tape`
+(`effective shaft_y = shaft_y - shaft_off + tape + print`). The single-point
+columns hold shaft offset, print tolerance and rest-angle offset at zero with
+nominal torque. The grid columns evaluate each fixed tape thickness across
+the 27-row `#207` slice (shaft-offset delta `{-1, 0, +1} mm`, print
+Y-tolerance `{-0.5, 0, +0.5} mm`, torque scale `{0.8, 1, 1.2}`) with zero
+rest-angle offset and the nominal 1.75 mm press depth target from the 11°
+reference swing.
+
+| Tape thickness input (mm) | Shaft distance from wall (mm) | Flat rest (mm) | Tilted rest (mm) | First touch (deg) | Required swing (deg) | 27-row grid swing (deg) | In 11–15 deg window |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.8 | 37.80 | 3.42 | 2.22 | 7.40 | 14.29 | 8.33–21.56 | 9/27 (33.33%) |
+| 0.9 | 37.90 | 3.52 | 2.32 | 7.76 | 14.73 | 8.70–22.12 | 9/27 (33.33%) |
+| 1 | 38.00 | 3.62 | 2.42 | 8.13 | 15.17 | 9.08–22.70 | 9/27 (33.33%) |
+| 1.1 | 38.10 | 3.72 | 2.52 | 8.50 | 15.62 | 9.45–23.29 | 9/27 (33.33%) |
+| 1.2 | 38.20 | 3.82 | 2.62 | 8.87 | 16.07 | 9.84–23.89 | 9/27 (33.33%) |
+
+At the nominal 1 mm point, all figures match the existing foam-case tables:
+38.00 mm shaft distance, 3.62 mm flat rest clearance, 2.42 mm out-tilted rest
+clearance, 8.13° first touch and 15.17° required swing from `#228` / `#235`,
+plus 9.08°–22.70° required swing and 9/27 (33.33%) inside 11–15° from
+[Option 1](#option-1---tapeshim-thickness-selection-existing---foam-tapes).
+Across the 0.8–1.2 mm band, single-point required swing spans 14.29°–16.07°
+(a 1.78° range) and crosses the 15° top of the existing 11–15° tuning window
+between 0.9 mm (14.73°) and 1.0 mm (15.17°), while the 27-row grid range
+shifts from 8.33°–21.56° to 9.84°–23.89°. The in-window fraction stays 9/27
+(33.33%) at all five stated points because the `(shaft_off=0, print=0)`
+combinations exit above 15° just below 1 mm while the `(shaft_off=+1, print=0)`
+combinations enter at 11.00° at 1 mm (between roughly 0.96 and 1.00 mm the
+count briefly dips to 6/27, or 22.22%). In-window counts use unrounded
+required swings. Use `--tape-thicknesses MM,...` to supply other nonnegative
+analysis inputs and `--swing DEG` to change the nominal press-depth target
+(past nominal first touch up to the nominal spoke angle).
+
 ## Arm pad felt compression (Issue #261)
 
 ```sh

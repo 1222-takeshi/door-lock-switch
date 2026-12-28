@@ -97,6 +97,14 @@ required swing range and in-window fraction inside the existing 11–15° tuning
 window at each fraction. See the
 [seating-cancellation fraction study](OFFSET_MITIGATION.md#seating-cancellation-fraction-sweep-issue-400).
 
+Run `python3 tools/arm_sensitivity.py --tape-tolerance-sweep [--swing DEG] [--tape-thicknesses MM,...]`
+to sweep stated adhesive tape thicknesses around the nominal 1 mm foam case
+(default 0.8, 0.9, 1, 1.1 and 1.2 mm as manufacturing-tolerance analysis
+inputs, distinct from the `#228` foam ageing axis) and report shaft distance,
+rest clearances, first touch, required swing, and the 27-row grid swing range
+and in-window fraction inside the existing 11–15° tuning window. See the
+[adhesive tape thickness tolerance study](OFFSET_MITIGATION.md#adhesive-tape-thickness-tolerance-issue-424).
+
 Run `python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]`
 to compare effective pad radius, rest clearances, first touch, required swing
 and wall-directed force projection at three modeled felt thicknesses. See the
