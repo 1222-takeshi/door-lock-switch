@@ -13,6 +13,7 @@
                                      [--derating-{alkaline,nimh}-pct-at-{0c,40c} PCT]
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
                                      [--compare-sleep-ma MA] ... [--compare-temperature TEMP] ...
+                                     [--compare-usage-pattern PATTERN] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -109,6 +110,12 @@ Repeat --compare-temperature (nominal, winter, summer) with --profile-compare
 to compare both profiles at the stated temperature regime(s), reusing the
 configured temperature derating inputs, standalone or alongside
 --compare-sleep-ma. Omitting --compare-temperature (or selecting all three)
+reproduces the default comparison output exactly.
+Repeat --compare-usage-pattern (idle, light, moderate, heavy) with
+--profile-compare to compare both profiles under the stated built-in usage
+pattern(s) from --usage-patterns (0, 2, 4 or 10 light presses/day, firmware
+timer rate, zero notifications and zero lock cycles), standalone or alongside
+--compare-sleep-ma and --compare-temperature. Omitting --compare-usage-pattern
 reproduces the default comparison output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
@@ -1228,7 +1235,8 @@ def _selected_temperature_days(scenario, profile, constants, derating_by_profile
 
 
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile,
-                               compare_sleep_ma=(), compare_temperatures=()):
+                               compare_sleep_ma=(), compare_temperatures=(),
+                               compare_usage_patterns=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1252,6 +1260,16 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     selected_temps = tuple(all_temperatures[index] for index in selected_indices)
     temperatures = tuple(label for _, label, _, _ in selected_temps)
 
+    usage_pattern_keys = ("idle", "light", "moderate", "heavy")
+    valid_usage_patterns = set(usage_pattern_keys)
+    selected_usage_keys = set()
+    for raw in compare_usage_patterns:
+        if not isinstance(raw, str) or raw not in valid_usage_patterns:
+            raise ValueError(
+                f"INVALID compare_usage_pattern: {raw!r} (need one of: idle, light, moderate, heavy)"
+            )
+        selected_usage_keys.add(raw)
+
     validated_sleep = []
     for raw in compare_sleep_ma:
         try:
@@ -1266,20 +1284,42 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_sleep.append(val)
 
-    base = scenarios[0]
-    base_sleep_ma = _to_decimal(base.sleep_ma)
+    report_base = scenarios[0]
+    base_sleep_ma = _to_decimal(report_base.sleep_ma)
+    base_divider_ma = _to_decimal(report_base.divider_drain_ma)
+    has_usage_patterns = bool(selected_usage_keys)
+    if has_usage_patterns:
+        all_usage_scenarios = _usage_pattern_scenarios(constants, base_sleep_ma, base_divider_ma)
+        compared_scenarios = tuple(
+            scenario for key, scenario in zip(usage_pattern_keys, all_usage_scenarios)
+            if key in selected_usage_keys
+        )
+    else:
+        compared_scenarios = tuple(scenarios)
+
+    base = compared_scenarios[0]
     sleep_currents = sorted({base_sleep_ma, *validated_sleep})
     has_extra_sleep = len(sleep_currents) > 1 or any(
-        val != _to_decimal(scenario.sleep_ma) for scenario in scenarios for val in validated_sleep
+        val != _to_decimal(scenario.sleep_ma) for scenario in compared_scenarios for val in validated_sleep
     )
 
     lines = [
         "Battery profile comparison (estimates only, based on placeholder event costs) — Low / Replace (days)",
-        "  Uses each report scenario's usage, sleep and divider inputs and each profile's "
-        "self-discharge and temperature derating assumptions.",
+        (
+            f"  Uses the stated usage-pattern inputs ({_fmt_num(constants.default_timer_wakes_per_day)} "
+            "timer wakes/day from firmware, zero notifications and zero lock cycles), "
+            "the report's sleep and divider inputs, and each profile's "
+            "self-discharge and temperature derating assumptions."
+            if has_usage_patterns
+            else "  Uses each report scenario's usage, sleep and divider inputs and each profile's "
+            "self-discharge and temperature derating assumptions."
+        ),
     ]
+    if has_usage_patterns:
+        usage_heading = "Usage pattern compared" if len(compared_scenarios) == 1 else "Usage patterns compared"
+        lines.append(f"  {usage_heading}: {', '.join(scenario.name for scenario in compared_scenarios)}.")
     if has_extra_sleep:
-        divider_ma = _to_decimal(base.divider_drain_ma)
+        divider_ma = base_divider_ma
         sleep_col_header = (
             "Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
             if divider_ma > 0 else "Sleep input (mA) | Sleep drain (mAh/day)"
@@ -1313,7 +1353,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"    Scenario | {sleep_col_header} | Temperature | "
             + " | ".join(profile.label for profile in profiles)
         )
-        for scenario in scenarios:
+        for scenario in compared_scenarios:
             scenario_sleep_ma = _to_decimal(scenario.sleep_ma)
             scenario_currents = sorted({scenario_sleep_ma, *validated_sleep})
             scenario_divider_daily = Decimal(
@@ -1334,7 +1374,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                     ]))
     else:
         lines.append("    Scenario | Temperature | " + " | ".join(profile.label for profile in profiles))
-        for scenario in scenarios:
+        for scenario in compared_scenarios:
             days_by_profile = [
                 _selected_temperature_days(
                     scenario, profile, constants, derating_by_profile, selected_indices
@@ -2063,6 +2103,11 @@ def main(argv=None):
                         help="stated temperature regime (nominal, winter, summer; repeatable) to compare "
                              "both profiles under --profile-compare using the configured temperature derating "
                              "inputs; omitting or selecting all three keeps the default comparison output unchanged")
+    parser.add_argument("--compare-usage-pattern", choices=("idle", "light", "moderate", "heavy"),
+                        action="append", default=[], metavar="PATTERN",
+                        help="stated built-in usage pattern (idle, light, moderate, heavy; repeatable) to compare "
+                             "both profiles under --profile-compare using the --usage-patterns inputs; "
+                             "omitting keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2206,6 +2251,7 @@ def main(argv=None):
             scenarios, constants, configured_profiles, derating_by_profile,
             compare_sleep_ma=compare_sleep_currents,
             compare_temperatures=args.compare_temperature,
+            compare_usage_patterns=args.compare_usage_pattern,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
