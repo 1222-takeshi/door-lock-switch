@@ -2994,7 +2994,7 @@ int main() {
         got_cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
         self.assertEqual(
             got_table_rows[0],
-            ["Scenario", "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
+            ["Baseline scenario", "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
              "Temperature", "Alkaline AA x4", "NiMH AA x5"],
         )
         self.assertEqual(
@@ -3089,8 +3089,10 @@ int main() {
 
         _, comb = combined_cmp.stdout.split("\nBattery profile comparison", 1)
         table, crossover = comb.split("\n\nProfile crossover summary", 1)
+        self.assertIn("4 timer wakes/day from firmware and zero lock cycles", table)
+        self.assertIn("The cadence column gives the notification rate used for each row.", table)
         self.assertIn(
-            "Usage patterns compared: Moderate use (4 presses/day, notify off), "
+            "Baseline usage patterns compared: Moderate use (4 presses/day, notify off), "
             "Heavy use (10 presses/day, notify off).",
             table,
         )
@@ -3116,7 +3118,7 @@ int main() {
         table_rows = [line.strip().split(" | ") for line in table.splitlines() if " | " in line]
         cross_rows = [line.strip().split(" | ") for line in crossover.splitlines() if " | " in line]
         self.assertEqual(table_rows[0], [
-            "Scenario", "Board sleep input (mA)", "Divider drain (mA)",
+            "Baseline scenario", "Board sleep input (mA)", "Divider drain (mA)",
             "Total standing drain incl. divider (mAh/day)", "Starting charge (%)",
             "Notification cadence (attempts/day)", "Added drain once Low/Replace (mAh/day)",
             "Temperature", "Alkaline AA x4", "NiMH AA x5",
@@ -3157,7 +3159,7 @@ int main() {
             sleep_cad.stdout,
         )
         self.assertIn(
-            "Scenario | Sleep input (mA) | Sleep drain (mAh/day) | "
+            "Baseline scenario | Sleep input (mA) | Sleep drain (mAh/day) | "
             "Notification cadence (attempts/day) | Added drain once Low/Replace (mAh/day) | "
             "Temperature | Alkaline AA x4 | NiMH AA x5",
             sleep_cad.stdout,

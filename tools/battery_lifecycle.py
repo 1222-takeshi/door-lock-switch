@@ -1405,12 +1405,13 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         for scenario in compared_scenarios
         for val in validated_cadences
     )
+    usage_notification_note = "" if has_extra_cadence else ", zero notifications"
 
     lines = [
         "Battery profile comparison (estimates only, based on placeholder event costs) — Low / Replace (days)",
         (
             f"  Uses the stated usage-pattern inputs ({_fmt_num(constants.default_timer_wakes_per_day)} "
-            "timer wakes/day from firmware, zero notifications and zero lock cycles), "
+            f"timer wakes/day from firmware{usage_notification_note} and zero lock cycles), "
             "the report's sleep and divider inputs, and each profile's "
             "self-discharge and temperature derating assumptions."
             if has_usage_patterns
@@ -1420,6 +1421,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     ]
     if has_usage_patterns:
         usage_heading = "Usage pattern compared" if len(compared_scenarios) == 1 else "Usage patterns compared"
+        if has_extra_cadence:
+            usage_heading = f"Baseline {usage_heading.lower()}"
         lines.append(f"  {usage_heading}: {', '.join(scenario.name for scenario in compared_scenarios)}.")
     if has_extra_sleep:
         divider_ma = base_divider_ma
@@ -1493,6 +1496,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"  Each assumed notification attempt adds {_fmt_num(constants.mah_per_notify)} mAh "
             "from the placeholder notification cost, starting on the day the estimator reaches Low."
         )
+        lines.append("  The cadence column gives the notification rate used for each row.")
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1506,7 +1510,7 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             derating_notes.append(f"{profile.label} {', '.join(parts)}")
         lines.append(f"  Applied temperature derating: {'; '.join(derating_notes)}.")
 
-    table_headers = ["Scenario"]
+    table_headers = ["Baseline scenario" if has_extra_cadence else "Scenario"]
     if has_extra_sleep:
         table_headers.append(sleep_col_header)
     elif has_extra_divider:
