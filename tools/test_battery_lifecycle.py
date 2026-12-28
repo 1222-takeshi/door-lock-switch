@@ -6096,6 +6096,19 @@ int main() {
         self.assertEqual(bl._format_profile_comparison(*args, compare_divider_resistors=()),
                          bl._format_profile_comparison(*args))
 
+    def test_cli_profile_compare_divider_resistors_show_drain_used(self):
+        result = run_cli(
+            "--divider-drain", "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-temperature", "winter", "--compare-divider-drain-ma", "0.5",
+            "--compare-divider-top-ohm", "110000", "--compare-divider-bottom-ohm", "90000",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [line for line in result.stdout.splitlines() if line.lstrip().startswith("Moderate use") and " | 110000/90000 | Winter" in line]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertIn(" | 0.03 | 0.72 | ", row)
+            self.assertNotIn(" | 0.5 | ", row)
+
 
 if __name__ == "__main__":
     unittest.main()

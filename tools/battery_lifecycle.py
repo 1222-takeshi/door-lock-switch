@@ -1924,18 +1924,29 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                         ]
                                         for temperature, *days in zip(temperatures, *days_by_profile):
                                             row = [scenario.name]
+                                            # A stated resistor pair replaces the divider drain actually used.
+                                            shown_divider = _to_decimal(row_variant.divider_drain_ma)
+                                            if has_extra_divider:
+                                                shown_label = (divider_labels.get(shown_divider)
+                                                               or _fmt_estimated_drain(shown_divider))
                                             if has_extra_sleep and has_extra_divider:
+                                                shown_daily = _standing_daily_mah(current) + Decimal(
+                                                    _fmt_estimated_drain(_standing_daily_mah(shown_divider))
+                                                )
                                                 row.extend([
                                                     _fmt_num(current),
-                                                    divider_labels[divider],
-                                                    _fmt_num(daily_drain),
+                                                    shown_label,
+                                                    _fmt_num(shown_daily),
                                                 ])
                                             elif has_extra_sleep:
-                                                row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                                                shown_daily = _standing_daily_mah(current) + Decimal(
+                                                    _fmt_estimated_drain(_standing_daily_mah(shown_divider))
+                                                )
+                                                row.extend([_fmt_num(current), _fmt_num(shown_daily)])
                                             elif has_extra_divider:
                                                 row.extend([
-                                                    divider_labels[divider],
-                                                    _fmt_estimated_drain(_standing_daily_mah(divider)),
+                                                    shown_label,
+                                                    _fmt_estimated_drain(_standing_daily_mah(shown_divider)),
                                                 ])
                                             if has_extra_start_charge:
                                                 row.append(f"{_fmt_num(pct)}%")
@@ -2106,7 +2117,9 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                         if has_extra_sleep:
                                             row.append(_fmt_num(current))
                                         if has_extra_divider:
-                                            row.append(divider_labels[divider])
+                                            shown_divider = _to_decimal(row_variant.divider_drain_ma)
+                                            row.append(divider_labels.get(shown_divider)
+                                                       or _fmt_estimated_drain(shown_divider))
                                         if has_extra_start_charge:
                                             row.append(f"{_fmt_num(pct)}%")
                                         if has_extra_cadence:

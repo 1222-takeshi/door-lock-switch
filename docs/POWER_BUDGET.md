@@ -361,7 +361,8 @@ above 0, paired in order) with `--profile-compare` to also compare both packs
 at stated divider resistor pairs, reusing the measured-resistor model from
 `--divider-top-ohm` / `--divider-bottom-ohm`: the pair's ratio error against the
 2.20 design ratio applies, and a separate divider drain component becomes the
-pair's resistor-based estimate (total sleep inputs keep their stated drain). The
+pair's resistor-based estimate (total sleep inputs keep their stated drain); the
+divider drain columns show the drain each row used. The
 default comparison stays as a `report` baseline row, works standalone or
 alongside every other `--compare-*` option, and stating only the nominal
 120000/100000 pair reproduces the default comparison output exactly.
