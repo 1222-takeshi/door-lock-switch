@@ -308,9 +308,9 @@ felt compression reduces effective pad radius (`pad_r + felt`) by
 add linearly to the net wall-normal clearance shift
 (`net shift = tape + (2.0 − felt)`), so flat and out-tilted rest clearances
 both increase by that exact sum. Required swing reaches the same nominal
-1.75 mm press depth into the out-tilted half from the 11° reference swing
-and grows super-linearly with net shift because `cos(phi)` flattens as `phi`
-decreases toward zero.
+1.75 mm press depth into the out-tilted half from the 11° reference swing.
+Across the default thickness inputs, required swing grows super-linearly
+with net shift because `cos(phi)` flattens as `phi` decreases toward zero.
 
 | Tape input (mm) | Felt input (mm) | Net shift (mm) | Flat rest (mm) | Tilted rest (mm) | First touch (deg) | Required swing (deg) | Swing delta (deg) | Wall-directed projection (N) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|

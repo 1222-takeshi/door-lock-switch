@@ -854,8 +854,8 @@ def print_thickness_stack_sweep(nominal, swing, tape_thicknesses, felt_thickness
           f"pad felt compression reduces effective pad radius (pad_r + felt) by "
           f"{nominal['felt']:g} - felt (#261), also shifting the pad surface away from the wall.")
     print("In the combined model, both thickness changes add linearly to net clearance shift "
-          f"(net shift = tape + ({nominal['felt']:g} - felt)), while required swing grows "
-          "super-linearly as spoke angle phi decreases toward zero.")
+          f"(net shift = tape + ({nominal['felt']:g} - felt)). Required swing depends nonlinearly "
+          "on net shift and becomes more sensitive near maximum reach (phi approaches zero).")
     print(f"First touch is at the out-tilted half. Required swing targets {nominal_depth:.2f} mm "
           f"of press depth into the out-tilted half (nominal 0 mm tape, {nominal['felt']:g} mm felt "
           f"depth at {swing:g} deg swing). Swing delta is relative to {swing:g} deg.")

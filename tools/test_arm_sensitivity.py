@@ -1865,6 +1865,14 @@ class ArmSensitivityTest(unittest.TestCase):
             [row[2:] for row in parse_sweep_table(felt_deep.stdout)],
         )
 
+    def test_thickness_stack_sweep_can_report_negative_nonlinear_stacking(self):
+        # Thick custom felt puts the required spoke angles above 90 degrees.
+        out = run("--thickness-stack-sweep", "--tape-thicknesses", "0,1.2",
+                  "--felt-thicknesses", "30,29")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("Required swing depends nonlinearly on net shift", out.stdout)
+        self.assertIn("vs combined 4.96 deg (nonlinear stacking -0.02 deg).", out.stdout)
+
     def test_thickness_stack_sweep_rejects_invalid_inputs(self):
         mode = "--thickness-stack-sweep"
         cases = [
