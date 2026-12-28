@@ -21,6 +21,7 @@
                                      [--compare-storage-months MONTHS] ...
                                      [--compare-timer-wake-duration-s S] ...
                                      [--compare-load-collapse-threshold-v V] ...
+                                     [--compare-divider-top-ohm OHM --compare-divider-bottom-ohm OHM] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -190,6 +191,14 @@ drain). The default count-only comparison stays as the "none" baseline row.
 Works standalone or alongside every other --compare-* option. Omitting
 --compare-load-collapse-threshold-v reproduces the default comparison output
 exactly.
+Repeat --compare-divider-top-ohm with --compare-divider-bottom-ohm (ohms, > 0,
+paired in order) with --profile-compare to also compare both profiles at stated
+divider resistor pairs, reusing the measured-resistor model from
+--divider-top-ohm/--divider-bottom-ohm (the pair's ratio error against the
+2.20 design ratio; a separate divider drain component becomes the pair's
+resistor-based estimate). The default row stays as the "report" baseline, and
+stating only the nominal 120000/100000 pair reproduces the default comparison
+output exactly. Works standalone or alongside every other --compare-* option.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -219,6 +228,7 @@ import argparse
 from dataclasses import dataclass, replace
 from decimal import Decimal, DecimalException
 from enum import Enum
+from itertools import product
 from math import isfinite
 from pathlib import Path
 import re
@@ -1254,7 +1264,8 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
                                  extra_light_presses_per_day=Decimal(0),
                                  storage_months=Decimal(0),
                                  storage_divider_ma=None,
-                                 load_collapse_threshold_v=None):
+                                 load_collapse_threshold_v=None,
+                                 divider_ratio_error_pct=Decimal(0)):
     alkaline, nimh = profiles
     presses = tuple(press_range)
     cache = {}
@@ -1278,6 +1289,7 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
                     temperature_derating_pct=rate,
                     start_charge_pct=effective_start,
                     load_collapse_threshold_v=load_collapse_threshold_v,
+                    divider_ratio_error_pct=divider_ratio_error_pct,
                 ).days_to_replace
                 for count in presses
             ]
@@ -1325,7 +1337,8 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
 
 
 def _selected_temperature_days(scenario, profile, constants, derating_by_profile, selected_indices,
-                               start_charge_pct=Decimal(100), load_collapse_threshold_v=None):
+                               start_charge_pct=Decimal(100), load_collapse_threshold_v=None,
+                               divider_ratio_error_pct=Decimal(0)):
     rates = (Decimal(0), *derating_by_profile[profile.key])
     cache = {}
     days = []
@@ -1338,6 +1351,7 @@ def _selected_temperature_days(scenario, profile, constants, derating_by_profile
                     temperature_derating_pct=rate,
                     start_charge_pct=start_charge_pct,
                     load_collapse_threshold_v=load_collapse_threshold_v,
+                    divider_ratio_error_pct=divider_ratio_error_pct,
                 )
             )
         days.append(cache[rate])
@@ -1350,6 +1364,20 @@ def _join_prose_list(items):
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def _fmt_resistor_pair(pair):
+    return f"{_fmt_num(pair[0])}/{_fmt_num(pair[1])}"
+
+
+def _resistor_variant(variant, resistor):
+    """Scenario and ratio error (%) for a stated resistor pair (None keeps the report baseline)."""
+    if resistor is None:
+        return variant, Decimal(0)
+    _, _, estimate, error = resistor
+    if _to_decimal(variant.divider_drain_ma) > 0:
+        variant = replace(variant, divider_drain_ma=estimate)
+    return variant, error
+
+
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile,
                                compare_sleep_ma=(), compare_temperatures=(),
                                compare_usage_patterns=(),
@@ -1360,7 +1388,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                compare_storage_months=(),
                                storage_divider_ma=None,
                                compare_timer_wake_duration_s=(),
-                               compare_load_collapse_threshold_v=()):
+                               compare_load_collapse_threshold_v=(),
+                               compare_divider_resistors=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1532,6 +1561,28 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_collapse.append(val)
 
+    validated_resistors = []
+    for pair in compare_divider_resistors:
+        try:
+            top, bottom = (_to_decimal(part) for part in pair)
+            valid = all(part.is_finite() and 0 < part <= MAX_CLI_VALUE for part in (top, bottom))
+            if valid:
+                estimate = divider_standing_drain_ma(top, bottom)
+                _, error = _divider_ratio_and_error(top, bottom)
+                error = _divider_ratio_error(error)
+                valid = estimate <= MAX_CLI_VALUE
+        except (DecimalException, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"INVALID compare_divider_resistors: {pair!r} "
+                f"(need finite top and bottom values > 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not valid:
+            raise ValueError(
+                f"INVALID compare_divider_resistors: {pair!r} "
+                f"(need finite top and bottom values > 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_resistors.append((top, bottom, estimate, error))
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1586,6 +1637,16 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         *sorted({val for val in validated_collapse if val != constants.load_cell_min_v}),
     ]
     has_extra_collapse = len(collapse_thresholds) > 1
+    # None is the default (report) divider baseline. Stating only the nominal design pair is
+    # the nominal case and reproduces the default output.
+    resistor_variants = [
+        None,
+        *sorted(
+            {pair for pair in validated_resistors if pair[:2] != DIVIDER_DESIGN_RESISTORS},
+            key=lambda pair: (pair[0], pair[1]),
+        ),
+    ]
+    has_extra_resistors = len(resistor_variants) > 1
     has_scenario_override = has_extra_cadence or has_extra_held_button
     usage_notification_note = "" if has_extra_cadence else ", zero notifications"
 
@@ -1762,6 +1823,18 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"estimate to 0%. The firmware value is {_fmt_num(constants.load_cell_min_v)} V/cell. "
             "The assumed check adds zero daily drain."
         )
+    if has_extra_resistors:
+        resistor_list = ", ".join(
+            "report (default)" if pair is None else _fmt_resistor_pair(pair)
+            for pair in resistor_variants
+        )
+        lines.append(f"  Divider resistor pairs compared (top/bottom): {resistor_list}.")
+        lines.append(
+            "  Assumption: a stated pair sets the divider ratio error relative to the "
+            f"{DIVIDER_DESIGN_RATIO} design ratio (as with --divider-top-ohm/--divider-bottom-ohm); where a "
+            "separate divider drain component is included, that component becomes the pair's resistor-based "
+            "estimate. Total sleep inputs without a separate component keep their stated drain."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1792,6 +1865,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         table_headers.append("Timer wake duration (s) | Timer wake drain (mAh/day)")
     if has_extra_collapse:
         table_headers.append("Load-collapse threshold (V/cell)")
+    if has_extra_resistors:
+        table_headers.append("Divider resistors top/bottom (ohm)")
     table_headers.append("Temperature")
     table_headers.extend(profile.label for profile in profiles)
     lines.append("    " + " | ".join(table_headers))
@@ -1833,15 +1908,17 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                 )
                             for months in storage_months:
                                 for duration, wake_charge, duration_constants in wake_variants:
-                                    for collapse in collapse_thresholds:
+                                    for resistor, collapse in product(resistor_variants, collapse_thresholds):
+                                        row_variant, row_error = _resistor_variant(variant, resistor)
                                         days_by_profile = [
                                             _selected_temperature_days(
-                                                variant, profile, duration_constants, derating_by_profile,
+                                                row_variant, profile, duration_constants, derating_by_profile,
                                                 selected_indices,
                                                 start_charge_pct=_effective_start_charge_pct(
                                                     profile, pct, months, validated_storage_divider,
                                                 ),
                                                 load_collapse_threshold_v=collapse,
+                                                divider_ratio_error_pct=row_error,
                                             )
                                             for profile in profiles
                                         ]
@@ -1883,6 +1960,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                                 ])
                                             if has_extra_collapse:
                                                 row.append("none" if collapse is None else _fmt_num(collapse))
+                                            if has_extra_resistors:
+                                                row.append("report" if resistor is None else _fmt_resistor_pair(resistor))
                                             row.extend([temperature, *days])
                                             lines.append("    " + " | ".join(row))
 
@@ -1916,6 +1995,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         compared_parts.append("timer wake durations")
     if has_extra_collapse:
         compared_parts.append("load-collapse thresholds")
+    if has_extra_resistors:
+        compared_parts.append("divider resistor pairs")
     report_parts.extend(("self-discharge", "temperature derating"))
     if compared_parts:
         crossover_inputs = (
@@ -1979,6 +2060,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         crossover_headers.append("Timer wake duration (s)")
     if has_extra_collapse:
         crossover_headers.append("Load-collapse threshold (V/cell)")
+    if has_extra_resistors:
+        crossover_headers.append("Divider resistors top/bottom (ohm)")
     crossover_headers.extend([
         "Temperature",
         f"{alkaline.label} longer (presses/day)",
@@ -2006,15 +2089,17 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                     for extra_cycles in held_button_cycles:
                         for months in storage_months:
                             for duration, _, duration_constants in wake_variants:
-                                for collapse in collapse_thresholds:
+                                for resistor, collapse in product(resistor_variants, collapse_thresholds):
+                                    row_variant, row_error = _resistor_variant(variant, resistor)
                                     summaries = _summarize_profile_crossover(
-                                        variant, duration_constants, profiles, derating_by_profile,
+                                        row_variant, duration_constants, profiles, derating_by_profile,
                                         temperature_indices=selected_indices,
                                         start_charge_pct=pct,
                                         extra_light_presses_per_day=extra_cycles,
                                         storage_months=months,
                                         storage_divider_ma=validated_storage_divider,
                                         load_collapse_threshold_v=collapse,
+                                        divider_ratio_error_pct=row_error,
                                     )
                                     for temperature, summary in zip(temperatures, summaries):
                                         row = []
@@ -2034,6 +2119,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                             row.append(_fmt_num(duration))
                                         if has_extra_collapse:
                                             row.append("none" if collapse is None else _fmt_num(collapse))
+                                        if has_extra_resistors:
+                                            row.append("report" if resistor is None else _fmt_resistor_pair(resistor))
                                         row.extend((temperature, *summary))
                                         lines.append("    " + " | ".join(row))
     return "\n".join(lines)
@@ -2756,6 +2843,14 @@ def main(argv=None):
                         help="assumed load-collapse threshold in volts per cell (>= 0; repeatable) to also "
                              "compare both profiles under --profile-compare, reusing the load-collapse "
                              "threshold assumption; omitting keeps the default comparison output unchanged")
+    parser.add_argument("--compare-divider-top-ohm", action="append", default=[], metavar="OHM",
+                        help="stated top divider resistor in ohms (> 0; repeatable) to also compare both "
+                             "profiles under --profile-compare; pairs positionally with "
+                             "--compare-divider-bottom-ohm; omitting (or stating only the nominal pair) keeps "
+                             "the default comparison output unchanged")
+    parser.add_argument("--compare-divider-bottom-ohm", action="append", default=[], metavar="OHM",
+                        help="stated bottom divider resistor in ohms (> 0; repeatable); see "
+                             "--compare-divider-top-ohm")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2868,6 +2963,22 @@ def main(argv=None):
         for raw in args.compare_load_collapse_threshold_v
     ]
 
+    if len(args.compare_divider_top_ohm) != len(args.compare_divider_bottom_ohm):
+        parser.error("--compare-divider-top-ohm and --compare-divider-bottom-ohm must be supplied in equal numbers")
+    compare_divider_resistors = []
+    for top_raw, bottom_raw in zip(args.compare_divider_top_ohm, args.compare_divider_bottom_ohm):
+        pair = (
+            _nonnegative_decimal(top_raw, "--compare-divider-top-ohm", parser, positive=True),
+            _nonnegative_decimal(bottom_raw, "--compare-divider-bottom-ohm", parser, positive=True),
+        )
+        try:
+            if divider_standing_drain_ma(*pair) > MAX_CLI_VALUE:
+                raise ValueError(f"need a standing drain <= {MAX_CLI_VALUE} mA")
+            _divider_ratio_error(_divider_ratio_and_error(*pair)[1])
+        except (DecimalException, ValueError) as error:
+            parser.exit(2, f"INVALID: --compare-divider-top-ohm/--compare-divider-bottom-ohm ({error})\n")
+        compare_divider_resistors.append(pair)
+
     custom_sleep_ma = None
     if args.sleep_ma is not None:
         custom_sleep_ma = _nonnegative_decimal(args.sleep_ma, "--sleep-ma", parser)
@@ -2940,6 +3051,7 @@ def main(argv=None):
             storage_divider_ma=storage_divider_ma,
             compare_timer_wake_duration_s=compare_timer_wake_durations,
             compare_load_collapse_threshold_v=compare_load_collapse_thresholds,
+            compare_divider_resistors=compare_divider_resistors,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
