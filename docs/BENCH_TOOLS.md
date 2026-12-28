@@ -242,6 +242,27 @@ and reproduces the independent Monte Carlo output exactly. Under `#216` full
 seating cancellation, shaft offset is removed at the bracket center, so the
 mitigated distribution is unchanged across stated shaft-tilt correlations.
 
+<a name="tolerance-axes-monte-carlo"></a>
+
+Add `--tolerance-axes` (or `--horn-tolerances MM,...` and/or
+`--tape-thicknesses MM,...`, default `−0.5` to `+0.5` mm and `0.8` to `1.2` mm
+from the [horn length tolerance study](OFFSET_MITIGATION.md#horn-length-tolerance-issue-416)
+and [adhesive tape thickness tolerance study](OFFSET_MITIGATION.md#adhesive-tape-thickness-tolerance-issue-424))
+to append an eight-axis Monte Carlo summary alongside the six-axis case, both
+unmitigated and with `#216` bracket seating cancellation (plus a correlated
+eight-axis table if `--correlated-draws` or `--shaft-tilt-correlations` is also
+given). The tolerance ranges are descriptive analysis inputs, not measurements.
+The eight-axis draws reuse the same seed 351 six-axis base draws and add
+independent uniform draws for horn length tolerance (shifting effective
+`pad_radius` around nominal 26 mm) and adhesive tape thickness (contributing
+`tape − 1` mm to `shaft_y` alongside the foam axis). Holding horn length
+tolerance at `0` mm and tape thickness at `1` mm (`--horn-tolerances 0 --tape-thicknesses 1`)
+reproduces the six-axis Monte Carlo distribution exactly. Under `#216` full
+seating cancellation, shaft offset, foam thickness and adhesive tape thickness
+tolerance displacement are removed at the bracket center, while felt
+compression, pad tilt, plate protrusion, rest-angle error and horn length
+tolerance still contribute to required swing.
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print
