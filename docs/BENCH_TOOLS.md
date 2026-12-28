@@ -310,6 +310,21 @@ seating cancellation. The trim draw is taken after the seed 351 base draws, so
 the existing outputs are unchanged, and a `0` to `0` range reproduces them
 exactly. The range is a descriptive analysis input, not a recommended setting.
 
+<a name="mc-axis-ranking-monte-carlo"></a>
+Add `--mc-axis-ranking` to `--monte-carlo` to append a per-axis contribution
+ranking of the required-swing spread. Using the same seed 351 base draws, each
+of the six studied axes is held at its nominal value in turn (shaft offset,
+foam thickness and the tilt, plate and rest-angle errors at 0; felt at its
+uncompressed value) while the others stay drawn, and the interquartile range
+and population standard deviation of required swing across reachable draws are
+compared with the all-axes-drawn spread. Axes are ranked by standard deviation
+reduction, unmitigated and with `#216` seating cancellation (where shaft offset
+and foam thickness contribute nothing). It extends the `--worst-corner
+--axis-ranking` grid-corner ranking to the Monte Carlo distribution; no new
+random draws are taken, so the existing outputs are unchanged. Reductions need
+not sum to the total spread because axes interact. This is descriptive analysis
+only.
+
 See the [U6 bench study results in the session runbook](SESSION_RUNBOOK.md#bench-study-results)
 for a summary of the extended Monte Carlo results.
 
