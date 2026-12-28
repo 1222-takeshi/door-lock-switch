@@ -38,6 +38,7 @@
   python3 tools/arm_sensitivity.py --torque-scale-sweep [--swing DEG] [--torque-scales SCALE,...]
   python3 tools/arm_sensitivity.py --inverse-tuning
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
+  python3 tools/arm_sensitivity.py --monte-carlo --rest-trim-mitigation [--rest-trims DEG,...]
   python3 tools/arm_sensitivity.py --monte-carlo [--correlated-draws] [--shaft-tilt-correlations CORR,...]
       [--tolerance-axes] [--horn-tolerances MM,...] [--tape-thicknesses MM,...]
 
@@ -1664,8 +1665,46 @@ def monte_carlo_draws(axes, *, shaft_tilt_corr=0.0, extra_axes=()):
     return draws
 
 
+def print_rest_trim_mitigation(nominal, axes, target_y, trim_offsets, baseline, mitigated):
+    if not trim_offsets:
+        raise ValueError("--rest-trims must not be empty for --rest-trim-mitigation")
+    for trim in trim_offsets:
+        if not isfinite(trim):
+            raise ValueError(f"--rest-trims value {trim:g} must be finite")
+        if not 0.0 <= NOMINAL_SERVO_REST_ANGLE + trim <= 180.0:
+            raise ValueError(f"--rest-trims value {trim:g} gives a servo rest angle outside 0-180 deg")
+    trim_low, trim_high = min(trim_offsets), max(trim_offsets)
+    trim_axis = (("Rest-angle trim (deg)", trim_low, trim_high),)
+    trimmed, trimmed_cancel = [], []
+    for inputs in monte_carlo_draws(axes, extra_axes=trim_axis):
+        *base, trim = inputs
+        base[5] += trim
+        for cancel_seating, swings in ((False, trimmed), (True, trimmed_cancel)):
+            swings.append(combined_reach(nominal, target_y, *base,
+                                         cancel_seating=cancel_seating)["req_swing"])
+
+    print("\nRest-angle trim mitigation Monte Carlo reach (descriptive analysis).")
+    print("The deliberate servo rest-angle trim (#448) is drawn uniformly within the stated range "
+          f"{_fmt_bound(trim_low)} to {_fmt_bound(trim_high)} deg (the min and max of --rest-trims; "
+          f"default {DEFAULT_REST_TRIMS}). The range is an analysis input, not a recommended setting.")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws using the same six-axis base uniform "
+          "draws above plus one independent uniform trim draw per draw (drawn after the base draws, "
+          "so the unmitigated and seating cancellation results above are unchanged).")
+    print("Positive trim adds to the upper spoke angle from -Y, so the trim adds to the upper "
+          "rest-angle error; the lower spoke moves in the opposite direction and is not drawn "
+          "separately, so this view reports the upper pad as in the results above. A trim range "
+          "of 0 to 0 deg reproduces the unmitigated and seating cancellation results above exactly.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {TUNED_SWING_MIN:g} deg swing).")
+    print("\nUnmitigated draws with rest-angle trim:")
+    print_monte_carlo_summary(trimmed)
+    print("\nSeating cancellation (#216) draws with rest-angle trim:")
+    print_monte_carlo_summary(trimmed_cancel)
+
+
 def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
-                      correlations=None, horn_tolerances=None, tape_thicknesses=None):
+                      correlations=None, horn_tolerances=None, tape_thicknesses=None,
+                      trim_offsets=None):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
     if not isfinite(nominal["shaft_y"]):
@@ -1733,6 +1772,9 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
           "at the bracket center, with nominal print offset. Felt compression, pad tilt, "
           "plate protrusion and rest-angle error still contribute to required swing.")
     print_monte_carlo_summary(mitigated)
+
+    if trim_offsets is not None:
+        print_rest_trim_mitigation(nominal, axes, target_y, trim_offsets, baseline, mitigated)
 
     if correlations is not None:
         table_rows = []
@@ -2319,6 +2361,9 @@ def main(argv=None):
     parser.add_argument("--tolerance-axes", action="store_true",
                         help="append extended --monte-carlo results adding #416 horn length and "
                              "#424 tape thickness tolerance axes")
+    parser.add_argument("--rest-trim-mitigation", action="store_true",
+                        help="append a rest-angle trim mitigation view to --monte-carlo, drawing the "
+                             "trim uniformly within the --rest-trims range")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
@@ -2327,12 +2372,15 @@ def main(argv=None):
         parser.exit(2, "INVALID: --correlated-draws requires --monte-carlo\n")
     if args.shaft_tilt_correlations is not None and not args.monte_carlo:
         parser.exit(2, "INVALID: --shaft-tilt-correlations requires --monte-carlo\n")
+    if args.rest_trim_mitigation and not args.monte_carlo:
+        parser.exit(2, "INVALID: --rest-trim-mitigation requires --monte-carlo\n")
     if args.tolerance_axes and not args.monte_carlo:
         parser.exit(2, "INVALID: --tolerance-axes requires --monte-carlo\n")
     if args.monte_carlo and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations",
-                        "tolerance_axes", "horn_tolerances", "tape_thicknesses")
+                        "tolerance_axes", "horn_tolerances", "tape_thicknesses",
+                        "rest_trim_mitigation", "rest_trims")
     ):
         parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
@@ -2400,8 +2448,10 @@ def main(argv=None):
         if name not in ("trim_offset_sweep", "swing", "shaft_offsets", "rest_trims")
     ):
         parser.exit(2, "INVALID: --trim-offset-sweep is a standalone study mode\n")
-    if args.rest_trims is not None and not (args.rest_trim_sweep or args.trim_offset_sweep):
-        parser.exit(2, "INVALID: --rest-trims requires --rest-trim-sweep or --trim-offset-sweep\n")
+    if args.rest_trims is not None and not (
+            args.rest_trim_sweep or args.trim_offset_sweep or args.rest_trim_mitigation):
+        parser.exit(2, "INVALID: --rest-trims requires --rest-trim-sweep, --trim-offset-sweep "
+                       "or --rest-trim-mitigation\n")
     if args.spline_teeth_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("spline_teeth_sweep", "swing", "spline_teeth")
@@ -2684,8 +2734,14 @@ def main(argv=None):
                          else args.tape_thicknesses),
                         "--tape-thicknesses", parser, allow_negative=False,
                     )
+                trim_offsets = None
+                if args.rest_trim_mitigation:
+                    trim_offsets = parse_number_list(
+                        DEFAULT_REST_TRIMS if args.rest_trims is None else args.rest_trims,
+                        "--rest-trims", parser,
+                    )
                 print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets,
-                                  correlations=correlations,
+                                  correlations=correlations, trim_offsets=trim_offsets,
                                   horn_tolerances=horn_tolerances,
                                   tape_thicknesses=tape_thicknesses)
             else:
