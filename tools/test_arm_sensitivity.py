@@ -1734,6 +1734,235 @@ class ArmSensitivityTest(unittest.TestCase):
                 dict(nominal, shaft_y=1e308), 11.0, (-1.0, 0.0, 1.0), (-0.5, 0.0, 0.5), (0.8, 1.0, 1.2), (1e308,),
             )
 
+    def test_thickness_stack_sweep_default_grid_and_edges_match_existing_studies(self):
+        out = run("--thickness-stack-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("stated analysis inputs, not measurements", text)
+        self.assertIn("#228/#424", text)
+        self.assertIn("#261", text)
+        self.assertIn("not the contact normal force", text)
+        self.assertIn("unreconciled, not confirmed or replaced here", text)
+        self.assertIn(
+            "Favourable end (tape 0 mm, felt 2 mm): rest flat 2.62 mm, "
+            "rest tilted 1.42 mm, required swing 11.00 deg.",
+            text,
+        )
+        self.assertIn(
+            "Adverse end (tape 1.2 mm, felt 1 mm): rest flat 4.82 mm, "
+            "rest tilted 3.62 mm, required swing 21.02 deg.",
+            text,
+        )
+        self.assertIn(
+            "Rest clearance stacking: tape 1.20 mm + felt 1.00 mm = combined 2.20 mm",
+            text,
+        )
+        self.assertIn(
+            "Required swing stacking: tape 5.07 deg + felt 4.17 deg = linear sum 9.24 deg "
+            "vs combined 10.02 deg (nonlinear stacking 0.78 deg).",
+            text,
+        )
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, text)
+        rows = parse_sweep_table(text)
+        self.assertEqual(rows, [
+            ["0", "2", "0.00", "2.62", "1.42", "4.60", "11.00", "0.00", "3.80"],
+            ["0", "1.5", "0.50", "3.12", "1.92", "6.33", "13.02", "2.02", "3.60"],
+            ["0", "1", "1.00", "3.62", "2.42", "8.13", "15.17", "4.17", "3.38"],
+            ["0.25", "2", "0.25", "2.87", "1.67", "5.46", "12.00", "1.00", "3.70"],
+            ["0.25", "1.5", "0.75", "3.37", "2.17", "7.22", "14.08", "3.08", "3.49"],
+            ["0.25", "1", "1.25", "3.87", "2.67", "9.06", "16.30", "5.30", "3.26"],
+            ["0.5", "2", "0.50", "3.12", "1.92", "6.33", "13.02", "2.02", "3.60"],
+            ["0.5", "1.5", "1.00", "3.62", "2.42", "8.13", "15.17", "4.17", "3.38"],
+            ["0.5", "1", "1.50", "4.12", "2.92", "10.01", "17.47", "6.47", "3.14"],
+            ["0.8", "2", "0.80", "3.42", "2.22", "7.40", "14.29", "3.29", "3.47"],
+            ["0.8", "1.5", "1.30", "3.92", "2.72", "9.25", "16.53", "5.53", "3.24"],
+            ["0.8", "1", "1.80", "4.42", "3.22", "11.18", "18.93", "7.93", "2.98"],
+            ["0.9", "2", "0.90", "3.52", "2.32", "7.76", "14.73", "3.73", "3.42"],
+            ["0.9", "1.5", "1.40", "4.02", "2.82", "9.63", "16.99", "5.99", "3.19"],
+            ["0.9", "1", "1.90", "4.52", "3.32", "11.58", "19.44", "8.44", "2.93"],
+            ["1", "2", "1.00", "3.62", "2.42", "8.13", "15.17", "4.17", "3.38"],
+            ["1", "1.5", "1.50", "4.12", "2.92", "10.01", "17.47", "6.47", "3.14"],
+            ["1", "1", "2.00", "4.62", "3.42", "11.98", "19.95", "8.95", "2.87"],
+            ["1.1", "2", "1.10", "3.72", "2.52", "8.50", "15.62", "4.62", "3.33"],
+            ["1.1", "1.5", "1.60", "4.22", "3.02", "10.39", "17.95", "6.95", "3.09"],
+            ["1.1", "1", "2.10", "4.72", "3.52", "12.38", "20.48", "9.48", "2.82"],
+            ["1.2", "2", "1.20", "3.82", "2.62", "8.87", "16.07", "5.07", "3.28"],
+            ["1.2", "1.5", "1.70", "4.32", "3.12", "10.78", "18.43", "7.43", "3.04"],
+            ["1.2", "1", "2.20", "4.82", "3.62", "12.80", "21.02", "10.02", "2.76"],
+        ])
+        by_pair = {(row[0], row[1]): row for row in rows}
+        # Zero-tape edge matches #261 (--felt-compression-sweep) on every output metric.
+        felt_out = run("--felt-compression-sweep")
+        self.assertEqual(felt_out.returncode, 0, felt_out.stderr)
+        felt_rows = parse_sweep_table(felt_out.stdout)
+        self.assertEqual(
+            [[*row[3:7], row[8]] for row in rows[:3]],
+            [row[2:] for row in felt_rows],
+        )
+        # Nominal-felt edge matches #228 foam ageing (--sweep single-point rows).
+        foam_out = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0,0.25,0.5,1",
+                       "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(foam_out.returncode, 0, foam_out.stderr)
+        foam_rows = parse_sweep_table(foam_out.stdout)
+        for foam_row in foam_rows:
+            stack_row = by_pair[(foam_row[1], "2")]
+            self.assertEqual(stack_row[3:7], foam_row[4:8])
+            self.assertEqual(stack_row[8], foam_row[9])
+        # Nominal-felt edge matches #424 (--tape-tolerance-sweep) single-point columns.
+        tape_out = run("--tape-tolerance-sweep")
+        self.assertEqual(tape_out.returncode, 0, tape_out.stderr)
+        for tape_row in parse_sweep_table(tape_out.stdout):
+            stack_row = by_pair[(tape_row[0], "2")]
+            self.assertEqual(stack_row[3:7], tape_row[2:6])
+        # Equal net wall-normal shifts produce identical geometry and force outputs.
+        self.assertEqual(by_pair[("0", "1")][2:], by_pair[("0.5", "1.5")][2:])
+        self.assertEqual(by_pair[("0", "1")][2:], by_pair[("1", "2")][2:])
+        self.assertEqual(by_pair[("0.5", "1")][2:], by_pair[("1", "1.5")][2:])
+
+    def test_thickness_stack_sweep_custom_inputs_swing_and_unreachable(self):
+        # #424 tolerance band x #261 felt endpoints.
+        band = run("--thickness-stack-sweep", "--tape-thicknesses", "0.8,1.2",
+                   "--felt-thicknesses", "2,1")
+        self.assertEqual(band.returncode, 0, band.stderr)
+        self.assertEqual(parse_sweep_table(band.stdout), [
+            ["0.8", "2", "0.80", "3.42", "2.22", "7.40", "14.29", "3.29", "3.47"],
+            ["0.8", "1", "1.80", "4.42", "3.22", "11.18", "18.93", "7.93", "2.98"],
+            ["1.2", "2", "1.20", "3.82", "2.62", "8.87", "16.07", "5.07", "3.28"],
+            ["1.2", "1", "2.20", "4.82", "3.62", "12.80", "21.02", "10.02", "2.76"],
+        ])
+        self.assertIn(
+            "Rest clearance stacking: tape 0.40 mm + felt 1.00 mm = combined 1.40 mm",
+            band.stdout,
+        )
+        self.assertIn(
+            "Required swing stacking: tape 1.77 deg + felt 4.64 deg = linear sum 6.41 deg "
+            "vs combined 6.72 deg (nonlinear stacking 0.31 deg).",
+            band.stdout,
+        )
+        # Negative-zero normalization, thicker-than-nominal felt, deep swing and unreachable target.
+        out = run("--thickness-stack-sweep", "--tape-thicknesses", "-0,10",
+                  "--felt-thicknesses", "2.5,2,1.5", "--swing", "12")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[0][:3], ["0", "2.5", "-0.50"])
+        self.assertLess(float(rows[0][7]), 0)
+        self.assertEqual(rows[1], ["0", "2", "0.00", "2.62", "1.42", "4.60", "12.00", "0.00", "3.70"])
+        self.assertEqual(rows[-1][5:], ["n/a", "n/a", "n/a", "n/a"])
+        self.assertIn(
+            "Required swing stacking: tape n/a deg + felt 4.05 deg = linear sum n/a deg "
+            "vs combined n/a deg (nonlinear stacking n/a deg).",
+            out.stdout,
+        )
+        # At --swing 45, zero-tape edge still matches --felt-compression-sweep --swing 45.
+        deep = run("--thickness-stack-sweep", "--tape-thicknesses", "0", "--swing", "45")
+        felt_deep = run("--felt-compression-sweep", "--swing", "45")
+        self.assertEqual(deep.returncode, 0, deep.stderr)
+        self.assertEqual(felt_deep.returncode, 0, felt_deep.stderr)
+        self.assertEqual(
+            [[*row[3:7], row[8]] for row in parse_sweep_table(deep.stdout)],
+            [row[2:] for row in parse_sweep_table(felt_deep.stdout)],
+        )
+
+    def test_thickness_stack_sweep_rejects_invalid_inputs(self):
+        mode = "--thickness-stack-sweep"
+        cases = [
+            ("--felt-thicknesses", "2"),
+            ("--felt-thicknesses", "2", "--sweep"),
+            ("--felt-thicknesses", "2", "--felt-compression-sweep"),
+            ("--felt-thicknesses", "2", "--tape-tolerance-sweep"),
+            (mode, "--sweep"),
+            (mode, "--felt-compression-sweep"),
+            (mode, "--tape-tolerance-sweep"),
+            (mode, "--dome-vertical-sweep"),
+            (mode, "--seating-fraction-sweep"),
+            (mode, "--horn-tolerance-sweep"),
+            (mode, "--pad-tilt-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--foam-tapes", "1"),
+            (mode, "--shaft-offsets", "0"),
+            (mode, "--print-tols", "0"),
+            (mode, "--torque-scales", "1"),
+            (mode, "--rest-angle-offsets", "0"),
+            (mode, "--dome-heights", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+            (mode, "--tape-thicknesses", "0,1e308", "--felt-thicknesses", "0,1e308"),
+        ]
+        bad_values = ("", "1,", "-0.1", "-0.1,1", "nan", "inf", "-inf", "1e999", "1e-999", "abc")
+        cases.extend((mode, "--tape-thicknesses", value) for value in bad_values)
+        cases.extend((mode, "--felt-thicknesses", value) for value in bad_values)
+        for argv in cases:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_print_thickness_stack_sweep_validates_nominal_and_inputs(self):
+        mod = load_module()
+        nominal = mod.read_inputs()
+        for bad_radius in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad_radius=bad_radius):
+                with self.assertRaises(ValueError):
+                    mod.print_thickness_stack_sweep(
+                        dict(nominal, pad_radius=bad_radius), 11.0, (0.0,), (2.0,),
+                    )
+        for bad_shaft_y in (float("nan"), float("inf")):
+            with self.subTest(bad_shaft_y=bad_shaft_y):
+                with self.assertRaises(ValueError):
+                    mod.print_thickness_stack_sweep(
+                        dict(nominal, shaft_y=bad_shaft_y), 11.0, (0.0,), (2.0,),
+                    )
+        for bad_pad_r in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_pad_r=bad_pad_r):
+                with self.assertRaises(ValueError):
+                    mod.print_thickness_stack_sweep(
+                        dict(nominal, pad_r=bad_pad_r), 11.0, (0.0,), (2.0,),
+                    )
+        for bad_felt in (-1.0, float("nan"), float("inf")):
+            with self.subTest(bad_felt=bad_felt):
+                with self.assertRaises(ValueError):
+                    mod.print_thickness_stack_sweep(
+                        dict(nominal, felt=bad_felt), 11.0, (0.0,), (2.0,),
+                    )
+        with self.assertRaises(ValueError):
+            mod.print_thickness_stack_sweep(nominal, 11.0, (), (2.0,))
+        with self.assertRaises(ValueError):
+            mod.print_thickness_stack_sweep(nominal, 11.0, (0.0,), ())
+        with self.assertRaises(ValueError):
+            mod.print_thickness_stack_sweep(nominal, 4.0, (0.0,), (2.0,))
+        for bad_val in (-0.1, float("nan"), float("inf")):
+            with self.subTest(bad_tape=bad_val):
+                with self.assertRaises(ValueError):
+                    mod.print_thickness_stack_sweep(nominal, 11.0, (bad_val,), (2.0,))
+            with self.subTest(bad_felt_input=bad_val):
+                with self.assertRaises(ValueError):
+                    mod.print_thickness_stack_sweep(nominal, 11.0, (0.0,), (bad_val,))
+        with self.assertRaises(ValueError):
+            mod.print_thickness_stack_sweep(
+                dict(nominal, shaft_y=1e308), 11.0, (1e308,), (2.0,),
+            )
+        with self.assertRaises(ValueError):
+            mod.print_thickness_stack_sweep(
+                dict(nominal, pad_r=1e308), 11.0, (0.0,), (1e308,),
+            )
+
+    def test_thickness_stack_options_preserve_felt_compression_abbreviations(self):
+        expected = run("--felt-compression-sweep")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for option in ("--fe", "--fel", "--felt", "--felt-"):
+            with self.subTest(option=option):
+                out = run(option)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
+
     def test_unit_sweep_retains_torque_scale_option_abbreviations(self):
         expected = run("--sweep", "--torque-scales", "1")
         self.assertEqual(expected.returncode, 0, expected.stderr)

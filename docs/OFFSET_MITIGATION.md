@@ -287,6 +287,82 @@ wall-directed projection is `T/R * sin(phi)` at the required swing, where
 direction. Thinner felt requires more swing, which reduces `phi` and the
 projection.
 
+## Combined foam tape and pad felt thickness (Issue #440)
+
+```sh
+python3 tools/arm_sensitivity.py --thickness-stack-sweep
+```
+
+This combined sweep pairs the stated foam tape thickness analysis inputs
+(0, 0.25, 0.5, 0.8, 0.9, 1, 1.1 and 1.2 mm spanning the `#228` foam ageing
+axis and the `#424` ±0.2 mm tape tolerance band around 1 mm) with the stated
+remaining arm pad felt thickness analysis inputs (2.0, 1.5 and 1.0 mm from
+`#261`) at nominal arm and bracket geometry (`shaft_y` 37 mm, `spoke_angle`
+45°, `pad_radius` 26 mm, `pad_r` 5 mm, zero shaft offset, print tolerance
+and rest-angle offset, and nominal 1.8 kg cm torque). Neither axis is a
+measurement.
+
+Bracket foam tape shifts `shaft_y` away from the wall by `+tape`, while pad
+felt compression reduces effective pad radius (`pad_r + felt`) by
+`2.0 − felt`, also shifting the pad surface away from the wall. Both changes
+add linearly to the net wall-normal clearance shift
+(`net shift = tape + (2.0 − felt)`), so flat and out-tilted rest clearances
+both increase by that exact sum. Required swing reaches the same nominal
+1.75 mm press depth into the out-tilted half from the 11° reference swing
+and grows super-linearly with net shift because `cos(phi)` flattens as `phi`
+decreases toward zero.
+
+| Tape input (mm) | Felt input (mm) | Net shift (mm) | Flat rest (mm) | Tilted rest (mm) | First touch (deg) | Required swing (deg) | Swing delta (deg) | Wall-directed projection (N) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 2 | 0.00 | 2.62 | 1.42 | 4.60 | 11.00 | 0.00 | 3.80 |
+| 0 | 1.5 | 0.50 | 3.12 | 1.92 | 6.33 | 13.02 | 2.02 | 3.60 |
+| 0 | 1 | 1.00 | 3.62 | 2.42 | 8.13 | 15.17 | 4.17 | 3.38 |
+| 0.25 | 2 | 0.25 | 2.87 | 1.67 | 5.46 | 12.00 | 1.00 | 3.70 |
+| 0.25 | 1.5 | 0.75 | 3.37 | 2.17 | 7.22 | 14.08 | 3.08 | 3.49 |
+| 0.25 | 1 | 1.25 | 3.87 | 2.67 | 9.06 | 16.30 | 5.30 | 3.26 |
+| 0.5 | 2 | 0.50 | 3.12 | 1.92 | 6.33 | 13.02 | 2.02 | 3.60 |
+| 0.5 | 1.5 | 1.00 | 3.62 | 2.42 | 8.13 | 15.17 | 4.17 | 3.38 |
+| 0.5 | 1 | 1.50 | 4.12 | 2.92 | 10.01 | 17.47 | 6.47 | 3.14 |
+| 0.8 | 2 | 0.80 | 3.42 | 2.22 | 7.40 | 14.29 | 3.29 | 3.47 |
+| 0.8 | 1.5 | 1.30 | 3.92 | 2.72 | 9.25 | 16.53 | 5.53 | 3.24 |
+| 0.8 | 1 | 1.80 | 4.42 | 3.22 | 11.18 | 18.93 | 7.93 | 2.98 |
+| 0.9 | 2 | 0.90 | 3.52 | 2.32 | 7.76 | 14.73 | 3.73 | 3.42 |
+| 0.9 | 1.5 | 1.40 | 4.02 | 2.82 | 9.63 | 16.99 | 5.99 | 3.19 |
+| 0.9 | 1 | 1.90 | 4.52 | 3.32 | 11.58 | 19.44 | 8.44 | 2.93 |
+| 1 | 2 | 1.00 | 3.62 | 2.42 | 8.13 | 15.17 | 4.17 | 3.38 |
+| 1 | 1.5 | 1.50 | 4.12 | 2.92 | 10.01 | 17.47 | 6.47 | 3.14 |
+| 1 | 1 | 2.00 | 4.62 | 3.42 | 11.98 | 19.95 | 8.95 | 2.87 |
+| 1.1 | 2 | 1.10 | 3.72 | 2.52 | 8.50 | 15.62 | 4.62 | 3.33 |
+| 1.1 | 1.5 | 1.60 | 4.22 | 3.02 | 10.39 | 17.95 | 6.95 | 3.09 |
+| 1.1 | 1 | 2.10 | 4.72 | 3.52 | 12.38 | 20.48 | 9.48 | 2.82 |
+| 1.2 | 2 | 1.20 | 3.82 | 2.62 | 8.87 | 16.07 | 5.07 | 3.28 |
+| 1.2 | 1.5 | 1.70 | 4.32 | 3.12 | 10.78 | 18.43 | 7.43 | 3.04 |
+| 1.2 | 1 | 2.20 | 4.82 | 3.62 | 12.80 | 21.02 | 10.02 | 2.76 |
+
+The `0 mm` tape edge matches `#261` (`--felt-compression-sweep`), and the
+nominal `2 mm` felt edge matches `#228` foam ageing (`0`, `0.25`, `0.5`,
+`1 mm`) and `#424` tape tolerance (`0.8`, `0.9`, `1`, `1.1`, `1.2 mm`)
+single-point results. From the favourable reach end (`0 mm` tape, `2 mm`
+felt: `2.62 mm` flat, `1.42 mm` tilted, `11.00°` required swing) to the
+adverse end (`1.2 mm` tape, `1 mm` felt: `4.82 mm` flat, `3.62 mm` tilted,
+`21.02°` required swing), rest clearances increase by `+2.20 mm` (`+1.20 mm`
+from tape plus `+1.00 mm` from felt compression, exact linear stacking),
+while required swing increases by `+10.02°` — `+0.78°` more than the
+`9.24°` sum of the single-axis increases (`+5.07°` from `1.2 mm` tape alone
+and `+4.17°` from `1.0 mm` felt compression alone). At the nominal `1 mm`
+foam case (`#228` new foam + `#261` `1.0 mm` felt), the two `+1.00 mm`
+shifts stack to `+2.00 mm` rest clearance and `19.95°` required swing
+(`+8.95°`, `+0.61°` above the `8.34°` linear sum), and across the `#424`
+`0.8–1.2 mm` band with `2.0–1.0 mm` felt, required swing spans `14.29°–21.02°`
+(`+6.72°` combined vs `+1.77°` tape and `+4.64°` felt alone, `+0.31°`
+nonlinear stacking). Conversely, simultaneous ageing of bracket foam and arm
+felt acts in opposite directions: compressing 1.0 mm foam to 0.5 mm while
+compressing 2.0 mm felt to 1.5 mm cancels out at the same `+1.00 mm` net
+shift and `15.17°` required swing. Use `--tape-thicknesses MM,...`
+(nonnegative), `--felt-thicknesses MM,...` (nonnegative), and `--swing DEG`
+(past nominal first touch up to the nominal spoke angle) to evaluate other
+analysis inputs.
+
 ## Rest-angle seating error (Issue #247)
 
 The arm is rotated on the horn at servo rest while shaft offset, foam, print

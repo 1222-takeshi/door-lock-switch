@@ -13,6 +13,8 @@
   python3 tools/arm_sensitivity.py --tape-tolerance-sweep [--swing DEG]
       [--tape-thicknesses MM,...]
   python3 tools/arm_sensitivity.py --felt-compression-sweep [--swing DEG]
+  python3 tools/arm_sensitivity.py --thickness-stack-sweep [--swing DEG]
+      [--tape-thicknesses MM,...] [--felt-thicknesses MM,...]
   python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]
   python3 tools/arm_sensitivity.py --bracket-creep-sweep [--swing DEG]
       [--creep-months MONTHS,...] [--creep-drifts MM,...]
@@ -85,6 +87,12 @@ distinct from the #228 foam ageing axis), reporting single-point clearances,
 first touch, required swing, and the 27-row fixed-tape grid swing range and
 in-window fraction across the band.
 
+The combined thickness stack sweep pairs foam tape thickness (#228/#424) and
+remaining arm pad felt thickness (#261) at nominal arm and bracket geometry,
+reporting how the two thickness contributions stack on rest clearances, first
+touch, required swing and wall-directed force projection across their
+favourable and adverse ends.
+
 The wall plate protrusion sweep assumes the rocker follows the plate. In the
 nominal rocker frame, +1 mm of protrusion moves the whole servo assembly 1 mm
 toward the rocker, matching the geometry of a +1 mm shaft-offset delta.
@@ -151,6 +159,8 @@ DEFAULT_HORN_TWISTS = "0,1,2,3"
 DEFAULT_LAG_FRACTIONS = "0,0.10,0.25,0.50"
 DEFAULT_SEATING_FRACTIONS = "0,0.25,0.5,0.75,1"  # seating-cancellation fractions (0% to 100%), analysis inputs
 DEFAULT_TAPE_THICKNESSES = "0.8,0.9,1,1.1,1.2"  # mm adhesive tape thickness around nominal 1 mm foam case, analysis inputs
+DEFAULT_THICKNESS_STACK_TAPES = "0,0.25,0.5,0.8,0.9,1,1.1,1.2"  # mm foam tape (#228 ageing + #424 tolerance), analysis inputs
+DEFAULT_FELT_THICKNESSES = "2,1.5,1"  # mm remaining arm pad felt (#261 nominal and compressed), analysis inputs
 NOMINAL_TAPE_THICKNESS = 1.0  # mm nominal adhesive foam tape case (#424)
 SEATING_ERRORS = range(-3, 4)
 ASSUMED_SPLINE_TEETH = 25  # analysis input for the 9 g servo class
@@ -165,7 +175,8 @@ SOURCES = (("wall_bracket.scad", ("shaft_y",)),
 SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque-scales",
                     "--rest-angle-offsets", "--plate-offsets", "--rocker-stiffness-scales",
                     "--travel-scales", "--flex-deflections", "--horn-twists", "--lag-fractions",
-                    "--seating-fractions", "--tape-thicknesses", "--pivot-offsets",
+                    "--seating-fractions", "--tape-thicknesses", "--felt-thicknesses",
+                    "--pivot-offsets",
                     "--vertical-offsets", "--dome-heights", "--creep-months", "--creep-drifts",
                     "--radius-diffs", "--horn-tolerances", "--shaft-tilt-correlations")
 
@@ -302,6 +313,8 @@ def normalize_argv(argv):
             arg = f"--seating-error-sweep{separator}{value}"
         if option in ("--do", "--dom", "--dome", "--dome-"):
             arg = f"--dome-heights{separator}{value}"
+        if option in ("--fe", "--fel", "--felt", "--felt-"):
+            arg = f"--felt-compression-sweep{separator}{value}"
         if option == "--h":
             arg = f"--help{separator}{value}"
         if option == "--horn-t":
@@ -744,6 +757,137 @@ def print_felt_compression_sweep(nominal, swing):
     print("n/a means the face or target is unreachable in this geometry.\n")
     print_table(("felt (mm)", "effective pad radius (mm)", "rest flat (mm)", "rest tilted (mm)",
                  "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
+
+
+def print_thickness_stack_sweep(nominal, swing, tape_thicknesses, felt_thicknesses):
+    if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --thickness-stack-sweep")
+    if not isfinite(nominal["shaft_y"]):
+        raise ValueError("nominal shaft_y must be finite for --thickness-stack-sweep")
+    if not isfinite(nominal["pad_r"]) or nominal["pad_r"] < 0:
+        raise ValueError("nominal pad_r must be finite and >= 0 for --thickness-stack-sweep")
+    if not isfinite(nominal["felt"]) or nominal["felt"] < 0:
+        raise ValueError("nominal felt must be finite and >= 0 for --thickness-stack-sweep")
+    if not tape_thicknesses:
+        raise ValueError("--tape-thicknesses must not be empty for --thickness-stack-sweep")
+    if not felt_thicknesses:
+        raise ValueError("--felt-thicknesses must not be empty for --thickness-stack-sweep")
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if not isfinite(nominal_depth) or nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --thickness-stack-sweep")
+
+    tapes = []
+    for raw_tape in tape_thicknesses:
+        tape = 0.0 if raw_tape == 0 else raw_tape
+        if not isfinite(tape) or tape < 0:
+            raise ValueError(f"--tape-thicknesses value {raw_tape:g} must be finite and >= 0")
+        if not isfinite(nominal["shaft_y"] + tape):
+            raise ValueError(f"shaft_y overflows at tape thickness {tape:g}")
+        tapes.append(tape)
+
+    felts = []
+    for raw_felt in felt_thicknesses:
+        felt = 0.0 if raw_felt == 0 else raw_felt
+        if not isfinite(felt) or felt < 0:
+            raise ValueError(f"--felt-thicknesses value {raw_felt:g} must be finite and >= 0")
+        if not isfinite(nominal["pad_r"] + felt):
+            raise ValueError(f"effective pad radius overflows at felt thickness {felt:g}")
+        felts.append(felt)
+
+    grid = {}
+    table_rows = []
+    for tape in tapes:
+        for felt in felts:
+            net_shift = tape + (nominal["felt"] - felt)
+            if not isfinite(net_shift):
+                raise ValueError("combined tape and felt thicknesses overflow net shift")
+            varied = dict(nominal, felt=felt)
+            row, = sweep_rows(varied, target_y, (0.0,), (tape,), (0.0,), (1.0,))
+            if not (isfinite(row["rest_flat"]) and isfinite(row["rest_tilt"])):
+                raise ValueError("combined tape and felt thicknesses overflow rest clearance")
+            grid[(tape, felt)] = row
+            req_swing = row["req_swing"]
+            swing_delta = req_swing - swing if req_swing is not None else None
+            table_rows.append((
+                f"{tape:g}",
+                f"{felt:g}",
+                *map(_fmt_num, (
+                    net_shift,
+                    row["rest_flat"],
+                    row["rest_tilt"],
+                    row["touch_swing"],
+                    req_swing,
+                    swing_delta,
+                    row["wall_force"],
+                )),
+            ))
+
+    fav_tape, adv_tape = min(tapes), max(tapes)
+    fav_felt, adv_felt = max(felts), min(felts)
+    r_fav = grid[(fav_tape, fav_felt)]
+    r_tape = grid[(adv_tape, fav_felt)]
+    r_felt = grid[(fav_tape, adv_felt)]
+    r_adv = grid[(adv_tape, adv_felt)]
+    tape_clr_delta = r_tape["rest_flat"] - r_fav["rest_flat"]
+    felt_clr_delta = r_felt["rest_flat"] - r_fav["rest_flat"]
+    comb_clr_delta = r_adv["rest_flat"] - r_fav["rest_flat"]
+    if not (isfinite(tape_clr_delta) and isfinite(felt_clr_delta) and isfinite(comb_clr_delta)):
+        raise ValueError("endpoint clearance difference overflows")
+    req_fav, req_tape = r_fav["req_swing"], r_tape["req_swing"]
+    req_felt, req_adv = r_felt["req_swing"], r_adv["req_swing"]
+    tape_req_delta = req_tape - req_fav if req_tape is not None and req_fav is not None else None
+    felt_req_delta = req_felt - req_fav if req_felt is not None and req_fav is not None else None
+    comb_req_delta = req_adv - req_fav if req_adv is not None and req_fav is not None else None
+    linear_req_sum = (tape_req_delta + felt_req_delta
+                      if tape_req_delta is not None and felt_req_delta is not None else None)
+    nonlinear_excess = (comb_req_delta - linear_req_sum
+                        if comb_req_delta is not None and linear_req_sum is not None else None)
+
+    print("Combined foam tape and pad felt thickness sensitivity at nominal arm geometry "
+          "(descriptive analysis).")
+    print("Tape and felt thicknesses are stated analysis inputs, not measurements.")
+    print(f"Nominal CAD configuration (0 mm tape, {nominal['felt']:g} mm felt): "
+          f"shaft_y {nominal['shaft_y']:g} mm, spoke_angle {nominal['spoke_angle']:g} deg, "
+          f"pad_radius {nominal['pad_radius']:g} mm, pad_r {nominal['pad_r']:g} mm.")
+    print("Foam tape under the bracket shifts shaft_y away from the wall by +tape (#228/#424); "
+          f"pad felt compression reduces effective pad radius (pad_r + felt) by "
+          f"{nominal['felt']:g} - felt (#261), also shifting the pad surface away from the wall.")
+    print("In the combined model, both thickness changes add linearly to net clearance shift "
+          f"(net shift = tape + ({nominal['felt']:g} - felt)), while required swing grows "
+          "super-linearly as spoke angle phi decreases toward zero.")
+    print(f"First touch is at the out-tilted half. Required swing targets {nominal_depth:.2f} mm "
+          f"of press depth into the out-tilted half (nominal 0 mm tape, {nominal['felt']:g} mm felt "
+          f"depth at {swing:g} deg swing). Swing delta is relative to {swing:g} deg.")
+    print(f"At 0 mm tape the rows match --felt-compression-sweep (#261); at {nominal['felt']:g} mm "
+          "felt the rows match #228 foam ageing (0, 0.25, 0.5, 1 mm) and #424 tape tolerance "
+          "(0.8, 0.9, 1, 1.1, 1.2 mm) single-point results.")
+    print("Wall force is the wall-directed projection of the tangential pad force (T/R * sin phi) "
+          f"at the required swing and nominal torque ({TORQUE_KG_CM:g} kg cm), "
+          "not the contact normal force.")
+    print(f"At nominal torque (scale 1), {discrepancy_note(nominal)}")
+    print("Negative rest clearance or negative swing means the pad is already past that face or "
+          "target at rest. n/a means the face or target is unreachable in this geometry.\n")
+    print_table((
+        "tape (mm)", "felt (mm)", "net shift (mm)", "rest flat (mm)", "rest tilted (mm)",
+        "first touch (deg)", "required swing (deg)", "swing delta (deg)", "wall force (N)",
+    ), table_rows)
+    print("\nEndpoint stacking summary (favourable to adverse reach ends of the evaluated inputs):")
+    print(f"  Favourable end (tape {fav_tape:g} mm, felt {fav_felt:g} mm): "
+          f"rest flat {_fmt_num(r_fav['rest_flat'])} mm, "
+          f"rest tilted {_fmt_num(r_fav['rest_tilt'])} mm, "
+          f"required swing {_fmt_num(req_fav)} deg.")
+    print(f"  Adverse end (tape {adv_tape:g} mm, felt {adv_felt:g} mm): "
+          f"rest flat {_fmt_num(r_adv['rest_flat'])} mm, "
+          f"rest tilted {_fmt_num(r_adv['rest_tilt'])} mm, "
+          f"required swing {_fmt_num(req_adv)} deg.")
+    print(f"  Rest clearance stacking: tape {_fmt_num(tape_clr_delta)} mm + "
+          f"felt {_fmt_num(felt_clr_delta)} mm = combined {_fmt_num(comb_clr_delta)} mm "
+          "(exact linear sum on both flat and out-tilted clearances).")
+    print(f"  Required swing stacking: tape {_fmt_num(tape_req_delta)} deg + "
+          f"felt {_fmt_num(felt_req_delta)} deg = linear sum {_fmt_num(linear_req_sum)} deg "
+          f"vs combined {_fmt_num(comb_req_delta)} deg "
+          f"(nonlinear stacking {_fmt_num(nonlinear_excess)} deg).")
 
 
 def print_plate_protrusion_sweep(nominal, swing, plate_offsets):
@@ -1689,12 +1833,18 @@ def main(argv=None):
     parser.add_argument("--tape-tolerance-sweep", action="store_true",
                         help="compare required swing and 27-row grid in-window fraction across stated adhesive tape thicknesses around the nominal 1 mm foam case")
     parser.add_argument("--tape-thicknesses", default=None,
-                        help="comma-separated adhesive tape thickness analysis inputs around the nominal 1 mm foam case, "
-                             f"mm >= 0 (default {DEFAULT_TAPE_THICKNESSES})")
+                        help="comma-separated adhesive tape thickness analysis inputs, mm >= 0 "
+                             f"(default {DEFAULT_TAPE_THICKNESSES} for --tape-tolerance-sweep and "
+                             f"--monte-carlo, {DEFAULT_THICKNESS_STACK_TAPES} for --thickness-stack-sweep)")
     parser.add_argument("--inverse-tuning", action="store_true",
                         help="list integer swing settings with both bench tuning margins non-negative")
     parser.add_argument("--felt-compression-sweep", action="store_true",
                         help="compare nominal and compressed arm pad felt at nominal geometry")
+    parser.add_argument("--thickness-stack-sweep", action="store_true",
+                        help="compare combined foam tape thickness (#228/#424) and arm pad felt compression (#261) at nominal geometry")
+    parser.add_argument("--felt-thicknesses", default=None,
+                        help="comma-separated remaining arm pad felt thickness analysis inputs, mm >= 0 "
+                             f"(default {DEFAULT_FELT_THICKNESSES})")
     parser.add_argument("--spline-offset-sweep", action="store_true",
                         help="compare one-tooth horn seating offsets across the shaft-offset axis")
     parser.add_argument("--shaft-offsets", default=None,
@@ -1867,8 +2017,21 @@ def main(argv=None):
         if name not in ("tape_tolerance_sweep", "swing", "tape_thicknesses")
     ):
         parser.exit(2, "INVALID: --tape-tolerance-sweep is a standalone study mode\n")
-    if args.tape_thicknesses is not None and not (args.tape_tolerance_sweep or args.monte_carlo):
-        parser.exit(2, "INVALID: --tape-thicknesses requires --tape-tolerance-sweep or --monte-carlo\n")
+    if args.thickness_stack_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("thickness_stack_sweep", "swing", "tape_thicknesses", "felt_thicknesses")
+    ):
+        parser.exit(2, "INVALID: --thickness-stack-sweep is a standalone study mode\n")
+    if args.felt_thicknesses is not None and not args.thickness_stack_sweep:
+        parser.exit(2, "INVALID: --felt-thicknesses requires --thickness-stack-sweep\n")
+    if args.tape_thicknesses is not None and not (
+        args.tape_tolerance_sweep or args.monte_carlo or args.thickness_stack_sweep
+    ):
+        parser.exit(
+            2,
+            "INVALID: --tape-thicknesses requires --tape-tolerance-sweep, "
+            "--thickness-stack-sweep or --monte-carlo\n",
+        )
 
     sweep_only_opts_given = any(getattr(args, name) is not None
                                 for name in ("foam_tapes", "print_tols", "rest_angle_offsets"))
@@ -2008,7 +2171,7 @@ def main(argv=None):
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.horn_flex_sweep or args.command_lag_sweep
             or args.rocker_pivot_offset_sweep or args.vertical_offset_sweep
-            or args.dome_vertical_sweep) and swing > nominal["spoke_angle"]:
+            or args.dome_vertical_sweep or args.thickness_stack_sweep) and swing > nominal["spoke_angle"]:
         parser.exit(2, f"INVALID: --swing {args.swing!r} exceeds nominal spoke_angle {nominal['spoke_angle']:g} deg\n")
     if args.bracket_creep_sweep:
         months = parse_number_list(
@@ -2200,6 +2363,22 @@ def main(argv=None):
         return 0
     if args.felt_compression_sweep:
         print_felt_compression_sweep(nominal, swing)
+        return 0
+    if args.thickness_stack_sweep:
+        tape_thicknesses = parse_number_list(
+            (DEFAULT_THICKNESS_STACK_TAPES if args.tape_thicknesses is None
+             else args.tape_thicknesses),
+            "--tape-thicknesses", parser, allow_negative=False,
+        )
+        felt_thicknesses = parse_number_list(
+            (DEFAULT_FELT_THICKNESSES if args.felt_thicknesses is None
+             else args.felt_thicknesses),
+            "--felt-thicknesses", parser, allow_negative=False,
+        )
+        try:
+            print_thickness_stack_sweep(nominal, swing, tape_thicknesses, felt_thicknesses)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
         return 0
     if args.seating_error_sweep:
         try:
