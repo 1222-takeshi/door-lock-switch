@@ -190,9 +190,10 @@ python3 tools/battery_lifecycle.py \
 The crossover summary sweeps 0–100 light presses per day (step 1) with all
 other inputs held identical and reports, at each temperature, the press-count
 ranges where each pack has the longer days-to-Replace, any equal press counts,
-and the crossover press count if one exists in range. With the example
-self-discharge (0.25% / 1.25% per month), temperature derating (20% / 5% and
-10% / 3%) and 0.2 mA sleep current above, Alkaline AA x4 is longer across
+and the crossover press count if one exists in range. In the example that
+compares 0.2 mA and 0.5 mA without a temperature filter, the 0.2 mA rows use
+self-discharge of 0.25% / 1.25% per month and temperature derating of
+20% / 5% and 10% / 3%. Alkaline AA x4 is longer across
 0–100 presses/day at Nominal and Summer; at Winter (0 °C), Alkaline AA x4 is
 longer across 0–5 presses/day, both packs are equal across 6–9 presses/day,
 and NiMH AA x5 is longer across 10–100 presses/day (crossover at 10).
