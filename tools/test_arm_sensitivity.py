@@ -556,6 +556,44 @@ class ArmSensitivityTest(unittest.TestCase):
             ["2.76", "10.45", "12.97", "15.58", "25.87"],
         ])
 
+    def test_monte_carlo_rest_trim_mitigation_preserves_existing_and_is_reproducible(self):
+        plain = run("--monte-carlo")
+        out = run("--monte-carlo", "--rest-trim-mitigation")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith(plain.stdout))
+        self.assertEqual(run("--monte-carlo", "--rest-trim-mitigation").stdout, out.stdout)
+        view = out.stdout[len(plain.stdout):]
+        self.assertIn("Rest-angle trim mitigation Monte Carlo reach", view)
+        self.assertIn("range -3 to 3 deg", view)
+        self.assertIn("Inside the 11-15 deg tuning window: 2856/10000 draws (28.56%)", view)
+        self.assertIn("Inside the 11-15 deg tuning window: 3655/10000 draws (36.55%)", view)
+        self.assertEqual(parse_sweep_table(view), [
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["-0.10", "11.75", "15.15", "18.76", "38.12"],
+            ["Min", "Q1", "Median", "Q3", "Max"],
+            ["0.70", "10.14", "12.96", "15.84", "26.13"],
+        ])
+
+    def test_monte_carlo_rest_trim_mitigation_zero_range_reproduces_existing(self):
+        out = run("--monte-carlo", "--rest-trim-mitigation", "--rest-trims", "0,-0")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        view = out.stdout.split("Rest-angle trim mitigation", 1)[1]
+        self.assertIn("Inside the 11-15 deg tuning window: 3035/10000 draws (30.35%)", view)
+        self.assertIn("3973/10000 draws (39.73%)", view)
+
+    def test_monte_carlo_rest_trim_mitigation_rejects_invalid_inputs(self):
+        for args in (
+            ("--rest-trim-mitigation",),
+            ("--monte-carlo", "--rest-trims", "1"),
+            ("--monte-carlo", "--rest-trim-mitigation", "--rest-trims", "95,0"),
+            ("--monte-carlo", "--rest-trim-mitigation", "--rest-trims", "nan"),
+            ("--monte-carlo", "--rest-trim-mitigation", "--swing", "12"),
+        ):
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+
     def test_monte_carlo_correlated_draws_reproduces_zero_and_preserves_baseline(self):
         independent = run("--monte-carlo")
         correlated = run("--monte-carlo", "--correlated-draws")

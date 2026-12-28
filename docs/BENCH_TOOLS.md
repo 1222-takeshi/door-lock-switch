@@ -298,6 +298,16 @@ tolerance displacement are removed at the bracket center, while felt
 compression, pad tilt, plate protrusion, rest-angle error and horn length
 tolerance still contribute to required swing.
 
+Add `--rest-trim-mitigation` (optionally with `--rest-trims DEG,...`, default
+`-3` to `3` deg; the minimum and maximum set the range) to `--monte-carlo` to
+append a rest-angle trim mitigation view. A deliberate servo rest-angle trim
+(the trim axis from `--rest-trim-sweep`) is drawn uniformly within the range
+and added to the upper rest-angle error, and the view reports the in-window
+fraction and required-swing distribution both unmitigated and with `#216`
+seating cancellation. The trim draw is taken after the seed 351 base draws, so
+the existing outputs are unchanged, and a `0` to `0` range reproduces them
+exactly. The range is a descriptive analysis input, not a recommended setting.
+
 See the [U6 bench study results in the session runbook](SESSION_RUNBOOK.md#bench-study-results)
 for a summary of the extended Monte Carlo results.
 
