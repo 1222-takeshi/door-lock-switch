@@ -662,6 +662,47 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 2)
                 self.assertIn("INVALID", out.stderr)
 
+    def test_monte_carlo_delta_fractions_preserve_existing_and_match_summary(self):
+        plain = run("--monte-carlo")
+        out = run("--monte-carlo", "--mc-delta-fractions")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(out.stdout.startswith(plain.stdout))
+        self.assertEqual(run("--monte-carlo", "--mc-delta-fractions").stdout, out.stdout)
+        view = out.stdout[len(plain.stdout):]
+        self.assertIn("Tuning delta coverage Monte Carlo", view)
+        rows = [r for r in parse_sweep_table(view) if r[0] in ("11", "12", "13", "14", "15")]
+        self.assertEqual([r[0] for r in rows], ["11", "12", "13", "14", "15"])
+        self.assertEqual(rows[0][1:], ["1887/10000 (18.87%)", "3006/10000 (30.06%)"])
+        self.assertEqual(rows[4][1:], ["4922/10000 (49.22%)", "6979/10000 (69.79%)"])
+        for col in (1, 2):
+            counts = [int(r[col].split("/")[0]) for r in rows]
+            self.assertEqual(counts, sorted(counts))
+
+    def test_monte_carlo_delta_fractions_consistent_with_quartiles(self):
+        module = load_module()
+        swings = [None, 1.0, 5.0, 11.0, 12.5, 14.0, 15.0, 15.5, 20.0, 30.0]
+        self.assertEqual(module.delta_coverage(swings), [3, 3, 4, 5, 6])
+        self.assertEqual(module.delta_coverage([11.0 + 1e-12, None]), [1, 1, 1, 1, 1])
+        out = run("--monte-carlo", "--mc-delta-fractions").stdout
+        stat_rows = [r for r in parse_sweep_table(out) if len(r) == 5 and r[0].replace(".", "").isdigit()]
+        cover = {r[0]: r[1:] for r in parse_sweep_table(out) if len(r) == 3 and r[0] in ("11", "12", "13", "14", "15")}
+        for (min_, q1, median, q3, max_), col in zip(stat_rows[:2], (0, 1)):
+            for delta, cells in cover.items():
+                frac = int(cells[col].split("/")[0]) / 10000
+                if float(delta) < float(q1):
+                    self.assertLess(frac, 0.25 + 1e-9)
+                if float(delta) < float(median):
+                    self.assertLess(frac, 0.5)
+                if float(delta) > float(median):
+                    self.assertGreater(frac, 0.5 - 0.02)
+                if float(delta) < float(q3):
+                    self.assertLess(frac, 0.75)
+
+    def test_monte_carlo_delta_fractions_requires_monte_carlo(self):
+        out = run("--mc-delta-fractions")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("INVALID", out.stderr)
+
     def test_monte_carlo_correlated_draws_reproduces_zero_and_preserves_baseline(self):
         independent = run("--monte-carlo")
         correlated = run("--monte-carlo", "--correlated-draws")
