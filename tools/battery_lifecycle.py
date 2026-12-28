@@ -2162,6 +2162,9 @@ def main(argv=None):
                         help="stated sleep current in mA (>= 0, repeatable) to also compare both profiles "
                              "under --profile-compare; omitting or matching only the report's sleep current "
                              "keeps the default comparison output unchanged")
+    # Preserve the prefix accepted before --compare-start-charge-pct was added.
+    parser.add_argument("--compare-s", dest="compare_sleep_ma", action="append",
+                        default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--compare-temperature", choices=("nominal", "winter", "summer"),
                         action="append", default=[], metavar="TEMP",
                         help="stated temperature regime (nominal, winter, summer; repeatable) to compare "

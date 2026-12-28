@@ -1998,6 +1998,19 @@ int main() {
                         scenarios, self.constants, profiles, derating, compare_usage_patterns=(bad,),
                     )
 
+    def test_cli_profile_compare_start_charge_preserves_sleep_abbreviation(self):
+        args = (
+            "--profile-compare", "--compare-sleep-ma", "0.5",
+            "--compare-temperature", "winter", "--compare-usage-pattern", "moderate",
+            "--compare-start-charge-pct", "90",
+        )
+        full = run_cli(*args, "--compare-sleep-ma", "0.2")
+        abbreviated = run_cli(*args, "--compare-s=0.2")
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertEqual(abbreviated.returncode, 0, abbreviated.stderr)
+        self.assertEqual(abbreviated.stdout, full.stdout)
+        self.assertEqual(abbreviated.stderr, full.stderr)
+
     def test_cli_profile_compare_start_charge_default_and_without_flag_reproduce_existing_outputs(self):
         # Stating only 100% reproduces the default comparison output byte-identically across
         # standalone, combined compare flags, and existing --start-charge-pct.
