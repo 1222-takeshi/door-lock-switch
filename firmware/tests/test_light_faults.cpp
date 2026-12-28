@@ -1085,6 +1085,228 @@ void testTimerWakeThenManualToggleThenLightPress() {
   }
 }
 
+void testTwoTimerWakesWithManualToggleBetween() {
+  // Builds on #236/#339 for two consecutive timer wakes with a manual toggle
+  // between them and no button presses:
+  //   - Each timer wake charges MAH_PER_TIMER_WAKE before ADC sampling and
+  //     estimation, then skips lock actuation on the open door without
+  //     touching the light servo or g_lightNextUpper.
+  //   - The manual toggle between the two timer wakes moves only the physical
+  //     rocker (no wake, no charge, g_lightNextUpper untouched).
+  //   - The second timer wake adds the second MAH_PER_TIMER_WAKE in order and
+  //     still leaves g_lightNextUpper untouched.
+  //   - The next light press after the sequence re-converges per UC1
+  //     (docs/LIGHT_SWITCH.md): if desynced, the first press misses without
+  //     moving the rocker while advancing g_lightNextUpper and charging
+  //     MAH_PER_LIGHT_PUSH, and the second press toggles; if the manual toggle
+  //     aligned the rocker with the pending side, the first press toggles.
+
+  // Part 1: zero button presses before or between the two timer wakes (fresh
+  // cold boot, g_lightNextUpper == powerOnNextUpper == true), covering both
+  // initial physical rocker positions.
+  for (const bool upperAlreadyIn : {false, true}) {
+    resetFixture();
+    assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+    rockerUpperIn = upperAlreadyIn;
+    g_lockCycleCount = 7;
+    // Seed prior use so the hybrid estimate is strictly charge-limited at the
+    // fixture rest voltage.
+    const float chargeBefore = activeProfile().capacityMah / 4.0f;
+    g_consumedMah = chargeBefore;
+    runWake();
+    const float bootPct = g_lastBatteryPct;
+    const uint32_t bootAfterCold = g_bootCount;
+    assert(g_consumedMah == chargeBefore);
+    assert(bootPct ==
+           battery::percentFromConsumedMah(activeProfile(), chargeBefore));
+    assert(batteryLevel(bootPct) == battery::Level::Ok);
+    assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+    assert(rockerUpperIn == upperAlreadyIn && rockerChanges == 0);
+    assertNoNetworkCalls();
+
+    // Wake 1: first timer wake (no prior button presses).
+    const float expectedChargeAfterTimer1 = chargeBefore + MAH_PER_TIMER_WAKE;
+    const float expectedPctAfterTimer1 = battery::percentFromConsumedMah(
+        activeProfile(), expectedChargeAfterTimer1);
+    assert(expectedPctAfterTimer1 < bootPct);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_bootCount == bootAfterCold + 1);
+    assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterTimer1);
+    assert(wakeTrace.chargeAtDoorSensorRead == expectedChargeAfterTimer1);
+    assert(g_consumedMah == expectedChargeAfterTimer1);
+    assert(g_lastBatteryPct == expectedPctAfterTimer1);
+    assert(g_lightNextUpper);
+    assert(rockerUpperIn == upperAlreadyIn && rockerChanges == 0);
+    assert(g_lockCycleCount == 7);
+    assertNoNetworkCalls();
+
+    // Manual toggle between the two timer wakes: no wake, no charge, and
+    // g_lightNextUpper stays untouched.
+    const int adcAfterTimer1 = adcReads;
+    toggleRockerByHand();
+    assert(rockerUpperIn == !upperAlreadyIn && rockerChanges == 1u);
+    assert(g_bootCount == bootAfterCold + 1);
+    assert(adcReads == adcAfterTimer1);
+    assert(wakeCause == 0 && wakeExt1Status == 0);
+    assert(g_consumedMah == expectedChargeAfterTimer1);
+    assert(g_lastBatteryPct == expectedPctAfterTimer1);
+    assert(g_lightNextUpper);
+    assert((g_lightNextUpper == rockerUpperIn) == !upperAlreadyIn);
+
+    // Wake 2: second consecutive timer wake (still no button presses).
+    const float expectedChargeAfterTimer2 =
+        expectedChargeAfterTimer1 + MAH_PER_TIMER_WAKE;
+    const float expectedPctAfterTimer2 = battery::percentFromConsumedMah(
+        activeProfile(), expectedChargeAfterTimer2);
+    assert(expectedPctAfterTimer2 < expectedPctAfterTimer1);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_bootCount == bootAfterCold + 2);
+    assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterTimer2);
+    assert(wakeTrace.chargeAtDoorSensorRead == expectedChargeAfterTimer2);
+    assert(g_consumedMah == expectedChargeAfterTimer2);
+    assert(g_lastBatteryPct == expectedPctAfterTimer2);
+    assert(g_lightNextUpper);
+    assert(rockerUpperIn == !upperAlreadyIn && rockerChanges == 1u);
+    assert(g_lockCycleCount == 7);
+    assertNoNetworkCalls();
+
+    // Next press after the sequence: if upperAlreadyIn was false, the manual
+    // toggle put upper in, so this first press misses and flips pending to
+    // lower; if upperAlreadyIn was true, the manual toggle put lower in, so
+    // this first press toggles immediately.
+    tapLightButton(upperAlreadyIn);
+    const float expectedChargeAfterPress1 =
+        expectedChargeAfterTimer2 + MAH_PER_LIGHT_PUSH;
+    assert(g_bootCount == bootAfterCold + 3);
+    assert(rockerUpperIn && rockerChanges == (upperAlreadyIn ? 2u : 1u));
+    assert(!g_lightNextUpper && g_lightNextUpper == !rockerUpperIn);
+    assert(g_consumedMah == expectedChargeAfterPress1);
+    assert(g_lastBatteryPct == expectedPctAfterTimer2);
+    assertNoNetworkCalls();
+
+    // Following press always toggles on the lower side, confirming convergence.
+    tapLightButton(true);
+    const float expectedChargeAfterPress2 =
+        expectedChargeAfterPress1 + MAH_PER_LIGHT_PUSH;
+    assert(g_bootCount == bootAfterCold + 4);
+    assert(!rockerUpperIn && rockerChanges == (upperAlreadyIn ? 3u : 2u));
+    assert(g_lightNextUpper && g_lightNextUpper == !rockerUpperIn);
+    assert(g_consumedMah == expectedChargeAfterPress2);
+    assert(g_lastBatteryPct == expectedPctAfterTimer2);
+    assertNoNetworkCalls();
+
+    // Follow-up timer wake integrates both timer wakes and both light pushes.
+    const float expectedChargeAfterTimer3 =
+        expectedChargeAfterPress2 + MAH_PER_TIMER_WAKE;
+    const float expectedPctAfterTimer3 = battery::percentFromConsumedMah(
+        activeProfile(), expectedChargeAfterTimer3);
+    assert(expectedPctAfterTimer3 < expectedPctAfterTimer2);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_bootCount == bootAfterCold + 5);
+    assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterTimer3);
+    assert(g_consumedMah == expectedChargeAfterTimer3);
+    assert(g_lastBatteryPct == expectedPctAfterTimer3);
+    assert(g_lightNextUpper && !rockerUpperIn);
+    assert(g_lockCycleCount == 7);
+    assertNoNetworkCalls();
+  }
+
+  // Part 2: both synced RTC phases (lower pending and upper pending) before
+  // the two-timer-wake + manual-toggle window, mirroring #339. No button
+  // presses happen during the window itself.
+  for (const bool lastPressUpper : {true, false}) {
+    resetFixture();
+    assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+    g_lockCycleCount = 7;
+    g_consumedMah = activeProfile().capacityMah / 4.0f;
+    runWake();
+    tapLightButton(true);  // Upper -> lower pending.
+    if (!lastPressUpper) tapLightButton(true);  // Lower -> upper pending.
+
+    const float chargeBeforeWindow = g_consumedMah;
+    const float pctBeforeWindow = g_lastBatteryPct;
+    const bool pendingBeforeWindow = g_lightNextUpper;
+    const unsigned changesBeforeWindow = rockerChanges;
+    const uint32_t bootBeforeWindow = g_bootCount;
+    assert(rockerUpperIn == lastPressUpper && pendingBeforeWindow == !lastPressUpper);
+
+    // Wake 1: first timer wake.
+    const float expectedChargeAfterTimer1 =
+        chargeBeforeWindow + MAH_PER_TIMER_WAKE;
+    const float expectedPctAfterTimer1 = battery::percentFromConsumedMah(
+        activeProfile(), expectedChargeAfterTimer1);
+    assert(expectedPctAfterTimer1 < pctBeforeWindow);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_bootCount == bootBeforeWindow + 1);
+    assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterTimer1);
+    assert(g_consumedMah == expectedChargeAfterTimer1);
+    assert(g_lastBatteryPct == expectedPctAfterTimer1);
+    assert(g_lightNextUpper == pendingBeforeWindow);
+    assert(rockerUpperIn == lastPressUpper &&
+           rockerChanges == changesBeforeWindow);
+
+    // Manual toggle between the two consecutive timer wakes desyncs the rocker
+    // while leaving g_lightNextUpper untouched.
+    toggleRockerByHand();
+    assert(rockerUpperIn == !lastPressUpper &&
+           rockerChanges == changesBeforeWindow + 1u);
+    assert(g_bootCount == bootBeforeWindow + 1);
+    assert(wakeCause == 0 && wakeExt1Status == 0);
+    assert(g_consumedMah == expectedChargeAfterTimer1);
+    assert(g_lastBatteryPct == expectedPctAfterTimer1);
+    assert(g_lightNextUpper == pendingBeforeWindow &&
+           g_lightNextUpper == rockerUpperIn);
+
+    // Wake 2: second consecutive timer wake, still no button presses.
+    const float expectedChargeAfterTimer2 =
+        expectedChargeAfterTimer1 + MAH_PER_TIMER_WAKE;
+    const float expectedPctAfterTimer2 = battery::percentFromConsumedMah(
+        activeProfile(), expectedChargeAfterTimer2);
+    assert(expectedPctAfterTimer2 < expectedPctAfterTimer1);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_bootCount == bootBeforeWindow + 2);
+    assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterTimer2);
+    assert(g_consumedMah == expectedChargeAfterTimer2);
+    assert(g_lastBatteryPct == expectedPctAfterTimer2);
+    assert(g_lightNextUpper == pendingBeforeWindow);
+    assert(rockerUpperIn == !lastPressUpper &&
+           rockerChanges == changesBeforeWindow + 1u);
+
+    // Next press misses on the already-in half and flips pending; following
+    // press toggles the rocker back in sync.
+    tapLightButton(false);
+    const float expectedChargeAfterMiss =
+        expectedChargeAfterTimer2 + MAH_PER_LIGHT_PUSH;
+    assert(rockerUpperIn == !lastPressUpper &&
+           rockerChanges == changesBeforeWindow + 1u);
+    assert(g_lightNextUpper == !pendingBeforeWindow &&
+           g_lightNextUpper == !rockerUpperIn);
+    assert(g_consumedMah == expectedChargeAfterMiss);
+    assert(g_lastBatteryPct == expectedPctAfterTimer2);
+
+    tapLightButton(true);
+    const float expectedChargeAfterToggle =
+        expectedChargeAfterMiss + MAH_PER_LIGHT_PUSH;
+    assert(rockerUpperIn == lastPressUpper &&
+           rockerChanges == changesBeforeWindow + 2u);
+    assert(g_lightNextUpper == pendingBeforeWindow &&
+           g_lightNextUpper == !rockerUpperIn);
+    assert(g_consumedMah == expectedChargeAfterToggle);
+    assert(g_lastBatteryPct == expectedPctAfterTimer2);
+
+    // Follow-up timer wake reflects all accumulated charges.
+    const float expectedChargeAfterTimer3 =
+        expectedChargeAfterToggle + MAH_PER_TIMER_WAKE;
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assert(g_consumedMah == expectedChargeAfterTimer3);
+    assert(g_lastBatteryPct < expectedPctAfterTimer2);
+    assert(g_lockCycleCount == 7);
+    assertNoNetworkCalls();
+  }
+}
+
 void runLockShortPressWake(uint32_t releaseAfterMs) {
   assert(digitalRead(PIN_DOOR_SENSOR) == LOW);
   assert(digitalRead(PIN_LOCK_STATE) == HIGH);
@@ -3209,6 +3431,113 @@ void testLightPressDoorClosesMidStrokeCrossing(
   assert(g_lastBatteryPct == pctAfterWake2);
   assertNoNetworkCalls();
 }
+
+void testTwoTimerWakesWithManualToggleCrossing(
+    float chargeBefore, battery::Level levelBefore,
+    battery::Level levelAfterWake1, battery::Level levelAfterWake2,
+    bool wake1Connects, bool wake2Connects) {
+  // Configured-notify threshold crossing across two consecutive timer wakes
+  // with a manual toggle between them and no button presses:
+  //   - Neither single timer charge alone crosses into levelAfterWake2; the
+  //     cumulative charges from Wake 1 and Wake 2 cross on Wake 2.
+  //   - The manual toggle between wakes leaves g_lightNextUpper untouched.
+  //   - After Wake 2 notifies (charging MAH_PER_NOTIFY only when connected),
+  //     the next light press misses on the already-in upper half without
+  //     notifying, flips g_lightNextUpper to lower, and the following press
+  //     toggles cleanly.
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  g_lockCycleCount = 7;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+  assert(batteryLevel(pctBefore) == levelBefore);
+  assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+  assert(!rockerUpperIn && rockerChanges == 0);
+  assertNoNetworkCalls();
+
+  // Wake 1: first timer wake (Ok stays silent; Low notifies).
+  const uint32_t bootAfterCold = g_bootCount;
+  float expectedChargeAfterWake1 = chargeBefore + MAH_PER_TIMER_WAKE;
+  if (levelAfterWake1 == battery::Level::Ok) {
+    assert(!wake1Connects);
+    runBatteryTimerWake(fixtureRestVolts(), battery::Level::Ok);
+    assertNoNetworkCalls();
+  } else {
+    runTimerWakeWithNotification(levelAfterWake1, wake1Connects, wake1Connects,
+                                 wake1Connects ? 200 : 0);
+    if (wake1Connects) {
+      assertSuccessfulNotification();
+      expectedChargeAfterWake1 += MAH_PER_NOTIFY;
+    } else {
+      assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+      assert(network.beginCalls == 1);
+      assert(network.disconnectCalls == 0 && network.postCalls == 0);
+    }
+  }
+  const float pctAfterWake1 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeTrace.chargeAtFirstAdc == chargeBefore + MAH_PER_TIMER_WAKE);
+  assert(g_consumedMah == expectedChargeAfterWake1);
+  assert(pctAfterWake1 < pctBefore &&
+         batteryLevel(pctAfterWake1) == levelAfterWake1);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+  assert(g_lockCycleCount == 7);
+
+  // Manual toggle between the two consecutive timer wakes.
+  network = StubNetwork();
+  toggleRockerByHand();
+  assert(rockerUpperIn && rockerChanges == 1u);
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_consumedMah == expectedChargeAfterWake1);
+  assert(g_lastBatteryPct == pctAfterWake1);
+  assert(g_lightNextUpper && g_lightNextUpper == rockerUpperIn);
+
+  // Wake 2: second consecutive timer wake crosses into levelAfterWake2.
+  const float expectedChargeBeforeWake2Notify =
+      expectedChargeAfterWake1 + MAH_PER_TIMER_WAKE;
+  float expectedChargeAfterWake2 = expectedChargeBeforeWake2Notify;
+  runTimerWakeWithNotification(levelAfterWake2, wake2Connects, wake2Connects,
+                               wake2Connects ? 200 : 0);
+  if (wake2Connects) {
+    assertSuccessfulNotification();
+    expectedChargeAfterWake2 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+  const float pctAfterWake2 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(wakeTrace.chargeAtFirstAdc == expectedChargeBeforeWake2Notify);
+  assert(g_consumedMah == expectedChargeAfterWake2);
+  assert(pctAfterWake2 < pctAfterWake1 &&
+         batteryLevel(pctAfterWake2) == levelAfterWake2);
+  assert(g_lightNextUpper && rockerUpperIn && rockerChanges == 1u);
+  assert(g_lockCycleCount == 7);
+
+  // Re-converging light presses after the sequence: miss on upper, then toggle
+  // on lower, without triggering ADC or unexpected Wi-Fi calls.
+  network = StubNetwork();
+  tapLightButton(false);
+  const float expectedChargeAfterMiss =
+      expectedChargeAfterWake2 + MAH_PER_LIGHT_PUSH;
+  assert(rockerUpperIn && rockerChanges == 1u && !g_lightNextUpper);
+  assert(g_consumedMah == expectedChargeAfterMiss);
+  assert(g_lastBatteryPct == pctAfterWake2);
+  assertNoNetworkCalls();
+
+  tapLightButton(true);
+  assert(!rockerUpperIn && rockerChanges == 2u && g_lightNextUpper);
+  assert(g_consumedMah == expectedChargeAfterMiss + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAfterWake2);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+}
 #else
 void testLockShortPressWithDoorOpenThenTimerWakeCrossingDisabled(
     float chargeBefore, battery::Level levelBefore,
@@ -3437,6 +3766,79 @@ void testLightPressDoorClosesMidStrokeCrossingDisabled(
   assert(g_lastBatteryPct == pctAfterWake2);
   assertNoNetworkCalls();
 }
+
+void testTwoTimerWakesWithManualToggleCrossingDisabled(
+    float chargeBefore, battery::Level levelBefore,
+    battery::Level levelAfterWake1, battery::Level levelAfterWake2) {
+  // Default-config counterpart of testTwoTimerWakesWithManualToggleCrossing():
+  // both consecutive timer charges are required to cross into levelAfterWake2
+  // on Wake 2 with notifications disabled, the manual toggle between them
+  // leaves g_lightNextUpper untouched, and the next light presses re-converge.
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  g_lockCycleCount = 7;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), fixtureRestVolts(), -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+  assert(batteryLevel(pctBefore) == levelBefore);
+  assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+  assert(!rockerUpperIn && rockerChanges == 0);
+  assertNoNetworkCalls();
+
+  // Wake 1: first timer wake stays at levelAfterWake1.
+  const uint32_t bootAfterCold = g_bootCount;
+  const float expectedChargeAfterWake1 = chargeBefore + MAH_PER_TIMER_WAKE;
+  runBatteryTimerWake(fixtureRestVolts(), levelAfterWake1);
+  const float pctAfterWake1 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterWake1);
+  assert(g_consumedMah == expectedChargeAfterWake1);
+  assert(pctAfterWake1 < pctBefore);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+
+  // Manual toggle between the two consecutive timer wakes.
+  toggleRockerByHand();
+  assert(rockerUpperIn && rockerChanges == 1u);
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_consumedMah == expectedChargeAfterWake1);
+  assert(g_lastBatteryPct == pctAfterWake1);
+  assert(g_lightNextUpper && g_lightNextUpper == rockerUpperIn);
+
+  // Wake 2: second consecutive timer wake crosses into levelAfterWake2.
+  const float expectedChargeAfterWake2 =
+      expectedChargeAfterWake1 + MAH_PER_TIMER_WAKE;
+  runBatteryTimerWake(fixtureRestVolts(), levelAfterWake2);
+  const float pctAfterWake2 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(wakeTrace.chargeAtFirstAdc == expectedChargeAfterWake2);
+  assert(g_consumedMah == expectedChargeAfterWake2);
+  assert(pctAfterWake2 < pctAfterWake1);
+  assert(g_lightNextUpper && rockerUpperIn && rockerChanges == 1u);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+
+  // Re-converging light presses after the sequence.
+  tapLightButton(false);
+  const float expectedChargeAfterMiss =
+      expectedChargeAfterWake2 + MAH_PER_LIGHT_PUSH;
+  assert(rockerUpperIn && rockerChanges == 1u && !g_lightNextUpper);
+  assert(g_consumedMah == expectedChargeAfterMiss);
+  assert(g_lastBatteryPct == pctAfterWake2);
+  assertNoNetworkCalls();
+
+  tapLightButton(true);
+  assert(!rockerUpperIn && rockerChanges == 2u && g_lightNextUpper);
+  assert(g_consumedMah == expectedChargeAfterMiss + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAfterWake2);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+}
 #endif
 
 void testPowerCutMidPress() {
@@ -3472,6 +3874,7 @@ int main() {
   testTimerWakeWithHeldLightButton();
   testTimerWakeWithLightButtonReleasedBeforeSleep();
   testTimerWakeThenManualToggleThenLightPress();
+  testTwoTimerWakesWithManualToggleBetween();
   testLockShortPressWithDoorOpenThenTimerWake();
   testLockShortPressWithDoorOpenThenLightPress();
   testLockShortPressAtLowBatteryThenLightPress();
@@ -3533,6 +3936,24 @@ int main() {
                                             battery::Level::Replace,
                                             battery::Level::Replace, true,
                                             false, false, 0);
+  // At 1199.5 mAh, +0.3 mAh alone stays Ok (1199.8 mAh); two consecutive timer
+  // wakes (+0.6 mAh -> 1200.1 mAh) cross into Low on Wake 2.
+  testTwoTimerWakesWithManualToggleCrossing(1199.5f, battery::Level::Ok,
+                                            battery::Level::Ok,
+                                            battery::Level::Low, false, true);
+  testTwoTimerWakesWithManualToggleCrossing(1199.5f, battery::Level::Ok,
+                                            battery::Level::Ok,
+                                            battery::Level::Low, false, false);
+  // At 1698.0 mAh, Wake 1 (+0.3 mAh) notifies Low and adds +1.5 mAh -> 1699.8 mAh;
+  // Wake 2 (+0.3 mAh -> 1700.1 mAh) crosses into Replace.
+  testTwoTimerWakesWithManualToggleCrossing(1698.0f, battery::Level::Low,
+                                            battery::Level::Low,
+                                            battery::Level::Replace, true, true);
+  // At 1699.5 mAh, Wake 1 connect timeout charges only +0.3 mAh -> 1699.8 mAh (Low);
+  // Wake 2 (+0.3 mAh -> 1700.1 mAh) crosses into Replace.
+  testTwoTimerWakesWithManualToggleCrossing(1699.5f, battery::Level::Low,
+                                            battery::Level::Low,
+                                            battery::Level::Replace, false, true);
 #else
   testLockShortPressWithDoorOpenThenTimerWakeCrossingDisabled(1199.875f, battery::Level::Ok, battery::Level::Low);
   testLockShortPressWithDoorOpenThenTimerWakeCrossingDisabled(1699.875f, battery::Level::Low, battery::Level::Replace);
@@ -3551,6 +3972,11 @@ int main() {
   testLightPressDoorClosesMidStrokeCrossingDisabled(
       1699.875f, battery::Level::Low, battery::Level::Replace,
       battery::Level::Replace, false);
+  testTwoTimerWakesWithManualToggleCrossingDisabled(
+      1199.5f, battery::Level::Ok, battery::Level::Ok, battery::Level::Low);
+  testTwoTimerWakesWithManualToggleCrossingDisabled(
+      1699.5f, battery::Level::Low, battery::Level::Low,
+      battery::Level::Replace);
 #endif
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
