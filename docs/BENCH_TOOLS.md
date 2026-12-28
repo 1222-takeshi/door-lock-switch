@@ -325,6 +325,18 @@ random draws are taken, so the existing outputs are unchanged. Reductions need
 not sum to the total spread because axes interact. This is descriptive analysis
 only.
 
+<a name="mc-cancel-fraction-monte-carlo"></a>
+Add `--mc-cancel-fraction` (optionally with `--cancel-fraction-range LOW,HIGH`,
+percent, default `0,100`) to `--monte-carlo` to append a per-unit seating
+cancellation view. Each draw also draws a `#216` bracket seating-cancellation
+fraction uniformly within the range (after the seed 351 base draws, so existing
+outputs are unchanged) and the required-swing distribution and in-window
+fraction are reported next to fixed-fraction rows (0, 25, 50, 75 and 100 percent)
+evaluated on the same base draws, using the `--seating-fraction-sweep` model.
+A `0,0` range reproduces the unmitigated table and `100,100` the full
+cancellation table exactly. The range is a descriptive analysis input, not a
+measurement or a recommended setting.
+
 See the [U6 bench study results in the session runbook](SESSION_RUNBOOK.md#bench-study-results)
 for a summary of the extended Monte Carlo results.
 

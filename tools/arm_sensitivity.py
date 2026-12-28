@@ -40,6 +40,7 @@
   python3 tools/arm_sensitivity.py --worst-corner [--axis-ranking]
   python3 tools/arm_sensitivity.py --monte-carlo --rest-trim-mitigation [--rest-trims DEG,...]
   python3 tools/arm_sensitivity.py --monte-carlo --mc-axis-ranking
+  python3 tools/arm_sensitivity.py --monte-carlo --mc-cancel-fraction [--cancel-fraction-range LOW,HIGH]
   python3 tools/arm_sensitivity.py --monte-carlo [--correlated-draws] [--shaft-tilt-correlations CORR,...]
       [--tolerance-axes] [--horn-tolerances MM,...] [--tape-thicknesses MM,...]
 
@@ -1510,7 +1511,15 @@ def print_dome_vertical_sweep(nominal, swing, dome_heights, vertical_offsets):
 
 
 def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest,
-                   horn_tol=0.0, tape_tol=0.0, *, cancel_seating=False):
+                   horn_tol=0.0, tape_tol=0.0, *, cancel_seating=False, cancel_fraction=None):
+    if cancel_fraction is not None:
+        if cancel_seating:
+            raise ValueError("cannot specify both cancel_seating and cancel_fraction")
+        # Exactly 0 and 1 take the existing unmitigated and full-cancellation paths unchanged.
+        if cancel_fraction == 0.0:
+            cancel_fraction = None
+        elif cancel_fraction == 1.0:
+            cancel_fraction, cancel_seating = None, True
     edge_shift = pad_tilt_edge_shift(nominal["pad_h"], tilt_edge)
     pad_radius = nominal["pad_radius"] + horn_tol
     if not isfinite(pad_radius) or pad_radius <= 0:
@@ -1524,13 +1533,13 @@ def combined_reach(nominal, target_y, shaft, foam, felt, tilt_edge, plate, rest,
         felt=felt,
     )
     # Plate protrusion has the same effect on spacing as shaft offset.
-    if cancel_seating:
+    if cancel_seating or cancel_fraction is not None:
         # Apply plate protrusion outside the bracket displacement cancelled by #216.
         varied["shaft_y"] -= plate
     else:
         shaft += plate
     row, = sweep_rows(varied, target_y, (shaft,), (foam + tape_tol,), (0,), (1,), (rest,),
-                      cancel_seating=cancel_seating)
+                      cancel_seating=cancel_seating, cancel_fraction=cancel_fraction)
     return row
 
 
@@ -1750,9 +1759,54 @@ def print_mc_axis_ranking(nominal, axes, target_y, nominal_inputs, draws):
              for rank, (label, iqr, sd, iqr_red, red) in enumerate(entries, 1)])
 
 
+def print_mc_cancel_fraction(nominal, axes, target_y, base_draws, fraction_range):
+    """Compare fixed seating-cancellation fractions with a per-unit uniform fraction draw."""
+    low, high = fraction_range
+    fraction_axis = (("Seating-cancellation fraction (%)", low, high),)
+    fixed_fractions = [float(item) for item in DEFAULT_SEATING_FRACTIONS.split(",")]
+    rows = []
+    for frac in fixed_fractions:
+        swings = [combined_reach(nominal, target_y, *inputs, cancel_fraction=frac)["req_swing"]
+                  for inputs in base_draws]
+        rows.append((f"fixed {frac * 100:.12g}%", swings))
+    per_unit = []
+    for inputs in monte_carlo_draws(axes, extra_axes=fraction_axis):
+        *base, percent = inputs
+        frac = min(max(percent / 100.0, 0.0), 1.0)
+        per_unit.append(combined_reach(nominal, target_y, *base, cancel_fraction=frac)["req_swing"])
+    rows.append((f"per unit, uniform {_fmt_bound(low)}-{_fmt_bound(high)}%", per_unit))
+
+    table_rows = []
+    for label, swings in rows:
+        in_window, unreachable, summary = monte_carlo_summary_stats(swings)
+        table_rows.append((label, f"{in_window}/{len(swings)} ({in_window / len(swings):.2%})",
+                           f"{unreachable}/{len(swings)}", *map(_fmt_num, summary)))
+
+    print("\nPer-unit seating-cancellation fraction Monte Carlo reach (descriptive analysis).")
+    print("Each draw also draws a bracket seating-cancellation fraction (#216 model) uniformly "
+          f"within the stated range {_fmt_bound(low)} to {_fmt_bound(high)} percent "
+          "(--cancel-fraction-range; default 0,100). The range is an analysis input, not a "
+          "measurement or a recommended setting.")
+    print(f"Seed {MONTE_CARLO_SEED}, {MONTE_CARLO_DRAWS} draws using the same six-axis base uniform "
+          "draws above plus one independent uniform fraction draw per draw (drawn after the base "
+          "draws, so the unmitigated and seating cancellation results above are unchanged).")
+    print("A fraction f leaves residual bracket displacement (1 - f) * (-shaft offset + foam "
+          "thickness) as in --seating-fraction-sweep; plate protrusion is never cancelled. The "
+          "fixed rows reuse the base draws; a range of 0 to 0 percent reproduces the unmitigated "
+          "results and 100 to 100 percent reproduces the full seating cancellation results above exactly.")
+    print(f"Target press depth is {TILTED_FACE - target_y:.2f} mm into the out-tilted half "
+          f"(nominal depth at {TUNED_SWING_MIN:g} deg swing); required swing (deg) uses linearly "
+          "interpolated quartiles across reachable draws:")
+    print_table(
+        ("Cancellation fraction", f"In {TUNED_SWING_MIN:g}-{TUNED_SWING_MAX:g} deg window",
+         "Unreachable", "Min", "Q1", "Median", "Q3", "Max"),
+        table_rows,
+    )
+
+
 def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
                       correlations=None, horn_tolerances=None, tape_thicknesses=None,
-                      trim_offsets=None, axis_ranking=False):
+                      trim_offsets=None, axis_ranking=False, cancel_fraction_range=None):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --monte-carlo")
     if not isfinite(nominal["shaft_y"]):
@@ -1828,6 +1882,9 @@ def print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets, *,
     if axis_ranking:
         print_mc_axis_ranking(nominal, axes, target_y,
                               (0, 0, nominal["felt"], 0, 0, 0), base_draws)
+
+    if cancel_fraction_range is not None:
+        print_mc_cancel_fraction(nominal, axes, target_y, base_draws, cancel_fraction_range)
 
     if correlations is not None:
         table_rows = []
@@ -2420,6 +2477,12 @@ def main(argv=None):
     parser.add_argument("--mc-axis-ranking", action="store_true",
                         help="append a per-axis contribution ranking of the required-swing spread "
                              "to --monte-carlo, holding one axis nominal at a time")
+    parser.add_argument("--mc-cancel-fraction", action="store_true",
+                        help="append a view to --monte-carlo drawing the seating-cancellation "
+                             "fraction per unit, uniformly within --cancel-fraction-range")
+    parser.add_argument("--cancel-fraction-range", default=None,
+                        help="LOW,HIGH percent range (0 to 100) for --mc-cancel-fraction "
+                             "(default 0,100)")
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(normalize_argv(raw_argv))
     if args.axis_ranking and not args.worst_corner:
@@ -2432,13 +2495,18 @@ def main(argv=None):
         parser.exit(2, "INVALID: --rest-trim-mitigation requires --monte-carlo\n")
     if args.mc_axis_ranking and not args.monte_carlo:
         parser.exit(2, "INVALID: --mc-axis-ranking requires --monte-carlo\n")
+    if args.mc_cancel_fraction and not args.monte_carlo:
+        parser.exit(2, "INVALID: --mc-cancel-fraction requires --monte-carlo\n")
+    if args.cancel_fraction_range is not None and not args.mc_cancel_fraction:
+        parser.exit(2, "INVALID: --cancel-fraction-range requires --mc-cancel-fraction\n")
     if args.tolerance_axes and not args.monte_carlo:
         parser.exit(2, "INVALID: --tolerance-axes requires --monte-carlo\n")
     if args.monte_carlo and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("monte_carlo", "correlated_draws", "shaft_tilt_correlations",
                         "tolerance_axes", "horn_tolerances", "tape_thicknesses",
-                        "rest_trim_mitigation", "rest_trims", "mc_axis_ranking")
+                        "rest_trim_mitigation", "rest_trims", "mc_axis_ranking",
+                        "mc_cancel_fraction", "cancel_fraction_range")
     ):
         parser.exit(2, "INVALID: --monte-carlo is a standalone study using the existing ranges\n")
     creep_inputs = ("creep_months", "creep_drifts")
@@ -2798,8 +2866,19 @@ def main(argv=None):
                         DEFAULT_REST_TRIMS if args.rest_trims is None else args.rest_trims,
                         "--rest-trims", parser,
                     )
+                cancel_fraction_range = None
+                if args.mc_cancel_fraction:
+                    bounds = parse_number_list(
+                        "0,100" if args.cancel_fraction_range is None else args.cancel_fraction_range,
+                        "--cancel-fraction-range", parser, minimum=0, maximum=100,
+                    )
+                    if len(bounds) != 2:
+                        parser.exit(2, "INVALID: --cancel-fraction-range needs exactly two "
+                                       "comma-separated percent values LOW,HIGH\n")
+                    cancel_fraction_range = (min(bounds), max(bounds))
                 print_monte_carlo(nominal, shaft_offsets, foam_tapes, plate_offsets,
                                   correlations=correlations, trim_offsets=trim_offsets,
+                                  cancel_fraction_range=cancel_fraction_range,
                                   axis_ranking=args.mc_axis_ranking,
                                   horn_tolerances=horn_tolerances,
                                   tape_thicknesses=tape_thicknesses)
