@@ -356,6 +356,23 @@ python3 tools/battery_lifecycle.py \
   --compare-load-collapse-threshold-v 1.0 --compare-load-collapse-threshold-v 1.2
 ```
 
+Repeat `--compare-divider-top-ohm` with `--compare-divider-bottom-ohm` (ohms,
+above 0, paired in order) with `--profile-compare` to also compare both packs
+at stated divider resistor pairs, reusing the measured-resistor model from
+`--divider-top-ohm` / `--divider-bottom-ohm`: the pair's ratio error against the
+2.20 design ratio applies, and a separate divider drain component becomes the
+pair's resistor-based estimate (total sleep inputs keep their stated drain); the
+divider drain columns show the drain each row used. The
+default comparison stays as a `report` baseline row, works standalone or
+alongside every other `--compare-*` option, and stating only the nominal
+120000/100000 pair reproduces the default comparison output exactly.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --divider-drain --profile-compare --compare-usage-pattern moderate \
+  --compare-divider-top-ohm 110000 --compare-divider-bottom-ohm 90000
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all

@@ -6038,5 +6038,77 @@ int main() {
         )
 
 
+    def test_cli_profile_compare_divider_resistors_default_outputs_unchanged(self):
+        for extra in ((), ("--compare-usage-pattern", "moderate", "--compare-temperature", "winter"),
+                      ("--divider-drain",)):
+            base = run_cli("--profile-compare", *extra)
+            self.assertEqual(base.returncode, 0, base.stderr)
+            self.assertNotIn("Divider resistor pairs compared", base.stdout)
+            nominal = run_cli("--profile-compare", *extra,
+                              "--compare-divider-top-ohm", "120000", "--compare-divider-bottom-ohm", "100000")
+            self.assertEqual(nominal.stdout, base.stdout)
+        plain = run_cli("--usage-patterns")
+        with_opt = run_cli("--usage-patterns", "--compare-divider-top-ohm", "90000",
+                           "--compare-divider-bottom-ohm", "50000")
+        self.assertEqual(with_opt.stdout, plain.stdout)
+
+    def test_cli_profile_compare_divider_resistors_rows_match_simulation(self):
+        result = run_cli(
+            "--profile-compare", "--divider-drain",
+            "--compare-usage-pattern", "moderate", "--compare-temperature", "nominal",
+            "--compare-divider-top-ohm", "110000", "--compare-divider-bottom-ohm", "90000",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Divider resistor pairs compared (top/bottom): report (default), 110000/90000.",
+                      result.stdout)
+        self.assertIn("Divider resistors top/bottom (ohm) | Temperature", result.stdout)
+        name = "Moderate use (4 presses/day, notify off)"
+        row = next(line for line in result.stdout.splitlines()
+                   if line.strip().startswith(name) and " | 110000/90000 | Nominal" in line)
+        top, bottom = Decimal(110000), Decimal(90000)
+        _, error = bl._divider_ratio_and_error(top, bottom)
+        scenario = bl.Scenario(name, Decimal(4), self.constants.default_timer_wakes_per_day, Decimal(0),
+                               divider_drain_ma=bl.divider_standing_drain_ma(top, bottom))
+        expected = [
+            bl._format_transition_days(bl.simulate_lifecycle(
+                profile, scenario, self.constants, divider_ratio_error_pct=error))
+            for profile in (self.constants.alkaline, self.constants.nimh)
+        ]
+        self.assertEqual(row.strip().split(" | ")[-2:], expected)
+
+    def test_cli_profile_compare_divider_resistors_combine_and_validate(self):
+        combined = run_cli(
+            "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-load-collapse-threshold-v", "3.2",
+            "--compare-divider-top-ohm", "110000", "--compare-divider-bottom-ohm", "90000",
+        )
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        self.assertIn("divider resistor pairs", combined.stdout)
+        for args in (("--compare-divider-top-ohm", "110000"),
+                     ("--compare-divider-top-ohm", "0", "--compare-divider-bottom-ohm", "1"),
+                     ("--compare-divider-top-ohm", "x", "--compare-divider-bottom-ohm", "1")):
+            self.assertNotEqual(run_cli("--profile-compare", *args).returncode, 0)
+        derating = {"alkaline": (Decimal(20), Decimal(5)), "nimh": (Decimal(10), Decimal(3))}
+        args = (bl.default_scenarios(self.constants), self.constants,
+                (self.constants.alkaline, self.constants.nimh), derating)
+        with self.assertRaises(ValueError):
+            bl._format_profile_comparison(*args, compare_divider_resistors=[("0", "1")])
+        self.assertEqual(bl._format_profile_comparison(*args, compare_divider_resistors=()),
+                         bl._format_profile_comparison(*args))
+
+    def test_cli_profile_compare_divider_resistors_show_drain_used(self):
+        result = run_cli(
+            "--divider-drain", "--profile-compare", "--compare-usage-pattern", "moderate",
+            "--compare-temperature", "winter", "--compare-divider-drain-ma", "0.5",
+            "--compare-divider-top-ohm", "110000", "--compare-divider-bottom-ohm", "90000",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [line for line in result.stdout.splitlines() if line.lstrip().startswith("Moderate use") and " | 110000/90000 | Winter" in line]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertIn(" | 0.03 | 0.72 | ", row)
+            self.assertNotIn(" | 0.5 | ", row)
+
+
 if __name__ == "__main__":
     unittest.main()
