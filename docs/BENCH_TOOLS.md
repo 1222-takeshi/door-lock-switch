@@ -110,6 +110,15 @@ to compare effective pad radius, rest clearances, first touch, required swing
 and wall-directed force projection at three modeled felt thicknesses. See the
 [arm pad felt compression study](OFFSET_MITIGATION.md#arm-pad-felt-compression-issue-261).
 
+Run `python3 tools/arm_sensitivity.py --thickness-stack-sweep [--swing DEG] [--tape-thicknesses MM,...] [--felt-thicknesses MM,...]`
+to sweep foam tape thickness (default 0, 0.25, 0.5, 0.8, 0.9, 1, 1.1 and
+1.2 mm spanning `#228` foam ageing and `#424` tape tolerance) and remaining
+arm pad felt thickness (default 2, 1.5 and 1 mm from `#261`) together as
+stated analysis inputs at nominal geometry, reporting how the two thickness
+contributions stack on rest clearances, first touch, required swing and
+wall-directed force projection. See the
+[combined foam tape and pad felt thickness study](OFFSET_MITIGATION.md#combined-foam-tape-and-pad-felt-thickness-issue-440).
+
 Run `python3 tools/arm_sensitivity.py --plate-protrusion-sweep [--swing DEG] [--plate-offsets MM,...]`
 to report flat and out-tilted rest clearances, first touch and required swing
 at plate offsets of −1, 0 and +1 mm from the U0 measurement by default.
