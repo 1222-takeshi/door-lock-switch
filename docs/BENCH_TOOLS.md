@@ -263,6 +263,9 @@ tolerance displacement are removed at the bracket center, while felt
 compression, pad tilt, plate protrusion, rest-angle error and horn length
 tolerance still contribute to required swing.
 
+See the [U6 bench study results in the session runbook](SESSION_RUNBOOK.md#bench-study-results)
+for a summary of the extended Monte Carlo results.
+
 `tools/bench.sh help` lists the subcommands and options. The default `FQBN`
 is `esp32:esp32:esp32`. Upload commands require an explicit port and a typed
 `UPLOAD` confirmation. With `BENCH_DRY_RUN=1` they build and prompt, then print
