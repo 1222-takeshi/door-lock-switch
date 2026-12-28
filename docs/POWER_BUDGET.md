@@ -308,6 +308,36 @@ python3 tools/battery_lifecycle.py \
   --compare-storage-months 6
 ```
 
+Repeat `--compare-timer-wake-duration-s` (assumed active timer wake duration
+in seconds, 0–86400, e.g. the `1`, `5`, `10` and `20` s durations from
+`--timer-wake-duration-s`) with `--profile-compare` to also compare both packs
+at stated timer wake duration(s), reusing the timer wake duration assumption
+(treating the parsed `MAH_PER_TIMER_WAKE` placeholder as a 10 s baseline and
+scaling wake charge linearly with duration while keeping deep-sleep standing
+drain on the 24 h basis), standalone or alongside `--compare-sleep-ma`,
+`--compare-temperature`, `--compare-usage-pattern`,
+`--compare-start-charge-pct`, `--compare-divider-drain` /
+`--compare-divider-drain-ma`, `--compare-notification-cadence`,
+`--compare-held-button-drain` and `--compare-storage-months`. Omitting
+`--compare-timer-wake-duration-s`, or stating only `10`, reproduces the default
+comparison output exactly.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --profile-compare --compare-usage-pattern moderate --compare-usage-pattern heavy \
+  --compare-sleep-ma 0.2 --compare-sleep-ma 0.5 \
+  --compare-divider-drain --compare-divider-drain-ma 0.05 \
+  --compare-temperature winter \
+  --compare-start-charge-pct 90 \
+  --compare-notification-cadence 1 --compare-notification-cadence 4 \
+  --compare-held-button-drain 10 --compare-held-button-drain 60 \
+  --compare-storage-months 6 \
+  --compare-timer-wake-duration-s 20
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all

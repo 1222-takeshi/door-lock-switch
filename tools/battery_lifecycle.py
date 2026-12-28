@@ -19,6 +19,7 @@
                                      [--compare-notification-cadence ATTEMPTS] ...
                                      [--compare-held-button-drain CYCLES] ...
                                      [--compare-storage-months MONTHS] ...
+                                     [--compare-timer-wake-duration-s S] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -167,6 +168,18 @@ standing drain, or --divider-drain-ma including 0), standalone or alongside
 --compare-notification-cadence and --compare-held-button-drain. Omitting
 --compare-storage-months (or stating only 0) reproduces the default comparison
 output exactly.
+Repeat --compare-timer-wake-duration-s (assumed active timer wake duration in
+seconds, 0–86400, e.g. 1, 5, 10 or 20 from --timer-wake-duration-s) with
+--profile-compare to also compare both profiles at stated timer wake
+duration(s), reusing the timer wake duration assumption (treating the parsed
+placeholder timer wake cost as a 10 s baseline and scaling wake charge linearly
+with duration while keeping standing deep-sleep drain on the 24 h basis),
+standalone or alongside --compare-sleep-ma, --compare-temperature,
+--compare-usage-pattern, --compare-start-charge-pct,
+--compare-divider-drain/--compare-divider-drain-ma,
+--compare-notification-cadence, --compare-held-button-drain and
+--compare-storage-months. Omitting --compare-timer-wake-duration-s (or stating
+only 10) reproduces the default comparison output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1332,7 +1345,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                compare_notification_cadences=(),
                                compare_held_button_cycles=(),
                                compare_storage_months=(),
-                               storage_divider_ma=None):
+                               storage_divider_ma=None,
+                               compare_timer_wake_duration_s=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1472,6 +1486,22 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                 f"(need a finite value >= 0 and <= {MAX_CLI_VALUE})"
             )
 
+    validated_wake_durations = []
+    for raw in compare_timer_wake_duration_s:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_timer_wake_duration_s: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_TIMER_WAKE_DURATION_S})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_TIMER_WAKE_DURATION_S:
+            raise ValueError(
+                f"INVALID compare_timer_wake_duration_s: {raw!r} "
+                f"(need a finite value >= 0 and <= {MAX_TIMER_WAKE_DURATION_S})"
+            )
+        validated_wake_durations.append(val)
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1508,6 +1538,17 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     has_extra_held_button = len(held_button_cycles) > 1
     storage_months = sorted({Decimal(0), *validated_storage})
     has_extra_storage = len(storage_months) > 1
+    baseline_wake_s = ASSUMED_TIMER_WAKE_DURATION_S
+    timer_wake_durations = sorted({baseline_wake_s, *validated_wake_durations})
+    has_extra_wake_duration = len(timer_wake_durations) > 1
+    wake_variants = []
+    for duration in timer_wake_durations:
+        if duration == baseline_wake_s:
+            wake_variants.append((duration, constants.mah_per_timer_wake, constants))
+        else:
+            wake_charge = timer_wake_charge_mah(constants, duration)
+            wake_variants.append((duration, wake_charge, replace(constants, mah_per_timer_wake=wake_charge)))
+    wake_variants = tuple(wake_variants)
     has_scenario_override = has_extra_cadence or has_extra_held_button
     usage_notification_note = "" if has_extra_cadence else ", zero notifications"
 
@@ -1651,6 +1692,27 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"  Post-storage starting charge from 100% ({profile_pair}): "
             + ", ".join(post_storage_entries) + "."
         )
+    if has_extra_wake_duration:
+        placeholder_mah = _fmt_num(constants.mah_per_timer_wake)
+        baseline_text = _fmt_num(baseline_wake_s)
+        derived_ma = timer_wake_derived_current_ma(constants)
+        wake_duration_list = ", ".join(
+            f"{_fmt_num(duration)} s ({_fmt_num(charge)} mAh/wake, baseline)"
+            if duration == baseline_wake_s
+            else f"{_fmt_num(duration)} s ({_fmt_num(charge)} mAh/wake)"
+            for duration, charge, _ in wake_variants
+        )
+        lines.append(f"  Timer wake durations compared: {wake_duration_list}.")
+        lines.append(
+            f"  Assumption: {placeholder_mah} mAh placeholder represents a {baseline_text} s active wake duration "
+            f"(derived average wake current: {_fmt_num(derived_ma)} mA = "
+            f"{placeholder_mah} mAh / ({baseline_text} s / 3600 s/h); not a measurement)."
+        )
+        lines.append(
+            f"  Assumed wake charge = {placeholder_mah} mAh × (d / {baseline_text} s), "
+            f"so {baseline_text} s reproduces the firmware placeholder cost; "
+            "standing deep-sleep drain keeps the 24 h framing."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1677,6 +1739,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         table_headers.append("Extra light-press wake cycles/day | Extra drain (mAh/day)")
     if has_extra_storage:
         table_headers.append("Storage months")
+    if has_extra_wake_duration:
+        table_headers.append("Timer wake duration (s) | Timer wake drain (mAh/day)")
     table_headers.append("Temperature")
     table_headers.extend(profile.label for profile in profiles)
     lines.append("    " + " | ".join(table_headers))
@@ -1717,46 +1781,55 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                                     notifications_per_day=cadence,
                                 )
                             for months in storage_months:
-                                days_by_profile = [
-                                    _selected_temperature_days(
-                                        variant, profile, constants, derating_by_profile, selected_indices,
-                                        start_charge_pct=_effective_start_charge_pct(
-                                            profile, pct, months, validated_storage_divider,
-                                        ),
-                                    )
-                                    for profile in profiles
-                                ]
-                                for temperature, *days in zip(temperatures, *days_by_profile):
-                                    row = [scenario.name]
-                                    if has_extra_sleep and has_extra_divider:
-                                        row.extend([
-                                            _fmt_num(current),
-                                            divider_labels[divider],
-                                            _fmt_num(daily_drain),
-                                        ])
-                                    elif has_extra_sleep:
-                                        row.extend([_fmt_num(current), _fmt_num(daily_drain)])
-                                    elif has_extra_divider:
-                                        row.extend([
-                                            divider_labels[divider],
-                                            _fmt_estimated_drain(_standing_daily_mah(divider)),
-                                        ])
-                                    if has_extra_start_charge:
-                                        row.append(f"{_fmt_num(pct)}%")
-                                    if has_extra_cadence:
-                                        row.extend([
-                                            _fmt_num(cadence),
-                                            _fmt_num(cadence * constants.mah_per_notify),
-                                        ])
-                                    if has_extra_held_button:
-                                        row.extend([
-                                            _fmt_num(extra_cycles),
-                                            _fmt_num(extra_cycles * constants.mah_per_light_push),
-                                        ])
-                                    if has_extra_storage:
-                                        row.append(_fmt_num(months))
-                                    row.extend([temperature, *days])
-                                    lines.append("    " + " | ".join(row))
+                                for duration, wake_charge, duration_constants in wake_variants:
+                                    days_by_profile = [
+                                        _selected_temperature_days(
+                                            variant, profile, duration_constants, derating_by_profile,
+                                            selected_indices,
+                                            start_charge_pct=_effective_start_charge_pct(
+                                                profile, pct, months, validated_storage_divider,
+                                            ),
+                                        )
+                                        for profile in profiles
+                                    ]
+                                    for temperature, *days in zip(temperatures, *days_by_profile):
+                                        row = [scenario.name]
+                                        if has_extra_sleep and has_extra_divider:
+                                            row.extend([
+                                                _fmt_num(current),
+                                                divider_labels[divider],
+                                                _fmt_num(daily_drain),
+                                            ])
+                                        elif has_extra_sleep:
+                                            row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                                        elif has_extra_divider:
+                                            row.extend([
+                                                divider_labels[divider],
+                                                _fmt_estimated_drain(_standing_daily_mah(divider)),
+                                            ])
+                                        if has_extra_start_charge:
+                                            row.append(f"{_fmt_num(pct)}%")
+                                        if has_extra_cadence:
+                                            row.extend([
+                                                _fmt_num(cadence),
+                                                _fmt_num(cadence * constants.mah_per_notify),
+                                            ])
+                                        if has_extra_held_button:
+                                            row.extend([
+                                                _fmt_num(extra_cycles),
+                                                _fmt_num(extra_cycles * constants.mah_per_light_push),
+                                            ])
+                                        if has_extra_storage:
+                                            row.append(_fmt_num(months))
+                                        if has_extra_wake_duration:
+                                            row.extend([
+                                                _fmt_num(duration),
+                                                _fmt_num(
+                                                    _to_decimal(scenario.timer_wakes_per_day) * wake_charge
+                                                ),
+                                            ])
+                                        row.extend([temperature, *days])
+                                        lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1784,6 +1857,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         compared_parts.append("held-button drains")
     if has_extra_storage:
         compared_parts.append("storage periods")
+    if has_extra_wake_duration:
+        compared_parts.append("timer wake durations")
     report_parts.extend(("self-discharge", "temperature derating"))
     if compared_parts:
         crossover_inputs = (
@@ -1825,6 +1900,11 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             f"{_fmt_estimated_drain(validated_storage_divider)} mA storage divider drain)."
         )
         lines.append(f"  {storage_note}")
+    if has_extra_wake_duration:
+        lines.append(
+            "  Each row scales the placeholder timer wake cost linearly from the "
+            f"{_fmt_num(baseline_wake_s)} s baseline ({_fmt_num(constants.mah_per_timer_wake)} mAh/wake)."
+        )
     crossover_headers = []
     if has_extra_sleep:
         crossover_headers.append(crossover_sleep_col)
@@ -1838,6 +1918,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         crossover_headers.append("Extra light-press wake cycles/day")
     if has_extra_storage:
         crossover_headers.append("Storage months")
+    if has_extra_wake_duration:
+        crossover_headers.append("Timer wake duration (s)")
     crossover_headers.extend([
         "Temperature",
         f"{alkaline.label} longer (presses/day)",
@@ -1864,30 +1946,33 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
                         )
                     for extra_cycles in held_button_cycles:
                         for months in storage_months:
-                            summaries = _summarize_profile_crossover(
-                                variant, constants, profiles, derating_by_profile,
-                                temperature_indices=selected_indices,
-                                start_charge_pct=pct,
-                                extra_light_presses_per_day=extra_cycles,
-                                storage_months=months,
-                                storage_divider_ma=validated_storage_divider,
-                            )
-                            for temperature, summary in zip(temperatures, summaries):
-                                row = []
-                                if has_extra_sleep:
-                                    row.append(_fmt_num(current))
-                                if has_extra_divider:
-                                    row.append(divider_labels[divider])
-                                if has_extra_start_charge:
-                                    row.append(f"{_fmt_num(pct)}%")
-                                if has_extra_cadence:
-                                    row.append(_fmt_num(cadence))
-                                if has_extra_held_button:
-                                    row.append(_fmt_num(extra_cycles))
-                                if has_extra_storage:
-                                    row.append(_fmt_num(months))
-                                row.extend((temperature, *summary))
-                                lines.append("    " + " | ".join(row))
+                            for duration, _, duration_constants in wake_variants:
+                                summaries = _summarize_profile_crossover(
+                                    variant, duration_constants, profiles, derating_by_profile,
+                                    temperature_indices=selected_indices,
+                                    start_charge_pct=pct,
+                                    extra_light_presses_per_day=extra_cycles,
+                                    storage_months=months,
+                                    storage_divider_ma=validated_storage_divider,
+                                )
+                                for temperature, summary in zip(temperatures, summaries):
+                                    row = []
+                                    if has_extra_sleep:
+                                        row.append(_fmt_num(current))
+                                    if has_extra_divider:
+                                        row.append(divider_labels[divider])
+                                    if has_extra_start_charge:
+                                        row.append(f"{_fmt_num(pct)}%")
+                                    if has_extra_cadence:
+                                        row.append(_fmt_num(cadence))
+                                    if has_extra_held_button:
+                                        row.append(_fmt_num(extra_cycles))
+                                    if has_extra_storage:
+                                        row.append(_fmt_num(months))
+                                    if has_extra_wake_duration:
+                                        row.append(_fmt_num(duration))
+                                    row.extend((temperature, *summary))
+                                    lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2560,6 +2645,10 @@ def main(argv=None):
                         help="stated temperature regime (nominal, winter, summer; repeatable) to compare "
                              "both profiles under --profile-compare using the configured temperature derating "
                              "inputs; omitting or selecting all three keeps the default comparison output unchanged")
+    # Preserve the prefix accepted before --compare-timer-wake-duration-s was added.
+    parser.add_argument("--compare-t", dest="compare_temperature",
+                        choices=("nominal", "winter", "summer"),
+                        action="append", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     parser.add_argument("--compare-usage-pattern", choices=("idle", "light", "moderate", "heavy"),
                         action="append", default=[], metavar="PATTERN",
                         help="stated built-in usage pattern (idle, light, moderate, heavy; repeatable) to compare "
@@ -2594,6 +2683,11 @@ def main(argv=None):
                         help="assumed storage duration before installation in 30-day months (>= 0, e.g. 0, 3, 6, 12; "
                              "repeatable) to also compare both profiles under --profile-compare using the "
                              "configured self-discharge rates and storage divider drain; omitting or stating only 0 "
+                             "keeps the default comparison output unchanged")
+    parser.add_argument("--compare-timer-wake-duration-s", action="append", default=[], metavar="S",
+                        help="assumed active timer wake duration in seconds (>= 0, <= 86400, e.g. 1, 5, 10, 20; "
+                             "repeatable) to also compare both profiles under --profile-compare by scaling the "
+                             "placeholder timer wake cost from the 10 s baseline; omitting or stating only 10 "
                              "keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
@@ -2697,6 +2791,10 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--compare-storage-months", parser)
         for raw in args.compare_storage_months
     ]
+    compare_timer_wake_durations = [
+        _nonnegative_decimal(raw, "--compare-timer-wake-duration-s", parser, maximum=MAX_TIMER_WAKE_DURATION_S)
+        for raw in args.compare_timer_wake_duration_s
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2768,6 +2866,7 @@ def main(argv=None):
             compare_held_button_cycles=compare_held_button_cycles,
             compare_storage_months=compare_storage_months,
             storage_divider_ma=storage_divider_ma,
+            compare_timer_wake_duration_s=compare_timer_wake_durations,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
