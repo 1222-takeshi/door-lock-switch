@@ -252,6 +252,32 @@ python3 tools/battery_lifecycle.py \
   --compare-notification-cadence 1 --compare-notification-cadence 4
 ```
 
+Repeat `--compare-held-button-drain` (assumed extra light-press wake cycles/day
+from limitation #117, >= 0, e.g. the `0`, `10` and `60` extra cycles/day from
+`--held-button-drain`) with `--profile-compare` to also compare both packs
+across stated held-button drain(s), adding each extra wake cycle at the
+placeholder `MAH_PER_LIGHT_PUSH` cost on top of each baseline scenario's light
+presses/day, standalone or alongside `--compare-sleep-ma`,
+`--compare-temperature`, `--compare-usage-pattern`,
+`--compare-start-charge-pct`, `--compare-divider-drain` /
+`--compare-divider-drain-ma` and `--compare-notification-cadence`. Omitting
+`--compare-held-button-drain`, or stating only `0`, reproduces the default
+comparison output exactly.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --profile-compare --compare-usage-pattern moderate --compare-usage-pattern heavy \
+  --compare-sleep-ma 0.2 --compare-sleep-ma 0.5 \
+  --compare-divider-drain --compare-divider-drain-ma 0.05 \
+  --compare-temperature winter \
+  --compare-start-charge-pct 90 \
+  --compare-notification-cadence 1 --compare-notification-cadence 4 \
+  --compare-held-button-drain 10 --compare-held-button-drain 60
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all
