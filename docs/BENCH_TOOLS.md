@@ -157,6 +157,14 @@ pad-radius differences (default −2, −1, 0, +1 and +2 mm on the upper pad as
 analysis inputs). See the
 [asymmetric pad radius study](OFFSET_MITIGATION.md#asymmetric-pad-radius-issue-370).
 
+Run `python3 tools/arm_sensitivity.py --horn-tolerance-sweep [--swing DEG] [--horn-tolerances MM,...]`
+to report effective radius, flat and out-tilted rest clearances, first touch,
+required swing and wall-directed force projection at the required swing for
+stated horn hole position tolerances around the nominal R = 26 mm (default
+−0.5, −0.25, 0, +0.25 and +0.5 mm as analysis inputs, distinct from the
+`#285` arm-radius redesign axis). See the
+[horn length tolerance study](OFFSET_MITIGATION.md#horn-length-tolerance-issue-416).
+
 Run `python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]`
 to report effective swing, first touch, required swing and both angular
 margins at nominal geometry for illustrative printed-arm deflections.

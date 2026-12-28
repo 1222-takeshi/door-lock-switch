@@ -21,6 +21,7 @@
       [--dome-heights MM,...] [--vertical-offsets MM,...]
   python3 tools/arm_sensitivity.py --arm-radius-sweep [--swing DEG]
   python3 tools/arm_sensitivity.py --asymmetric-pad-radius-sweep [--swing DEG] [--radius-diffs MM,...]
+  python3 tools/arm_sensitivity.py --horn-tolerance-sweep [--swing DEG] [--horn-tolerances MM,...]
   python3 tools/arm_sensitivity.py --arm-flex-sweep [--swing DEG] [--flex-deflections DEG,...]
   python3 tools/arm_sensitivity.py --horn-flex-sweep [--swing DEG] [--horn-twists DEG,...]
   python3 tools/arm_sensitivity.py --command-lag-sweep [--swing DEG] [--lag-fractions FRACTION,...]
@@ -132,6 +133,7 @@ DEFAULT_DOME_HEIGHTS = "0,0.5,1.0,1.5"  # mm of assumed rise at the rocker centr
 DEFAULT_PIVOT_OFFSETS = "-4,-2,0,2,4"  # mm along the rocker face from the nominal center
 DEFAULT_VERTICAL_OFFSETS = "-3,-1.5,0,1.5,3"  # mm servo centre offset above/below rocker centre, analysis inputs
 DEFAULT_RADIUS_DIFFS = "-2,-1,0,1,2"   # mm delta on the upper pad's pad_radius, analysis inputs
+DEFAULT_HORN_TOLERANCES = "-0.5,-0.25,0,0.25,0.5"  # mm horn hole position tolerance around nominal R=26 mm, analysis inputs
 DEFAULT_ROCKER_STIFFNESS_SCALES = "0.75,1,1.5,2"
 DEFAULT_TRAVEL_SCALES = "0.8,1,1.2,1.5"  # required press travel multipliers, analysis inputs
 DEFAULT_TORQUE_SCALE_SWEEP = "0.7,0.85,1,1.15"
@@ -154,7 +156,7 @@ SWEEP_VALUE_OPTS = ("--shaft-offsets", "--foam-tapes", "--print-tols", "--torque
                     "--travel-scales", "--flex-deflections", "--horn-twists", "--lag-fractions",
                     "--seating-fractions", "--pivot-offsets", "--vertical-offsets",
                     "--dome-heights", "--creep-months", "--creep-drifts", "--radius-diffs",
-                    "--shaft-tilt-correlations")
+                    "--horn-tolerances", "--shaft-tilt-correlations")
 
 
 def read_inputs(sweep=False, *, pad_tilt=False):
@@ -291,6 +293,8 @@ def normalize_argv(argv):
             arg = f"--dome-heights{separator}{value}"
         if option == "--h":
             arg = f"--help{separator}{value}"
+        if option == "--horn-t":
+            arg = f"--horn-twists{separator}{value}"
         if (arg in SWEEP_VALUE_OPTS and i + 1 < len(argv)
                 and argv[i + 1].startswith("-")
                 and not argv[i + 1].startswith("--")
@@ -1208,6 +1212,62 @@ def print_asymmetric_pad_radius_sweep(nominal, swing, radius_diffs):
     print_table(headers, table_rows)
 
 
+def print_horn_tolerance_sweep(nominal, swing, horn_tolerances):
+    nominal_radius = nominal["pad_radius"]
+    if not isfinite(nominal_radius) or nominal_radius <= 0:
+        raise ValueError("nominal pad_radius must be finite and positive for --horn-tolerance-sweep")
+    target_y = front_y(nominal, swing)
+    nominal_depth = TILTED_FACE - target_y
+    if nominal_depth <= 0:
+        raise ValueError("--swing must give positive nominal press depth for --horn-tolerance-sweep")
+    table_rows = []
+    for tol in horn_tolerances:
+        radius = nominal_radius + tol
+        if not isfinite(radius) or radius <= 0:
+            raise ValueError(
+                f"--horn-tolerances value {tol:g} gives non-positive or non-finite effective radius"
+            )
+        varied = dict(nominal, pad_radius=radius)
+        rest_y = front_y(varied)
+        if not isfinite(rest_y):
+            raise ValueError(f"rest position overflows at horn tolerance {tol:g}")
+        touch_swing = swing_for_front_y(varied, TILTED_FACE)
+        req_swing = swing_for_front_y(varied, target_y)
+        wall_f = wall_force_projection(varied, req_swing) if req_swing is not None else None
+        if wall_f is not None and not isfinite(wall_f):
+            raise ValueError(f"wall force overflows at horn tolerance {tol:g}")
+        table_rows.append((
+            _fmt_signed(tol),
+            *map(_fmt_num, (
+                radius,
+                rest_y - FLAT_FACE,
+                rest_y - TILTED_FACE,
+                touch_swing,
+                req_swing,
+                wall_f,
+            )),
+        ))
+
+    print("Servo horn length tolerance at nominal geometry (descriptive analysis).")
+    print("Horn hole position tolerances are stated analysis inputs, not measurements, "
+          "distinct from the #285 arm-radius redesign sweep.")
+    print(f"Nominal configuration: shaft_y {nominal['shaft_y']:g} mm, "
+          f"spoke_angle {nominal['spoke_angle']:g} deg, pad_radius {nominal_radius:g} mm, "
+          f"pad_r {nominal['pad_r']:g} mm, felt {nominal['felt']:g} mm.")
+    print(f"Each stated tolerance shifts effective pad_radius R from nominal {nominal_radius:g} mm "
+          "for both spokes while shaft position, rest angle, pad disc radius and felt thickness stay fixed.")
+    print(f"First touch is at the out-tilted half. Required swing targets {nominal_depth:.2f} mm "
+          f"of press depth into the out-tilted half (nominal R at {swing:g} deg swing).")
+    print("Wall force is the wall-directed projection of the tangential pad force (T/R * sin phi) "
+          f"at the required swing and nominal torque ({TORQUE_KG_CM:g} kg cm), not the contact normal force.")
+    print(f"At nominal torque (scale 1), {discrepancy_note(nominal)}")
+    print("The 2-4 N rocker force estimate remains unverified.")
+    print("Negative swing means the pad is already past that position at rest. "
+          "n/a means the face or target is unreachable in this geometry.\n")
+    print_table(("horn tol (mm)", "effective R (mm)", "rest flat (mm)", "rest tilted (mm)",
+                 "first touch (deg)", "required swing (deg)", "wall force (N)"), table_rows)
+
+
 def print_arm_flex_sweep(nominal, swing, deflections):
     if not isfinite(nominal["pad_radius"]) or nominal["pad_radius"] <= 0:
         raise ValueError("nominal pad_radius must be finite and positive for --arm-flex-sweep")
@@ -1468,6 +1528,11 @@ def main(argv=None):
     parser.add_argument("--radius-diffs",
                         help="comma-separated pad_radius difference analysis inputs applied to the upper pad, "
                              f"mm (default {DEFAULT_RADIUS_DIFFS})")
+    parser.add_argument("--horn-tolerance-sweep", action="store_true",
+                        help="compare required swing and wall-directed force projection across stated horn hole position tolerances around nominal R")
+    parser.add_argument("--horn-tolerances",
+                        help="comma-separated horn hole position tolerance analysis inputs around nominal pad_radius, "
+                             f"mm (default {DEFAULT_HORN_TOLERANCES})")
     parser.add_argument("--arm-flex-sweep", action="store_true",
                         help="compare nominal swing margins for assumed printed-arm deflections")
     parser.add_argument("--flex-deflections",
@@ -1541,6 +1606,13 @@ def main(argv=None):
         parser.exit(2, "INVALID: --asymmetric-pad-radius-sweep is a standalone study mode\n")
     if args.radius_diffs is not None and not args.asymmetric_pad_radius_sweep:
         parser.exit(2, "INVALID: --radius-diffs requires --asymmetric-pad-radius-sweep\n")
+    if args.horn_tolerance_sweep and any(
+        value is not None and value is not False for name, value in vars(args).items()
+        if name not in ("horn_tolerance_sweep", "swing", "horn_tolerances")
+    ):
+        parser.exit(2, "INVALID: --horn-tolerance-sweep is a standalone study mode\n")
+    if args.horn_tolerances is not None and not args.horn_tolerance_sweep:
+        parser.exit(2, "INVALID: --horn-tolerances requires --horn-tolerance-sweep\n")
     if args.vertical_offset_sweep and any(
         value is not None and value is not False for name, value in vars(args).items()
         if name not in ("vertical_offset_sweep", "swing", "vertical_offsets")
@@ -1700,7 +1772,8 @@ def main(argv=None):
     if (sweep_mode or args.seating_error_sweep or args.seating_fraction_sweep
             or args.felt_compression_sweep
             or args.plate_protrusion_sweep or args.bracket_creep_sweep or args.arm_radius_sweep
-            or args.asymmetric_pad_radius_sweep or args.rocker_stiffness_sweep
+            or args.asymmetric_pad_radius_sweep or args.horn_tolerance_sweep
+            or args.rocker_stiffness_sweep
             or args.travel_scale_sweep or args.torque_scale_sweep
             or args.worst_corner or args.monte_carlo or args.arm_flex_sweep
             or args.horn_flex_sweep or args.command_lag_sweep
@@ -1856,6 +1929,16 @@ def main(argv=None):
         )
         try:
             print_asymmetric_pad_radius_sweep(nominal, swing, radius_diffs)
+        except ValueError as error:
+            parser.exit(2, f"INVALID: {error}\n")
+        return 0
+    if args.horn_tolerance_sweep:
+        horn_tolerances = parse_number_list(
+            DEFAULT_HORN_TOLERANCES if args.horn_tolerances is None else args.horn_tolerances,
+            "--horn-tolerances", parser,
+        )
+        try:
+            print_horn_tolerance_sweep(nominal, swing, horn_tolerances)
         except ValueError as error:
             parser.exit(2, f"INVALID: {error}\n")
         return 0

@@ -551,6 +551,47 @@ Use `--radius-diffs MM,...` to supply other analysis inputs (each resulting
 `pad_radius` must stay positive) and `--swing DEG` to change the nominal
 target press depth up to the nominal spoke angle.
 
+## Horn length tolerance (Issue #416)
+
+```sh
+python3 tools/arm_sensitivity.py --horn-tolerance-sweep
+```
+
+The −0.5, −0.25, 0, +0.25 and +0.5 mm horn hole position tolerances are
+stated analysis inputs around the 26 mm CAD nominal `pad_radius`, not
+measurements. This axis models horn length or hole-position tolerance on the
+nominal R = 26 mm arm, distinct from the `#285` arm-radius redesign axis
+(24–28 mm in 1 mm steps). Each tolerance shifts effective `pad_radius` R for
+both spokes while `shaft_y` (37 mm), `spoke_angle` (45°), `pad_r` (5 mm) and
+felt thickness (2 mm) stay at their nominal values.
+
+First touch is at the out-tilted half, and required swing targets the nominal
+1.75 mm press depth reached at the 11° reference swing. The wall-directed
+projection is `(T / R) × sin(phi)` at each row's required swing with nominal
+1.8 kg cm servo torque, not the contact normal force.
+
+| Horn tolerance input (mm) | Effective R (mm) | Flat rest (mm) | Tilted rest (mm) | First touch (deg) | Required swing (deg) | Wall-directed projection (N) |
+|---:|---:|---:|---:|---:|---:|---:|
+| −0.5 | 25.50 | 2.97 | 1.77 | 5.94 | 12.70 | 3.70 |
+| −0.25 | 25.75 | 2.79 | 1.59 | 5.26 | 11.83 | 3.75 |
+| 0 | 26.00 | 2.62 | 1.42 | 4.60 | 11.00 | 3.80 |
+| +0.25 | 26.25 | 2.44 | 1.24 | 3.96 | 10.20 | 3.84 |
+| +0.5 | 26.50 | 2.26 | 1.06 | 3.35 | 9.43 | 3.87 |
+
+At zero tolerance, all figures match the nominal point (2.62 mm flat rest
+clearance, 1.42 mm out-tilted rest clearance, 4.60° first touch, 11.00°
+required swing and 3.80 N wall-directed projection). Across the ±0.5 mm band,
+required swing spans 9.43°–12.70° (a 3.27° range) and wall-directed force
+projection at the required swing spans 3.70–3.87 N: a shorter horn requires a
+larger swing to reach 1.75 mm of press depth, reducing `phi` and `sin(phi)`
+faster than `T / R` rises, whereas `#285` evaluates the force projection at
+the fixed 11° reference swing. The legacy 5.5 N figure in
+[`LIGHT_SWITCH.md`](LIGHT_SWITCH.md) remains unreconciled and the 2–4 N
+rocker force estimate remains unverified. Use `--horn-tolerances MM,...` to
+supply other analysis inputs (each resulting effective radius must stay
+positive) and `--swing DEG` to change the nominal press-depth target (past
+first touch up to the nominal spoke angle).
+
 ## Rocker stiffness (Issue #293)
 
 ```sh
