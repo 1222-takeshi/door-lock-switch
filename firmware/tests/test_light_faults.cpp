@@ -3269,22 +3269,32 @@ void assertNextLightPressStillWorks() {
 }
 
 // Combined EXT1 wake: pushLightSwitch() runs first and crosses the estimator
-// from Low into Replace, then runLockSequence() runs in the same wake (triggered
-// by either PIN_DOOR_SENSOR or a short PIN_LOCK_BUTTON press) and performs the
-// battery estimate, Replace LED indication, and notification attempt.
-void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
-                                        bool connects, bool httpBeginOk,
-                                        int postCode) {
+// from levelBefore into targetLevel (Ok -> Low at 1199.875 mAh for #449, or
+// Low -> Replace at 1699.875 mAh for #347), then runLockSequence() runs in the
+// same wake (triggered by either PIN_DOOR_SENSOR or a short PIN_LOCK_BUTTON
+// press) and performs the battery estimate, LED indication, and notification
+// attempt.
+void runLightCrossesSameWake(float chargeBefore, battery::Level levelBefore,
+                             battery::Level targetLevel, uint64_t secondWakeBit,
+                             bool lockCloses, bool connects, bool httpBeginOk,
+                             int postCode) {
   assert(secondWakeBit == doorWakeBit || secondWakeBit == lockWakeBit);
+  assert((levelBefore == battery::Level::Ok &&
+          targetLevel == battery::Level::Low) ||
+         (levelBefore == battery::Level::Low &&
+          targetLevel == battery::Level::Replace));
+  const int initialBlinks = (levelBefore == battery::Level::Ok) ? 1 : 2;
+  const int expectedBlinks = (targetLevel == battery::Level::Low) ? 2 : 3;
+
   resetFixture();
   doorSensorLevel = HIGH;
   allowLockServo = true;
   lockSwitchCloses = lockCloses;
   g_lockCycleCount = 7;
 
-  // Seed just below the 15% (1700 mAh) cutoff so MAH_PER_LIGHT_PUSH alone
-  // crosses from Low into Replace at the steady rest voltage.
-  const float chargeBefore = 1699.875f;
+  // Seed just below the threshold (1200 mAh for 40% Low, 1700 mAh for 15%
+  // Replace) so MAH_PER_LIGHT_PUSH alone crosses from levelBefore into
+  // targetLevel at the steady rest voltage.
   g_consumedMah = chargeBefore;
   runWake();
   const float restVolts = fixtureRestVolts();
@@ -3292,16 +3302,17 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
       activeProfile(), restVolts, -1.0f, chargeBefore, LOAD_CELL_MIN_V);
   assert(g_consumedMah == chargeBefore);
   assert(g_lastBatteryPct == pctBefore &&
-         batteryLevel(pctBefore) == battery::Level::Low);
-  assert(ledBlinks == 2);
+         batteryLevel(pctBefore) == levelBefore);
+  assert(ledBlinks == initialBlinks);
   assertNoNetworkCalls();
 
-  // Verify the light press alone crosses into Replace before any lock charge.
+  // Verify the light press alone crosses into targetLevel before any lock
+  // charge.
   const float chargeAfterLight = chargeBefore + MAH_PER_LIGHT_PUSH;
   const float pctAfterLight = battery::estimatePercent(
       activeProfile(), restVolts, -1.0f, chargeAfterLight, LOAD_CELL_MIN_V);
   assert(pctAfterLight < pctBefore &&
-         batteryLevel(pctAfterLight) == battery::Level::Replace);
+         batteryLevel(pctAfterLight) == targetLevel);
 
   // If the lock switch closes, MAH_PER_LOCK_CYCLE is charged before estimating;
   // otherwise runLockSequence() skips the lock charge and still estimates.
@@ -3312,12 +3323,11 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
   const float expectedPct = battery::estimatePercent(
       activeProfile(), restVolts, loadedCellVolts, chargeBeforeEstimate,
       LOAD_CELL_MIN_V);
-  assert(batteryLevel(expectedPct) == battery::Level::Replace);
+  assert(batteryLevel(expectedPct) == targetLevel);
   assert(lockCloses ? expectedPct < pctAfterLight : expectedPct == pctAfterLight);
 
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
-  expectNotification(battery::Level::Replace, expectedPct, connects,
-                     httpBeginOk, postCode);
+  expectNotification(targetLevel, expectedPct, connects, httpBeginOk, postCode);
 #else
   assert(!connects && !httpBeginOk && postCode == 0);
 #endif
@@ -3325,19 +3335,40 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
   const int adcBefore = adcReads;
   const int blinksBefore = ledBlinks;
   const uint32_t lockCyclesBefore = g_lockCycleCount;
+  const uint32_t bootBefore = g_bootCount;
   const uint32_t timeBefore = nowMs;
   if (secondWakeBit == lockWakeBit) {
     // Short press returns false from checkBatteryResetGesture() without reset.
-    lockButtonReleaseMs = nowMs + (DEBUG_SERIAL ? 50u : 0u) + 200u;
+    lockButtonReleaseMs = nowMs + kWakeStartupMs + 200u;
   }
 
   wakeCause = ESP_SLEEP_WAKEUP_EXT1;
   wakeExt1Status = lightWakeBit | secondWakeBit;
   runWake();
 
-  // Light press ran first, followed by the lock sequence in the same wake.
+  // Light press ran first, without ADC/LED/cache/Wi-Fi, and applied
+  // MAH_PER_LIGHT_PUSH only after the stroke completed and rail power turned
+  // off; then the lock sequence ran in the same wake.
+  assert(g_bootCount == bootBefore + 1);
+  assert(wakeTrace.lightAttachCount == 1);
+  assert(wakeTrace.chargeAtLightAttach == chargeBefore &&
+         wakeTrace.nextUpperAtLightAttach == 1);
+  assert(wakeTrace.chargeAtLightPeak == chargeBefore &&
+         wakeTrace.nextUpperAtLightPeak == 1);
+  assert(wakeTrace.chargeAtLightDetach == chargeBefore &&
+         wakeTrace.nextUpperAtLightDetach == 1);
+  assert(wakeTrace.chargeAtLightPowerOff == chargeBefore &&
+         wakeTrace.nextUpperAtLightPowerOff == 1);
   assertCompletedMotion(true);
   assert(rockerUpperIn && rockerChanges == 1 && !g_lightNextUpper);
+  assert(wakeTrace.lightButtonReads == 0);
+  assert(secondWakeBit == lockWakeBit ? wakeTrace.lockButtonReads > 0
+                                      : wakeTrace.lockButtonReads == 0);
+  assert(wakeTrace.doorSensorReads == 1);
+  assert(wakeTrace.chargeAtDoorSensorRead == chargeAfterLight);
+  assert(wakeTrace.cachedPctAtDoorSensorRead == pctBefore);
+  assert(wakeTrace.adcReadsAtDoorSensorRead == adcBefore);
+  assert(wakeTrace.wifiOffCallsAtDoorSensorRead == 0);
   assert(wakeTrace.lockAttachCount == 1);
   assert(!wakeTrace.lockCommands.empty() &&
          wakeTrace.lockCommands.front().angle == LOCK_SERVO_PARK_ANGLE &&
@@ -3352,17 +3383,20 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
   assert(wakeTrace.cachedPctAtLockAttach == pctBefore);
   assert(wakeTrace.adcReadsAtLockAttach == adcBefore);
   assert(wakeTrace.ledBlinksAtLockAttach == blinksBefore);
-  // 2) Mid-sweep loaded ADC sample happens before MAH_PER_LOCK_CYCLE.
+  // 2) Mid-sweep loaded ADC sample happens after MAH_PER_LIGHT_PUSH and before
+  //    MAH_PER_LOCK_CYCLE.
+  assert(wakeTrace.chargeAtFirstAdc == chargeAfterLight);
   assert(wakeTrace.chargeAtLoadedAdc == chargeAfterLight);
   // 3) Post-lock rest ADC sample happens after MAH_PER_LOCK_CYCLE (if reached)
   //    and before MAH_PER_NOTIFY.
   assert(wakeTrace.chargeAtRestAdc == chargeBeforeEstimate);
   assert(adcReads == adcBefore + 32);
-  // 4) indicateBattery(Replace) runs after estimateBatteryPercent() and before
-  //    notifyBatteryIfNeeded(), blinking 3 times for Replace.
+  // 4) indicateBattery(targetLevel) runs after estimateBatteryPercent() and
+  //    before notifyBatteryIfNeeded(), blinking 2 times for Low or 3 for
+  //    Replace.
   assert(wakeTrace.chargeAtFirstLedBlink == chargeBeforeEstimate);
   assert(wakeTrace.cachedPctAtFirstLedBlink == expectedPct);
-  assert(ledBlinks == blinksBefore + 3);
+  assert(ledBlinks == blinksBefore + expectedBlinks);
 
   // 5) Final classification, cache and notification charge.
   const bool chargedNotify = LIGHT_FAULTS_NOTIFY_CONFIGURED && connects;
@@ -3370,10 +3404,12 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
       chargeBeforeEstimate + (chargedNotify ? MAH_PER_NOTIFY : 0.0f);
   assert(g_consumedMah == expectedFinalCharge);
   assert(g_lastBatteryPct == expectedPct);
-  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assert(batteryLevel(g_lastBatteryPct) == targetLevel);
   assert(!powered && !attached);
+  assert(rtcPulldownMask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
   assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
   assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
   assert(wakeCause == 0 && wakeExt1Status == 0);
 
   if (chargedNotify) {
@@ -3381,12 +3417,12 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
     const float pctAfterNotify = battery::estimatePercent(
         activeProfile(), restVolts, -1.0f, g_consumedMah, LOAD_CELL_MIN_V);
     assert(pctAfterNotify < expectedPct &&
-           batteryLevel(pctAfterNotify) == battery::Level::Replace);
+           batteryLevel(pctAfterNotify) == targetLevel);
   }
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   assert(network.chargeAtWifiStart == chargeBeforeEstimate);
   assert(network.cachedPctAtWifiStart == expectedPct);
-  assert(network.ledBlinksAtWifiStart == blinksBefore + 3);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + expectedBlinks);
   if (connects && httpBeginOk) {
     assert(network.chargeAtPost == chargeBeforeEstimate);
     assert(network.cachedPctAtPost == expectedPct);
@@ -3396,6 +3432,22 @@ void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
 #else
   assertNoNetworkCalls();
 #endif
+}
+
+void runLightCrossesIntoLowSameWake(uint64_t secondWakeBit, bool lockCloses,
+                                    bool connects, bool httpBeginOk,
+                                    int postCode) {
+  runLightCrossesSameWake(1199.875f, battery::Level::Ok, battery::Level::Low,
+                          secondWakeBit, lockCloses, connects, httpBeginOk,
+                          postCode);
+}
+
+void runLightCrossesIntoReplaceSameWake(uint64_t secondWakeBit, bool lockCloses,
+                                        bool connects, bool httpBeginOk,
+                                        int postCode) {
+  runLightCrossesSameWake(1699.875f, battery::Level::Low,
+                          battery::Level::Replace, secondWakeBit, lockCloses,
+                          connects, httpBeginOk, postCode);
 }
 
 // Run the door-sensor EXT1 wake that enterDeepSleep() latched when GPIO35 rose
@@ -4360,6 +4412,56 @@ void testNotificationAttemptAtLowConnectTimeout() {
   assertNextLightPressStillWorks();
 }
 
+void testLightCrossesIntoLowSameWakeNotifySuccess() {
+  for (const uint64_t secondWakeBit : {doorWakeBit, lockWakeBit}) {
+    for (const bool lockCloses : {true, false}) {
+      runLightCrossesIntoLowSameWake(secondWakeBit, lockCloses, true, true, 200);
+      assertSuccessfulNotification();
+      allowLockServo = false;
+      assertNextLightPressStillWorks();
+    }
+  }
+}
+
+void testLightCrossesIntoLowSameWakePostFailure() {
+  for (const bool lockCloses : {true, false}) {
+    runLightCrossesIntoLowSameWake(doorWakeBit, lockCloses, true, true, 500);
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1 && network.statusCalls == 2);
+    assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+    assert(network.httpBeginCalls == 1 && network.headerCalls == 1);
+    assert(network.postCalls == 1 && network.endCalls == 1);
+    assert(!network.staMode && !network.httpStarted);
+  }
+}
+
+void testLightCrossesIntoLowSameWakeHttpBeginFailure() {
+  for (const bool lockCloses : {true, false}) {
+    runLightCrossesIntoLowSameWake(doorWakeBit, lockCloses, true, false, 0);
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1 && network.statusCalls == 2);
+    assert(network.disconnectCalls == 1 && network.insecureCalls == 1);
+    assert(network.httpBeginCalls == 1 && network.headerCalls == 0);
+    assert(network.postCalls == 0 && network.endCalls == 0);
+    assert(!network.staMode && !network.httpStarted);
+  }
+}
+
+void testLightCrossesIntoLowSameWakeConnectTimeout() {
+  for (const bool lockCloses : {true, false}) {
+    runLightCrossesIntoLowSameWake(doorWakeBit, lockCloses, false, false, 0);
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.statusCalls == WIFI_TIMEOUT_MS / 200 + 2);
+    assert(network.disconnectCalls == 0 && network.insecureCalls == 0);
+    assert(network.httpBeginCalls == 0 && network.headerCalls == 0);
+    assert(network.postCalls == 0 && network.endCalls == 0);
+    assert(!network.staMode && !network.httpStarted);
+    allowLockServo = false;
+    assertNextLightPressStillWorks();
+  }
+}
+
 void testLightCrossesIntoReplaceSameWakeNotifySuccess() {
   for (const uint64_t secondWakeBit : {doorWakeBit, lockWakeBit}) {
     for (const bool lockCloses : {true, false}) {
@@ -5129,6 +5231,16 @@ void testNotificationAttemptAtLowDisabled() {
   assertNextLightPressStillWorks();
 }
 
+void testLightCrossesIntoLowSameWakeNotifyDisabled() {
+  for (const uint64_t secondWakeBit : {doorWakeBit, lockWakeBit}) {
+    for (const bool lockCloses : {true, false}) {
+      runLightCrossesIntoLowSameWake(secondWakeBit, lockCloses, false, false, 0);
+      allowLockServo = false;
+      assertNextLightPressStillWorks();
+    }
+  }
+}
+
 void testLightCrossesIntoReplaceSameWakeNotifyDisabled() {
   for (const uint64_t secondWakeBit : {doorWakeBit, lockWakeBit}) {
     for (const bool lockCloses : {true, false}) {
@@ -5591,6 +5703,10 @@ int main() {
   testLockShortPressWithDoorOpenThenTimerWakeCrossing(1199.875f, battery::Level::Ok, battery::Level::Low, true);
   testLockShortPressWithDoorOpenThenTimerWakeCrossing(1699.875f, battery::Level::Low, battery::Level::Replace, true);
   testLockShortPressWithDoorOpenThenTimerWakeCrossing(1699.875f, battery::Level::Low, battery::Level::Replace, false);
+  testLightCrossesIntoLowSameWakeNotifySuccess();
+  testLightCrossesIntoLowSameWakePostFailure();
+  testLightCrossesIntoLowSameWakeHttpBeginFailure();
+  testLightCrossesIntoLowSameWakeConnectTimeout();
   testLightCrossesIntoReplaceSameWakeNotifySuccess();
   testLightCrossesIntoReplaceSameWakePostFailure();
   testLightCrossesIntoReplaceSameWakeHttpBeginFailure();
@@ -5719,6 +5835,7 @@ int main() {
   testTimerWakeCrossingWithHeldLightButtonDisabled(1199.875f, battery::Level::Ok, battery::Level::Low);
   testTimerWakeCrossingWithHeldLightButtonDisabled(1699.875f, battery::Level::Low, battery::Level::Replace);
   testNotificationAttemptAtLowDisabled();
+  testLightCrossesIntoLowSameWakeNotifyDisabled();
   testLightCrossesIntoReplaceSameWakeNotifyDisabled();
   testLightPressDoorClosesMidStrokeCrossingDisabled(
       1199.0f, battery::Level::Ok, battery::Level::Ok, battery::Level::Low,
