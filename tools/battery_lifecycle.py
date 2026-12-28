@@ -15,6 +15,7 @@
                                      [--compare-sleep-ma MA] ... [--compare-temperature TEMP] ...
                                      [--compare-usage-pattern PATTERN] ...
                                      [--compare-start-charge-pct PCT] ...
+                                     [--compare-divider-drain] [--compare-divider-drain-ma MA] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -125,6 +126,15 @@ counted consumption at installation), standalone or alongside --compare-sleep-ma
 --compare-temperature and --compare-usage-pattern. Omitting
 --compare-start-charge-pct (or stating only 100) reproduces the default
 comparison output exactly.
+Pass --compare-divider-drain (to add the resistor-based divider standing drain
+estimate) and/or repeat --compare-divider-drain-ma (>= 0 mA) with
+--profile-compare to also compare both profiles across stated divider standing
+drain component(s), reusing the separate divider drain framing (nonzero divider
+drain added to board-only sleep; 0 mA excludes a separate divider component),
+standalone or alongside --compare-sleep-ma, --compare-temperature,
+--compare-usage-pattern and --compare-start-charge-pct. Omitting both (or
+stating only the report's divider drain) reproduces the default comparison
+output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1249,10 +1259,17 @@ def _selected_temperature_days(scenario, profile, constants, derating_by_profile
     return days
 
 
+def _join_prose_list(items):
+    if len(items) <= 1:
+        return items[0] if items else ""
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile,
                                compare_sleep_ma=(), compare_temperatures=(),
                                compare_usage_patterns=(),
-                               compare_start_charge_pcts=()):
+                               compare_start_charge_pcts=(),
+                               compare_divider_drain_ma=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1300,6 +1317,20 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_sleep.append(val)
 
+    validated_divider = []
+    for raw in compare_divider_drain_ma:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_divider_drain_ma: {raw!r} (need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= MAX_CLI_VALUE:
+            raise ValueError(
+                f"INVALID compare_divider_drain_ma: {raw!r} (need a finite value >= 0 and <= {MAX_CLI_VALUE})"
+            )
+        validated_divider.append(val)
+
     validated_start_charges = []
     for raw in compare_start_charge_pcts:
         try:
@@ -1332,6 +1363,10 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     has_extra_sleep = len(sleep_currents) > 1 or any(
         val != _to_decimal(scenario.sleep_ma) for scenario in compared_scenarios for val in validated_sleep
     )
+    divider_drains = sorted({base_divider_ma, *validated_divider})
+    has_extra_divider = len(divider_drains) > 1 or any(
+        val != _to_decimal(scenario.divider_drain_ma) for scenario in compared_scenarios for val in validated_divider
+    )
     start_charges = sorted({Decimal(100), *validated_start_charges}, reverse=True)
     has_extra_start_charge = len(start_charges) > 1
 
@@ -1352,21 +1387,43 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         lines.append(f"  {usage_heading}: {', '.join(scenario.name for scenario in compared_scenarios)}.")
     if has_extra_sleep:
         divider_ma = base_divider_ma
-        sleep_col_header = (
-            "Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
-            if divider_ma > 0 else "Sleep input (mA) | Sleep drain (mAh/day)"
-        )
-        crossover_sleep_col = "Board sleep input (mA)" if divider_ma > 0 else "Sleep input (mA)"
+        has_nonzero_divider = divider_ma > 0 or has_extra_divider
+        if has_extra_divider:
+            sleep_col_header = (
+                "Board sleep input (mA) | Divider drain (mA) | Total standing drain incl. divider (mAh/day)"
+            )
+        else:
+            sleep_col_header = (
+                "Board sleep input (mA) | Total standing drain incl. divider (mAh/day)"
+                if divider_ma > 0 else "Sleep input (mA) | Sleep drain (mAh/day)"
+            )
+        crossover_sleep_col = "Board sleep input (mA)" if has_nonzero_divider else "Sleep input (mA)"
         sleep_list = ", ".join(
             f"{_fmt_num(current)} mA (baseline)" if current == base_sleep_ma else f"{_fmt_num(current)} mA"
             for current in sleep_currents
         )
-        if divider_ma > 0:
+        if has_extra_divider:
+            lines.append(
+                "  Sleep currents compared (board sleep inputs; combined with each compared divider drain): "
+                f"{sleep_list}."
+            )
+        elif divider_ma > 0:
             lines.append(
                 f"  Sleep currents compared (board sleep inputs; separate divider drain included): {sleep_list}."
             )
         else:
             lines.append(f"  Sleep currents compared: {sleep_list}.")
+    if has_extra_divider:
+        divider_list = ", ".join(
+            f"{_fmt_estimated_drain(divider)} mA (baseline)"
+            if divider == base_divider_ma else f"{_fmt_estimated_drain(divider)} mA"
+            for divider in divider_drains
+        )
+        lines.append(f"  Divider standing drains compared: {divider_list}.")
+        lines.append(
+            "  Nonzero divider drain is added separately to the sleep input (board-only sleep); "
+            "0 mA excludes a separate divider component."
+        )
     if has_extra_start_charge:
         start_charge_list = ", ".join(
             f"{_fmt_num(pct)}% (baseline)" if pct == 100 else f"{_fmt_num(pct)}%"
@@ -1393,6 +1450,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     table_headers = ["Scenario"]
     if has_extra_sleep:
         table_headers.append(sleep_col_header)
+    elif has_extra_divider:
+        table_headers.append("Divider drain (mA) | Divider drain (mAh/day)")
     if has_extra_start_charge:
         table_headers.append("Starting charge (%)")
     table_headers.append("Temperature")
@@ -1402,29 +1461,47 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     for scenario in compared_scenarios:
         scenario_sleep_ma = _to_decimal(scenario.sleep_ma)
         scenario_currents = sorted({scenario_sleep_ma, *validated_sleep}) if has_extra_sleep else [scenario_sleep_ma]
-        scenario_divider_daily = (
-            Decimal(_fmt_estimated_drain(_standing_daily_mah(_to_decimal(scenario.divider_drain_ma))))
-            if has_extra_sleep else Decimal(0)
+        scenario_divider_ma = _to_decimal(scenario.divider_drain_ma)
+        scenario_dividers = (
+            sorted({scenario_divider_ma, *validated_divider})
+            if has_extra_divider else [scenario_divider_ma]
         )
         for current in scenario_currents:
-            variant = scenario if current == scenario_sleep_ma else replace(scenario, sleep_ma=current)
-            daily_drain = _standing_daily_mah(current) + scenario_divider_daily
-            for pct in start_charges:
-                days_by_profile = [
-                    _selected_temperature_days(
-                        variant, profile, constants, derating_by_profile, selected_indices,
-                        start_charge_pct=pct,
-                    )
-                    for profile in profiles
-                ]
-                for temperature, *days in zip(temperatures, *days_by_profile):
-                    row = [scenario.name]
-                    if has_extra_sleep:
-                        row.extend([_fmt_num(current), _fmt_num(daily_drain)])
-                    if has_extra_start_charge:
-                        row.append(f"{_fmt_num(pct)}%")
-                    row.extend([temperature, *days])
-                    lines.append("    " + " | ".join(row))
+            for divider in scenario_dividers:
+                if current == scenario_sleep_ma and divider == scenario_divider_ma:
+                    variant = scenario
+                else:
+                    variant = replace(scenario, sleep_ma=current, divider_drain_ma=divider)
+                if has_extra_sleep:
+                    displayed_divider_daily = Decimal(_fmt_estimated_drain(_standing_daily_mah(divider)))
+                    daily_drain = _standing_daily_mah(current) + displayed_divider_daily
+                for pct in start_charges:
+                    days_by_profile = [
+                        _selected_temperature_days(
+                            variant, profile, constants, derating_by_profile, selected_indices,
+                            start_charge_pct=pct,
+                        )
+                        for profile in profiles
+                    ]
+                    for temperature, *days in zip(temperatures, *days_by_profile):
+                        row = [scenario.name]
+                        if has_extra_sleep and has_extra_divider:
+                            row.extend([
+                                _fmt_num(current),
+                                _fmt_estimated_drain(divider),
+                                _fmt_num(daily_drain),
+                            ])
+                        elif has_extra_sleep:
+                            row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                        elif has_extra_divider:
+                            row.extend([
+                                _fmt_estimated_drain(divider),
+                                _fmt_estimated_drain(_standing_daily_mah(divider)),
+                            ])
+                        if has_extra_start_charge:
+                            row.append(f"{_fmt_num(pct)}%")
+                        row.extend([temperature, *days])
+                        lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1434,23 +1511,26 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         if has_filtered_temperatures
         else "."
     )
-    if has_extra_sleep and has_extra_start_charge:
+    compared_parts = []
+    report_parts = []
+    if has_extra_sleep:
+        compared_parts.append("sleep currents")
+    else:
+        report_parts.append("sleep")
+    if has_extra_divider:
+        compared_parts.append("divider drains")
+    else:
+        report_parts.append("divider")
+    if has_extra_start_charge:
+        compared_parts.append("starting charges")
+    report_parts.extend(("self-discharge", "temperature derating"))
+    if compared_parts:
         crossover_inputs = (
-            "and the compared sleep currents and starting charges plus the report's "
-            "divider, self-discharge and temperature derating inputs"
-        )
-    elif has_extra_sleep:
-        crossover_inputs = (
-            "and the compared sleep currents plus the report's "
-            "divider, self-discharge and temperature derating inputs"
-        )
-    elif has_extra_start_charge:
-        crossover_inputs = (
-            "and the compared starting charges plus the report's "
-            "sleep, divider, self-discharge and temperature derating inputs"
+            f"and the compared {_join_prose_list(compared_parts)} plus the report's "
+            f"{_join_prose_list(report_parts)} inputs"
         )
     else:
-        crossover_inputs = "and the report's sleep, divider, self-discharge and temperature derating inputs"
+        crossover_inputs = f"and the report's {_join_prose_list(report_parts)} inputs"
     lines.extend([
         "",
         "Profile crossover summary (estimates only, based on placeholder event costs) — days to Replace",
@@ -1467,6 +1547,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     crossover_headers = []
     if has_extra_sleep:
         crossover_headers.append(crossover_sleep_col)
+    if has_extra_divider:
+        crossover_headers.append("Divider drain (mA)")
     if has_extra_start_charge:
         crossover_headers.append("Starting charge (%)")
     crossover_headers.extend([
@@ -1479,22 +1561,29 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     lines.append("    " + " | ".join(crossover_headers))
 
     crossover_currents = sleep_currents if has_extra_sleep else [base_sleep_ma]
+    crossover_dividers = divider_drains if has_extra_divider else [base_divider_ma]
     for current in crossover_currents:
-        variant = base if current == base_sleep_ma else replace(base, sleep_ma=current)
-        for pct in start_charges:
-            summaries = _summarize_profile_crossover(
-                variant, constants, profiles, derating_by_profile,
-                temperature_indices=selected_indices,
-                start_charge_pct=pct,
-            )
-            for temperature, summary in zip(temperatures, summaries):
-                row = []
-                if has_extra_sleep:
-                    row.append(_fmt_num(current))
-                if has_extra_start_charge:
-                    row.append(f"{_fmt_num(pct)}%")
-                row.extend((temperature, *summary))
-                lines.append("    " + " | ".join(row))
+        for divider in crossover_dividers:
+            if current == base_sleep_ma and divider == base_divider_ma:
+                variant = base
+            else:
+                variant = replace(base, sleep_ma=current, divider_drain_ma=divider)
+            for pct in start_charges:
+                summaries = _summarize_profile_crossover(
+                    variant, constants, profiles, derating_by_profile,
+                    temperature_indices=selected_indices,
+                    start_charge_pct=pct,
+                )
+                for temperature, summary in zip(temperatures, summaries):
+                    row = []
+                    if has_extra_sleep:
+                        row.append(_fmt_num(current))
+                    if has_extra_divider:
+                        row.append(_fmt_estimated_drain(divider))
+                    if has_extra_start_charge:
+                        row.append(f"{_fmt_num(pct)}%")
+                    row.extend((temperature, *summary))
+                    lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2179,6 +2268,14 @@ def main(argv=None):
                         help="assumed starting battery charge percentage at installation (0–100, repeatable) "
                              "to also compare both profiles under --profile-compare; omitting or stating only 100 "
                              "keeps the default comparison output unchanged")
+    parser.add_argument("--compare-divider-drain", action="store_true",
+                        help="also compare both profiles under --profile-compare with the resistor-based "
+                             "estimated divider standing drain component; matching only the report's divider drain "
+                             "keeps the default comparison output unchanged")
+    parser.add_argument("--compare-divider-drain-ma", action="append", default=[], metavar="MA",
+                        help="stated divider standing drain component in mA (>= 0, repeatable) to also compare "
+                             "both profiles under --profile-compare; omitting or matching only the report's divider "
+                             "drain keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2263,6 +2360,12 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--compare-start-charge-pct", parser, maximum=100)
         for raw in args.compare_start_charge_pct
     ]
+    compare_divider_drains = [
+        _nonnegative_decimal(raw, "--compare-divider-drain-ma", parser)
+        for raw in args.compare_divider_drain_ma
+    ]
+    if args.compare_divider_drain:
+        compare_divider_drains.append(estimated_divider_ma)
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2328,6 +2431,7 @@ def main(argv=None):
             compare_temperatures=args.compare_temperature,
             compare_usage_patterns=args.compare_usage_pattern,
             compare_start_charge_pcts=compare_start_charge_pcts,
+            compare_divider_drain_ma=compare_divider_drains,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(

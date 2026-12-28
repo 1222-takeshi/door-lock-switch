@@ -205,6 +205,29 @@ python3 tools/battery_lifecycle.py \
   --compare-start-charge-pct 90
 ```
 
+Pass `--compare-divider-drain` (to add the resistor-based divider standing
+drain estimate from the nominal 120 kohm / 100 kohm divider or a supplied
+`--divider-top-ohm` / `--divider-bottom-ohm` pair) and/or repeat
+`--compare-divider-drain-ma` (in mA, >= 0) with `--profile-compare` to also
+compare both packs across stated divider standing drain component(s), reusing
+the separate divider drain framing (nonzero divider drain added to board-only
+sleep; 0 mA excludes a separate divider component), standalone or alongside
+`--compare-sleep-ma`, `--compare-temperature`, `--compare-usage-pattern` and
+`--compare-start-charge-pct`. Omitting both, or stating only the report's
+current divider drain, reproduces the default comparison output exactly.
+
+```sh
+python3 tools/battery_lifecycle.py \
+  --alkaline-self-discharge-pct-per-month 0.25 --nimh-self-discharge-pct-per-month 1.25 \
+  --derating-alkaline-pct-at-0c 20 --derating-alkaline-pct-at-40c 5 \
+  --derating-nimh-pct-at-0c 10 --derating-nimh-pct-at-40c 3 \
+  --profile-compare --compare-usage-pattern moderate --compare-usage-pattern heavy \
+  --compare-sleep-ma 0.2 --compare-sleep-ma 0.5 \
+  --compare-divider-drain --compare-divider-drain-ma 0.05 \
+  --compare-temperature winter \
+  --compare-start-charge-pct 90
+```
+
 <a name="light-press-crossover-summary"></a>
 
 The crossover summary sweeps 0–100 light presses per day (step 1) with all
