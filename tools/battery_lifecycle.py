@@ -14,6 +14,7 @@
                                      [--combined-spread] [--usage-patterns] [--profile-compare]
                                      [--compare-sleep-ma MA] ... [--compare-temperature TEMP] ...
                                      [--compare-usage-pattern PATTERN] ...
+                                     [--compare-start-charge-pct PCT] ...
                                      [--weekly-rhythm] [--held-button-drain] [--notification-cadence]
                                      [--year-profile] [--year-rhythm RHYTHM]
                                      [--winter-month MONTH] ... [--summer-month MONTH] ...
@@ -117,6 +118,13 @@ pattern(s) from --usage-patterns (0, 2, 4 or 10 light presses/day, firmware
 timer rate, zero notifications and zero lock cycles), standalone or alongside
 --compare-sleep-ma and --compare-temperature. Omitting --compare-usage-pattern
 reproduces the default comparison output exactly.
+Repeat --compare-start-charge-pct (0–100) with --profile-compare to also
+compare both profiles from stated starting installation charge percentage(s),
+reusing the starting-charge model from --start-charge-pct (offsetting initial
+counted consumption at installation), standalone or alongside --compare-sleep-ma,
+--compare-temperature and --compare-usage-pattern. Omitting
+--compare-start-charge-pct (or stating only 100) reproduces the default
+comparison output exactly.
 
 --weekly-rhythm compares weekday and weekend press rates for both profiles at
 nominal capacity, and appends a temperature sensitivity table for both profiles
@@ -1160,7 +1168,8 @@ def _format_int_ranges(values):
 
 def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by_profile,
                                  press_range=CROSSOVER_LIGHT_PRESS_RANGE,
-                                 temperature_indices=(0, 1, 2)):
+                                 temperature_indices=(0, 1, 2),
+                                 start_charge_pct=Decimal(100)):
     alkaline, nimh = profiles
     presses = tuple(press_range)
     cache = {}
@@ -1174,6 +1183,7 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
                     replace(base_scenario, light_presses_per_day=Decimal(count)),
                     constants,
                     temperature_derating_pct=rate,
+                    start_charge_pct=start_charge_pct,
                 ).days_to_replace
                 for count in presses
             ]
@@ -1220,7 +1230,8 @@ def _summarize_profile_crossover(base_scenario, constants, profiles, derating_by
     return tuple(summaries)
 
 
-def _selected_temperature_days(scenario, profile, constants, derating_by_profile, selected_indices):
+def _selected_temperature_days(scenario, profile, constants, derating_by_profile, selected_indices,
+                               start_charge_pct=Decimal(100)):
     rates = (Decimal(0), *derating_by_profile[profile.key])
     cache = {}
     days = []
@@ -1228,7 +1239,11 @@ def _selected_temperature_days(scenario, profile, constants, derating_by_profile
         rate = rates[index]
         if rate not in cache:
             cache[rate] = _format_transition_days(
-                simulate_lifecycle(profile, scenario, constants, temperature_derating_pct=rate)
+                simulate_lifecycle(
+                    profile, scenario, constants,
+                    temperature_derating_pct=rate,
+                    start_charge_pct=start_charge_pct,
+                )
             )
         days.append(cache[rate])
     return days
@@ -1236,7 +1251,8 @@ def _selected_temperature_days(scenario, profile, constants, derating_by_profile
 
 def _format_profile_comparison(scenarios, constants, profiles, derating_by_profile,
                                compare_sleep_ma=(), compare_temperatures=(),
-                               compare_usage_patterns=()):
+                               compare_usage_patterns=(),
+                               compare_start_charge_pcts=()):
     winter, summer = DERATING_TEMPERATURES_C
     all_temperatures = (
         ("nominal", "Nominal (20–25 °C)", "20–25 °C", None),
@@ -1284,6 +1300,20 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         validated_sleep.append(val)
 
+    validated_start_charges = []
+    for raw in compare_start_charge_pcts:
+        try:
+            val = _to_decimal(raw)
+        except (DecimalException, TypeError) as exc:
+            raise ValueError(
+                f"INVALID compare_start_charge_pct: {raw!r} (need a finite percentage from 0 to 100)"
+            ) from exc
+        if not val.is_finite() or not 0 <= val <= 100:
+            raise ValueError(
+                f"INVALID compare_start_charge_pct: {raw!r} (need a finite percentage from 0 to 100)"
+            )
+        validated_start_charges.append(val)
+
     report_base = scenarios[0]
     base_sleep_ma = _to_decimal(report_base.sleep_ma)
     base_divider_ma = _to_decimal(report_base.divider_drain_ma)
@@ -1302,6 +1332,8 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
     has_extra_sleep = len(sleep_currents) > 1 or any(
         val != _to_decimal(scenario.sleep_ma) for scenario in compared_scenarios for val in validated_sleep
     )
+    start_charges = sorted({Decimal(100), *validated_start_charges}, reverse=True)
+    has_extra_start_charge = len(start_charges) > 1
 
     lines = [
         "Battery profile comparison (estimates only, based on placeholder event costs) — Low / Replace (days)",
@@ -1335,6 +1367,16 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             )
         else:
             lines.append(f"  Sleep currents compared: {sleep_list}.")
+    if has_extra_start_charge:
+        start_charge_list = ", ".join(
+            f"{_fmt_num(pct)}% (baseline)" if pct == 100 else f"{_fmt_num(pct)}%"
+            for pct in start_charges
+        )
+        lines.append(f"  Starting charges compared: {start_charge_list}.")
+        lines.append(
+            "  Starting charge offsets counted consumption at installation; "
+            "Day 0 means the estimator reports that level or a more severe level at installation."
+        )
     if has_filtered_temperatures:
         temp_heading = "Temperature compared" if len(selected_temps) == 1 else "Temperatures compared"
         lines.append(f"  {temp_heading}: {', '.join(temperatures)}.")
@@ -1348,41 +1390,41 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
             derating_notes.append(f"{profile.label} {', '.join(parts)}")
         lines.append(f"  Applied temperature derating: {'; '.join(derating_notes)}.")
 
+    table_headers = ["Scenario"]
     if has_extra_sleep:
-        lines.append(
-            f"    Scenario | {sleep_col_header} | Temperature | "
-            + " | ".join(profile.label for profile in profiles)
+        table_headers.append(sleep_col_header)
+    if has_extra_start_charge:
+        table_headers.append("Starting charge (%)")
+    table_headers.append("Temperature")
+    table_headers.extend(profile.label for profile in profiles)
+    lines.append("    " + " | ".join(table_headers))
+
+    for scenario in compared_scenarios:
+        scenario_sleep_ma = _to_decimal(scenario.sleep_ma)
+        scenario_currents = sorted({scenario_sleep_ma, *validated_sleep}) if has_extra_sleep else [scenario_sleep_ma]
+        scenario_divider_daily = (
+            Decimal(_fmt_estimated_drain(_standing_daily_mah(_to_decimal(scenario.divider_drain_ma))))
+            if has_extra_sleep else Decimal(0)
         )
-        for scenario in compared_scenarios:
-            scenario_sleep_ma = _to_decimal(scenario.sleep_ma)
-            scenario_currents = sorted({scenario_sleep_ma, *validated_sleep})
-            scenario_divider_daily = Decimal(
-                _fmt_estimated_drain(_standing_daily_mah(_to_decimal(scenario.divider_drain_ma)))
-            )
-            for current in scenario_currents:
-                variant = scenario if current == scenario_sleep_ma else replace(scenario, sleep_ma=current)
-                daily_drain = _standing_daily_mah(current) + scenario_divider_daily
+        for current in scenario_currents:
+            variant = scenario if current == scenario_sleep_ma else replace(scenario, sleep_ma=current)
+            daily_drain = _standing_daily_mah(current) + scenario_divider_daily
+            for pct in start_charges:
                 days_by_profile = [
                     _selected_temperature_days(
-                        variant, profile, constants, derating_by_profile, selected_indices
+                        variant, profile, constants, derating_by_profile, selected_indices,
+                        start_charge_pct=pct,
                     )
                     for profile in profiles
                 ]
                 for temperature, *days in zip(temperatures, *days_by_profile):
-                    lines.append("    " + " | ".join([
-                        scenario.name, _fmt_num(current), _fmt_num(daily_drain), temperature, *days
-                    ]))
-    else:
-        lines.append("    Scenario | Temperature | " + " | ".join(profile.label for profile in profiles))
-        for scenario in compared_scenarios:
-            days_by_profile = [
-                _selected_temperature_days(
-                    scenario, profile, constants, derating_by_profile, selected_indices
-                )
-                for profile in profiles
-            ]
-            for temperature, *days in zip(temperatures, *days_by_profile):
-                lines.append("    " + " | ".join([scenario.name, temperature, *days]))
+                    row = [scenario.name]
+                    if has_extra_sleep:
+                        row.extend([_fmt_num(current), _fmt_num(daily_drain)])
+                    if has_extra_start_charge:
+                        row.append(f"{_fmt_num(pct)}%")
+                    row.extend([temperature, *days])
+                    lines.append("    " + " | ".join(row))
 
     lo, hi = CROSSOVER_LIGHT_PRESS_RANGE.start, CROSSOVER_LIGHT_PRESS_RANGE.stop - 1
     step = CROSSOVER_LIGHT_PRESS_RANGE.step
@@ -1392,6 +1434,23 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         if has_filtered_temperatures
         else "."
     )
+    if has_extra_sleep and has_extra_start_charge:
+        crossover_inputs = (
+            "and the compared sleep currents and starting charges plus the report's "
+            "divider, self-discharge and temperature derating inputs"
+        )
+    elif has_extra_sleep:
+        crossover_inputs = (
+            "and the compared sleep currents plus the report's "
+            "divider, self-discharge and temperature derating inputs"
+        )
+    elif has_extra_start_charge:
+        crossover_inputs = (
+            "and the compared starting charges plus the report's "
+            "sleep, divider, self-discharge and temperature derating inputs"
+        )
+    else:
+        crossover_inputs = "and the report's sleep, divider, self-discharge and temperature derating inputs"
     lines.extend([
         "",
         "Profile crossover summary (estimates only, based on placeholder event costs) — days to Replace",
@@ -1399,38 +1458,43 @@ def _format_profile_comparison(scenarios, constants, profiles, derating_by_profi
         f"timer {_fmt_num(base.timer_wakes_per_day)}/day, "
         f"notify {_fmt_num(base.notifications_per_day)}/day on Low/Replace, "
         f"lock {_fmt_num(base.lock_cycles_per_day)}/day, "
-        + (
-            "and the compared sleep currents plus the report's divider, self-discharge and temperature derating inputs"
-            if has_extra_sleep
-            else "and the report's sleep, divider, self-discharge and temperature derating inputs"
-        )
+        + crossover_inputs
         + temp_suffix,
         f"  Reports press counts where each profile has the longer days-to-Replace "
         f"(unbounded > finite) and any press count where the longer profile switches "
         f"within {lo}–{hi} presses/day.",
     ])
+    crossover_headers = []
     if has_extra_sleep:
-        lines.append(
-            f"    {crossover_sleep_col} | Temperature | {alkaline.label} longer (presses/day) | "
-            f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)"
-        )
-        for current in sleep_currents:
-            variant = base if current == base_sleep_ma else replace(base, sleep_ma=current)
+        crossover_headers.append(crossover_sleep_col)
+    if has_extra_start_charge:
+        crossover_headers.append("Starting charge (%)")
+    crossover_headers.extend([
+        "Temperature",
+        f"{alkaline.label} longer (presses/day)",
+        f"{nimh.label} longer (presses/day)",
+        "Equal (presses/day)",
+        "Crossover (presses/day)",
+    ])
+    lines.append("    " + " | ".join(crossover_headers))
+
+    crossover_currents = sleep_currents if has_extra_sleep else [base_sleep_ma]
+    for current in crossover_currents:
+        variant = base if current == base_sleep_ma else replace(base, sleep_ma=current)
+        for pct in start_charges:
             summaries = _summarize_profile_crossover(
-                variant, constants, profiles, derating_by_profile, temperature_indices=selected_indices,
+                variant, constants, profiles, derating_by_profile,
+                temperature_indices=selected_indices,
+                start_charge_pct=pct,
             )
             for temperature, summary in zip(temperatures, summaries):
-                lines.append("    " + " | ".join((_fmt_num(current), temperature, *summary)))
-    else:
-        lines.append(
-            f"    Temperature | {alkaline.label} longer (presses/day) | "
-            f"{nimh.label} longer (presses/day) | Equal (presses/day) | Crossover (presses/day)"
-        )
-        summaries = _summarize_profile_crossover(
-            base, constants, profiles, derating_by_profile, temperature_indices=selected_indices,
-        )
-        for temperature, summary in zip(temperatures, summaries):
-            lines.append("    " + " | ".join((temperature, *summary)))
+                row = []
+                if has_extra_sleep:
+                    row.append(_fmt_num(current))
+                if has_extra_start_charge:
+                    row.append(f"{_fmt_num(pct)}%")
+                row.extend((temperature, *summary))
+                lines.append("    " + " | ".join(row))
     return "\n".join(lines)
 
 
@@ -2108,6 +2172,10 @@ def main(argv=None):
                         help="stated built-in usage pattern (idle, light, moderate, heavy; repeatable) to compare "
                              "both profiles under --profile-compare using the --usage-patterns inputs; "
                              "omitting keeps the default comparison output unchanged")
+    parser.add_argument("--compare-start-charge-pct", action="append", default=[], metavar="PCT",
+                        help="assumed starting battery charge percentage at installation (0–100, repeatable) "
+                             "to also compare both profiles under --profile-compare; omitting or stating only 100 "
+                             "keeps the default comparison output unchanged")
     parser.add_argument("--weekly-rhythm", action="store_true",
                         help="append weekday/weekend usage estimates for both profiles "
                              "(with temperature derating when configured)")
@@ -2188,6 +2256,10 @@ def main(argv=None):
         _nonnegative_decimal(raw, "--compare-sleep-ma", parser)
         for raw in args.compare_sleep_ma
     ]
+    compare_start_charge_pcts = [
+        _nonnegative_decimal(raw, "--compare-start-charge-pct", parser, maximum=100)
+        for raw in args.compare_start_charge_pct
+    ]
 
     custom_sleep_ma = None
     if args.sleep_ma is not None:
@@ -2252,6 +2324,7 @@ def main(argv=None):
             compare_sleep_ma=compare_sleep_currents,
             compare_temperatures=args.compare_temperature,
             compare_usage_patterns=args.compare_usage_pattern,
+            compare_start_charge_pcts=compare_start_charge_pcts,
         ))
     if args.weekly_rhythm:
         print("\n" + _format_weekly_rhythm(
