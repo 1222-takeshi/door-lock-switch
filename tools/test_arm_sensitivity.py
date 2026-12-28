@@ -32,7 +32,7 @@ def parse_sweep_table(text):
                         "travel scale (x)", "torque scale (x)", "arm flex (deg)",
                         "horn twist (deg)", "lag (%)", "cancellation (%)",
                         "pivot offset (mm)", "vertical offset (mm)", "dome height (mm)",
-                        "elapsed (months)", "radius diff (mm)") or set(cells[0]) == {"-"}:
+                        "elapsed (months)", "radius diff (mm)", "horn tol (mm)") or set(cells[0]) == {"-"}:
             continue
         rows.append(cells)
     return rows
@@ -1025,6 +1025,115 @@ class ArmSensitivityTest(unittest.TestCase):
                 self.assertEqual(out.returncode, 2)
                 self.assertIn("INVALID", out.stderr)
                 self.assertEqual(out.stdout, "")
+
+    def test_horn_tolerance_sweep_at_nominal_geometry(self):
+        out = run("--horn-tolerance-sweep")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("analysis inputs, not measurements", out.stdout)
+        self.assertIn("distinct from the #285 arm-radius redesign sweep", out.stdout)
+        self.assertIn("pad_radius 26 mm", out.stdout)
+        self.assertIn("1.75 mm of press depth", out.stdout)
+        self.assertIn("at the required swing", out.stdout)
+        self.assertIn("unreconciled", out.stdout)
+        self.assertIn("2-4 N rocker force estimate remains unverified", out.stdout)
+        for word in ("PASS", "FAIL", "WARN", "OK:"):
+            self.assertNotIn(word, out.stdout)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows, [
+            ["-0.5", "25.50", "2.97", "1.77", "5.94", "12.70", "3.70"],
+            ["-0.25", "25.75", "2.79", "1.59", "5.26", "11.83", "3.75"],
+            ["0", "26.00", "2.62", "1.42", "4.60", "11.00", "3.80"],
+            ["+0.25", "26.25", "2.44", "1.24", "3.96", "10.20", "3.84"],
+            ["+0.5", "26.50", "2.26", "1.06", "3.35", "9.43", "3.87"],
+        ])
+        # Nominal row matches both --arm-radius-sweep and the nominal --sweep row.
+        radius_rows = parse_sweep_table(run("--arm-radius-sweep").stdout)
+        self.assertEqual(rows[2][1:], radius_rows[2])
+        nominal = run("--sweep", "--shaft-offsets", "0", "--foam-tapes", "0",
+                      "--print-tols", "0", "--torque-scales", "1")
+        self.assertEqual(nominal.returncode, 0, nominal.stderr)
+        nominal_row, = parse_sweep_table(nominal.stdout)
+        self.assertEqual(rows[2][2:], nominal_row[4:8] + nominal_row[9:])
+        # At -1, 0, +1 mm, geometry matches #285 while wall force is evaluated at required swing.
+        band = parse_sweep_table(run("--horn-tolerance-sweep", "--horn-tolerances", "-1,0,+1").stdout)
+        self.assertEqual([row[1:6] for row in band], [row[:5] for row in radius_rows[1:4]])
+        self.assertEqual([row[6] for row in band], ["3.58", "3.80", "3.94"])
+
+    def test_horn_tolerance_sweep_custom_tolerances_swing_and_unreachable(self):
+        out = run("--horn-tolerance-sweep", "--horn-tolerances", "-25,-2,-0,+2", "--swing", "30")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = parse_sweep_table(out.stdout)
+        self.assertEqual(rows, [
+            ["-25", "1.00", "20.29", "19.09", "n/a", "n/a", "n/a"],
+            ["-2", "24.00", "4.03", "2.83", "10.59", "n/a", "n/a"],
+            ["0", "26.00", "2.62", "1.42", "4.60", "30.00", "1.76"],
+            ["+2", "28.00", "1.20", "0.00", "0.00", "18.76", "2.79"],
+        ])
+        # Positive tolerance large enough to place the pad past the target at rest yields negative swing.
+        past = run("--horn-tolerance-sweep", "--horn-tolerances=+5")
+        self.assertEqual(past.returncode, 0, past.stderr)
+        past_row, = parse_sweep_table(past.stdout)
+        self.assertEqual(past_row[:2], ["+5", "31.00"])
+        self.assertLess(float(past_row[5]), 0.0)
+        self.assertGreater(float(past_row[6]), 0.0)
+
+    def test_horn_tolerance_sweep_rejects_invalid_inputs(self):
+        mode = "--horn-tolerance-sweep"
+        tols = "--horn-tolerances"
+        cases = [
+            (tols, "0"),
+            (tols, "0", "--sweep"),
+            (tols, "0", "--arm-radius-sweep"),
+            (tols, "0", "--horn-flex-sweep"),
+            (mode, "--sweep"),
+            (mode, "--arm-radius-sweep"),
+            (mode, "--asymmetric-pad-radius-sweep"),
+            (mode, "--horn-flex-sweep"),
+            (mode, "--travel-scale-sweep"),
+            (mode, "--worst-corner"),
+            (mode, "--monte-carlo"),
+            (mode, "--radius-diffs", "0"),
+            (mode, "--horn-twists", "0"),
+            (mode, "--plate-offsets", "0"),
+            (mode, "--delta", "1"),
+            (mode, "--delta-deg", "1"),
+            (mode, "--swing", "0"),
+            (mode, "--swing", "4"),
+            (mode, "--swing", "46"),
+        ]
+        cases.extend(
+            (mode, tols, value)
+            for value in ("", "0,", "nan", "inf", "-inf", "1e999", "abc", "-26", "-30", "0,-26")
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 2)
+                self.assertIn("INVALID", out.stderr)
+                self.assertEqual(out.stdout, "")
+
+    def test_horn_tolerance_options_preserve_horn_twists_abbreviation(self):
+        expected = run("--horn-flex-sweep", "--horn-twists", "0,1")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for args in (("--horn-flex-sweep", "--horn-t", "0,1"),
+                     ("--horn-flex-sweep", "--horn-t=0,1")):
+            with self.subTest(args=args):
+                out = run(*args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, expected.stdout)
+                self.assertEqual(out.stderr, expected.stderr)
+
+    def test_print_horn_tolerance_sweep_validates_nominal_and_overflow(self):
+        mod = load_module()
+        nominal = mod.read_inputs()
+        for bad_radius in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(bad_radius=bad_radius):
+                with self.assertRaises(ValueError):
+                    mod.print_horn_tolerance_sweep(dict(nominal, pad_radius=bad_radius), 11.0, (0.0,))
+        with self.assertRaises(ValueError):
+            mod.print_horn_tolerance_sweep(nominal, 4.0, (0.0,))
+        with self.assertRaises(ValueError):
+            mod.print_horn_tolerance_sweep(nominal, 11.0, (-26.0,))
 
     def test_rocker_stiffness_sweep_scales_travel_after_first_touch(self):
         out = run("--rocker-stiffness-sweep")
