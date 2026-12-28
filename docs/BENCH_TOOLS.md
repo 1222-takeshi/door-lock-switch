@@ -80,6 +80,14 @@ seating errors from −3° to +3° in 1° steps at nominal geometry. A positive 
 moves the upper pad away from the wall and the lower pad toward it. See the
 [rest-angle seating error study](OFFSET_MITIGATION.md#rest-angle-seating-error-issue-247).
 
+Run `python3 tools/arm_sensitivity.py --rest-trim-sweep [--swing DEG] [--rest-trims DEG,...]`
+to sweep stated deliberate servo rest-angle trim offsets around the 90° rest
+angle (default −3° to +3° in 1° steps, i.e. 87°–93°, as analysis inputs,
+distinct from the `#247` rest-angle seating error axis) and report the trimmed
+rest angle, flat and out-tilted rest clearances, first touch and required
+swing for both pads at nominal geometry. See the
+[servo rest-angle trim study](OFFSET_MITIGATION.md#servo-rest-angle-trim-issue-448).
+
 Run `python3 tools/arm_sensitivity.py --spline-offset-sweep [--swing DEG] [--shaft-offsets MM,...]`
 to report each pad's rest clearances and required swing with the horn seated
 one tooth off in either direction. See the
