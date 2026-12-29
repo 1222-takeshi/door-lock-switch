@@ -7479,6 +7479,128 @@ void testBatteryResetAfterReplaceCrossingLightPress() {
   assertNoNetworkCalls();
 }
 
+// Two consecutive timer wakes that cross the estimator first into Low and then
+// into Replace, with a manual light toggle between them (#508). Each timer
+// charge alone is far too small to cover both boundaries (500 mAh apart), so
+// Wake 1 crosses into Low on charge (1199.875 -> 1200.175 mAh; the pre-charge
+// estimate would still read Ok) and Wake 2 crosses into Replace because the rest
+// voltage sags to the Replace range between wakes. Pins, in both notification
+// configurations:
+//   - each wake charges MAH_PER_TIMER_WAKE before its first ADC sample and
+//     classifies in order (Ok -> Low -> Replace), notify charges coming after
+//     classification and only when the stub connects;
+//   - neither timer wake touches the light state, so the manual toggle leaves
+//     g_lightNextUpper stale (desynchronised from the physical rocker);
+//   - the next press misses on the already-in upper half, and the one after
+//     that toggles cleanly: re-convergence within one tap.
+void testTwoTimerWakesLowThenReplaceWithManualToggle(bool wake1Connects,
+                                                     bool wake2Connects) {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+  g_lockCycleCount = 7;
+  const float chargeBefore = 1199.875f;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVoltsOk = fixtureRestVolts();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), restVoltsOk, -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+  assert(batteryLevel(pctBefore) == battery::Level::Ok);
+  assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+  assert(!rockerUpperIn && rockerChanges == 0);
+  assertNoNetworkCalls();
+
+  // Wake 1: the timer charge crosses Ok -> Low.
+  const uint32_t bootAfterCold = g_bootCount;
+  const float chargeAtWake1 = chargeBefore + MAH_PER_TIMER_WAKE;
+  assert(batteryLevel(battery::estimatePercent(
+             activeProfile(), restVoltsOk, -1.0f, chargeAtWake1,
+             LOAD_CELL_MIN_V)) == battery::Level::Low);
+  float chargeAfterWake1 = chargeAtWake1;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Low, wake1Connects,
+                               wake1Connects, wake1Connects ? 200 : 0);
+  if (wake1Connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake1 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  assert(!wake1Connects && !wake2Connects);
+  runBatteryTimerWake(restVoltsOk, battery::Level::Low);
+  assertNoNetworkCalls();
+#endif
+  const float pctAfterWake1 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake1);
+  assert(g_consumedMah == chargeAfterWake1);
+  assert(pctAfterWake1 < pctBefore &&
+         batteryLevel(pctAfterWake1) == battery::Level::Low);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+  assert(g_lockCycleCount == 7);
+
+  // Manual toggle between the wakes: the rocker moves, the tracked side not.
+  network = StubNetwork();
+  toggleRockerByHand();
+  assert(rockerUpperIn && rockerChanges == 1u);
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_consumedMah == chargeAfterWake1 && g_lastBatteryPct == pctAfterWake1);
+  assert(g_lightNextUpper && g_lightNextUpper == rockerUpperIn);
+
+  // Wake 2: rest voltage sags into the Replace range; the wake still charges
+  // its own timer cost before sampling and classifying Low -> Replace.
+  batteryAdcMilliVolts = 2100;
+  const float restVoltsReplace = fixtureRestVolts();
+  const float chargeAtWake2 = chargeAfterWake1 + MAH_PER_TIMER_WAKE;
+  const float pctAtWake2 = battery::estimatePercent(
+      activeProfile(), restVoltsReplace, -1.0f, chargeAtWake2, LOAD_CELL_MIN_V);
+  assert(batteryLevel(pctAtWake2) == battery::Level::Replace);
+  assert(pctAtWake2 < pctAfterWake1);
+  float chargeAfterWake2 = chargeAtWake2;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Replace, wake2Connects,
+                               wake2Connects, wake2Connects ? 200 : 0);
+  if (wake2Connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake2 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  runBatteryTimerWake(restVoltsReplace, battery::Level::Replace);
+  assertNoNetworkCalls();
+#endif
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake2);
+  assert(g_consumedMah == chargeAfterWake2);
+  assert(g_lastBatteryPct == pctAtWake2);
+  assert(g_lightNextUpper && rockerUpperIn && rockerChanges == 1u);
+  assert(g_lockCycleCount == 7);
+
+  // Re-convergence within one tap: miss on the stale upper side, then toggle.
+  network = StubNetwork();
+  tapLightButton(false);
+  assert(rockerUpperIn && rockerChanges == 1u && !g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake2 + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAtWake2);
+  assertNoNetworkCalls();
+
+  tapLightButton(true);
+  assert(!rockerUpperIn && rockerChanges == 2u && g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake2 + 2 * MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAtWake2);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+}
+
 void testPowerCutMidPress() {
   // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
   resetFixture();
@@ -7877,6 +7999,13 @@ int main() {
   testTimerWakeReplaceCrossingDoorOpenThenLightPress(true);
 #endif
   testBatteryResetAfterReplaceCrossingLightPress();
+  testTwoTimerWakesLowThenReplaceWithManualToggle(false, false);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  // Wake 2 stays voltage-limited, so a successful notify charge would not move
+  // its estimate (runTimerWakeWithNotification expects it to); Wake 2 therefore
+  // only runs the connect-timeout branch here.
+  testTwoTimerWakesLowThenReplaceWithManualToggle(true, false);
+#endif
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
 }
