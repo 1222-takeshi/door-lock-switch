@@ -7601,6 +7601,113 @@ void testTwoTimerWakesLowThenReplaceWithManualToggle(bool wake1Connects,
   assertNoNetworkCalls();
 }
 
+// Timer wake that crosses Ok -> Low on its own charge while the light button
+// (GPIO33) is held HIGH through the wake and the following re-wakes (#510).
+// Pins, in both notification configurations:
+//   - the held-button timer wake never reads GPIO33 or moves the light; it
+//     charges MAH_PER_TIMER_WAKE before the first ADC sample, then classifies
+//     (the pre-charge estimate would still read Ok), and only then notifies
+//     (charge after classification, only when the stub connects);
+//   - the latched EXT1 re-wakes press the pending sides in order while the
+//     button stays held, charge only MAH_PER_LIGHT_PUSH each, and neither
+//     reclassify nor notify: the cached Low percentage is unchanged;
+//   - once released, the next timer wake stays Low and classifies again.
+void testTimerWakeLowCrossingHeldLightButtonChain(bool connects) {
+  resetFixture();
+  assert(PIN_LIGHT_BUTTON == 33 && PIN_DOOR_SENSOR == 35);
+  assert(digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+  g_lockCycleCount = 7;
+  const float chargeBefore = 1199.875f;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+  assert(batteryLevel(pctBefore) == battery::Level::Ok);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+  assertNoNetworkCalls();
+
+  // Wake 1: timer wake, GPIO33 held. The charge alone crosses into Low.
+  const uint32_t bootAfterCold = g_bootCount;
+  const float chargeAtWake1 = chargeBefore + MAH_PER_TIMER_WAKE;
+  assert(batteryLevel(battery::estimatePercent(
+             activeProfile(), restVolts, -1.0f, chargeAtWake1,
+             LOAD_CELL_MIN_V)) == battery::Level::Low);
+  float chargeAfterWake1 = chargeAtWake1;
+  lightButtonHeld = true;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Low, connects, connects,
+                               connects ? 200 : 0, lightWakeBit);
+  if (connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake1 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  assert(!connects);
+  runBatteryTimerWake(restVolts, battery::Level::Low, lightWakeBit);
+  assertNoNetworkCalls();
+#endif
+  const float pctLow = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake1);
+  assert(g_consumedMah == chargeAfterWake1);
+  assert(pctLow < pctBefore && batteryLevel(pctLow) == battery::Level::Low);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+  assert(g_lockCycleCount == 7);
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+
+  // Wake 2: latched re-wake, still held: presses upper, re-latches.
+  network = StubNetwork();
+  runLightWake(true);
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(rockerUpperIn && rockerChanges == 1u && !g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake1 + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctLow);
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+  assertNoNetworkCalls();
+
+  // Wake 3: released before sleep: presses lower, nothing re-latched.
+  lightButtonHeld = false;
+  runLightWake(false);
+  const float chargeAfterChain = chargeAfterWake1 + 2 * MAH_PER_LIGHT_PUSH;
+  assert(g_bootCount == bootAfterCold + 3);
+  assert(!rockerUpperIn && rockerChanges == 2u && g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterChain);
+  assert(g_lastBatteryPct == pctLow);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+
+  // The next timer wake charges first, still classifies Low and (when
+  // configured) notifies again; the light state is untouched.
+  const float chargeAtNext = chargeAfterChain + MAH_PER_TIMER_WAKE;
+  const float pctNext = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeAtNext, LOAD_CELL_MIN_V);
+  assert(batteryLevel(pctNext) == battery::Level::Low && pctNext < pctLow);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Low, connects, connects,
+                               connects ? 200 : 0);
+  assert(g_consumedMah ==
+         chargeAtNext + (connects ? MAH_PER_NOTIFY : 0.0f));
+#else
+  runBatteryTimerWake(restVolts, battery::Level::Low);
+  assertNoNetworkCalls();
+  assert(g_consumedMah == chargeAtNext);
+#endif
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtNext);
+  assert(g_lastBatteryPct == pctNext);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 2u);
+  assert(g_lockCycleCount == 7);
+}
+
 void testPowerCutMidPress() {
   // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
   resetFixture();
@@ -8005,6 +8112,10 @@ int main() {
   // its estimate (runTimerWakeWithNotification expects it to); Wake 2 therefore
   // only runs the connect-timeout branch here.
   testTwoTimerWakesLowThenReplaceWithManualToggle(true, false);
+#endif
+  testTimerWakeLowCrossingHeldLightButtonChain(false);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testTimerWakeLowCrossingHeldLightButtonChain(true);
 #endif
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
