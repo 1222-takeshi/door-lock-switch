@@ -7463,11 +7463,17 @@ void testBatteryResetAfterReplaceCrossingLightPress() {
   // and the next press is a first press on a fresh estimator. The upper half
   // is already in, so the rocker does not change.
   simulateColdBoot();
+  runWake();
+  const float pctAfterColdBoot = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, 0.0f, LOAD_CELL_MIN_V);
+  assert(g_bootCount == 1 && wakeTrace.chargeAtFirstAdc == 0.0f);
   assert(g_lightNextUpper && g_consumedMah == 0.0f);
+  assert(g_lastBatteryPct == pctAfterColdBoot);
+  assert(!railEnabledThisWake && commands.empty());
   startLightWake();
   runLightWake(true);
-  assert(g_bootCount == 1);
-  assert(g_consumedMah == MAH_PER_LIGHT_PUSH && g_lastBatteryPct == 100.0f);
+  assert(g_bootCount == 2);
+  assert(g_consumedMah == MAH_PER_LIGHT_PUSH && g_lastBatteryPct == pctAfterColdBoot);
   assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
   assert(wakeCause == 0 && wakeExt1Status == 0);
   assertNoNetworkCalls();
