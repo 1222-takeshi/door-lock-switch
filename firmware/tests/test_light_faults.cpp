@@ -7902,6 +7902,63 @@ void testLightPressCrossesIntoLowHeldButton(bool connects) {
   assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
 }
 
+// Battery-reset gesture performed while the estimator reads Replace and the
+// door reads open (GPIO35 low) (#516). A prior light press leaves the light
+// state non-default (g_lightNextUpper false). Pins, in both notification
+// configurations:
+//   - the reset wake zeroes consumption and caches 100% before any LED blink,
+//     skips the lock path (no door read, servo, ADC or Wi-Fi) and sends no
+//     Replace notification even though the pre-reset level was Replace;
+//   - the reset leaves the RTC light state alone; after RTC loss (battery
+//     change) the light state returns to the documented default (next = upper);
+//   - the next press is a first press on a fresh estimator.
+void testBatteryResetAtReplaceDoorOpen() {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && doorSensorLevel == LOW);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+  batteryAdcMilliVolts = 3000;
+  g_lockCycleCount = 7;
+  g_consumedMah = activeProfile().capacityMah * 0.9f;
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assertNoNetworkCalls();
+
+  // Wake 1: a light press leaves the light state non-default.
+  startLightWake();
+  runLightWake(true);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assert(g_consumedMah ==
+         activeProfile().capacityMah * 0.9f + MAH_PER_LIGHT_PUSH);
+  assertNoNetworkCalls();
+
+  // Wake 2: reset gesture with the door open at Replace.
+  const uint32_t bootBefore = g_bootCount;
+  runBatteryResetWake(8000, 8000);
+  assert(doorSensorLevel == LOW && g_bootCount == bootBefore + 1);
+  assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+  assert(wakeTrace.doorSensorReads == 0 && wakeTrace.lockAttachCount == 0 &&
+         wakeTrace.lockCommands.empty() && wakeTrace.chargeAtFirstAdc < 0.0f);
+  assert(g_lockCycleCount == 7 && !lockSwitchClosed);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assertNoNetworkCalls();
+
+  // RTC loss: light state returns to the documented default; the next press is
+  // a first press on a fresh estimator (upper already in, so no rocker change).
+  simulateColdBoot();
+  runWake();
+  assert(g_bootCount == 1 && g_lightNextUpper && g_consumedMah == 0.0f);
+  assert(!railEnabledThisWake && commands.empty());
+  assertNoNetworkCalls();
+  startLightWake();
+  runLightWake(true);
+  assert(g_bootCount == 2 && g_consumedMah == MAH_PER_LIGHT_PUSH);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assert(wakeTrace.doorSensorReads == 0 && wakeTrace.lockAttachCount == 0);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assertNoNetworkCalls();
+}
+
 void testPowerCutMidPress() {
   // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
   resetFixture();
@@ -8321,6 +8378,7 @@ int main() {
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testLightPressCrossesIntoLowHeldButton(true);
 #endif
+  testBatteryResetAtReplaceDoorOpen();
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
 }
