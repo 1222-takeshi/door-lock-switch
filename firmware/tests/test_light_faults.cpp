@@ -7708,6 +7708,95 @@ void testTimerWakeLowCrossingHeldLightButtonChain(bool connects) {
   assert(g_lockCycleCount == 7);
 }
 
+// Light press that crosses the estimator into Replace while the door reads
+// open (GPIO35 low) (#512). At 1699.875 mAh the fixture reads Low; the press
+// charge (MAH_PER_LIGHT_PUSH, applied after the stroke) lifts the accumulator
+// to Replace. Mirrors testLightPressCrossesIntoLowDoorOpen(). Pins, in both
+// notification configurations:
+//   - the light-only wake runs the press exactly once and skips the lock path
+//     (no door read, servo, ADC, LED or Wi-Fi) and leaves the cache at Low;
+//   - the following open-door timer wake charges MAH_PER_TIMER_WAKE before the
+//     first ADC sample, classifies and caches Replace without LED blinks, and
+//     (configured) POSTs that estimate before MAH_PER_NOTIFY is charged;
+//   - the Replace crossing is not notified a second time by the next press.
+void testLightPressCrossesIntoReplaceDoorOpen(bool connects) {
+  const float chargeBefore = 1699.875f;
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && doorSensorLevel == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+  g_lockCycleCount = 7;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  const float pctBefore = g_lastBatteryPct;
+  assert(batteryLevel(pctBefore) == battery::Level::Low);
+  assert(ledBlinks == 2);
+  assertNoNetworkCalls();
+
+  const float chargeAfterLight = chargeBefore + MAH_PER_LIGHT_PUSH;
+  const float pctAfterLight = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeAfterLight, LOAD_CELL_MIN_V);
+  assert(batteryLevel(pctAfterLight) == battery::Level::Replace);
+  assert(batteryLevel(battery::estimatePercent(
+             activeProfile(), restVolts, -1.0f, chargeBefore,
+             LOAD_CELL_MIN_V)) == battery::Level::Low);
+
+  // Wake 1: light-only EXT1 wake with the door open; the lock path must not run
+  // and the crossing is not classified.
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const uint32_t bootBefore = g_bootCount;
+  const unsigned changesBefore = rockerChanges;
+  allowLockServo = false;  // The servo stub rejects any lock attach.
+  startLightWake();
+  assert(wakeExt1Status == lightWakeBit);
+  runLightWake(true);
+  assert(g_bootCount == bootBefore + 1);
+  assert(wakeTrace.lightAttachCount == 1);
+  assert(wakeTrace.chargeAtLightPowerOff == chargeBefore);
+  assert(rockerUpperIn && rockerChanges == changesBefore + 1u);
+  assert(!g_lightNextUpper);
+  assert(wakeTrace.doorSensorReads == 0 && wakeTrace.lockAttachCount == 0 &&
+         wakeTrace.lockCommands.empty());
+  assert(doorSensorLevel == LOW && !lockSwitchClosed && g_lockCycleCount == 7);
+  assert(adcReads == adcBefore && ledBlinks == blinksBefore);
+  assert(wakeTrace.chargeAtFirstAdc < 0.0f);
+  assert(g_consumedMah == chargeAfterLight);
+  assert(g_lastBatteryPct == pctBefore &&
+         batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assertNoNetworkCalls();
+
+  // Wake 2: the open-door timer wake surfaces the Replace crossing.
+  const float chargeAfterTimer = chargeAfterLight + MAH_PER_TIMER_WAKE;
+  const int blinksBeforeTimer = ledBlinks;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Replace, connects, connects,
+                               connects ? 200 : 0);
+  assert(network.chargeAtWifiStart == chargeAfterTimer);
+  assert(g_consumedMah == chargeAfterTimer + (connects ? MAH_PER_NOTIFY : 0.0f));
+  if (connects) {
+    assertSuccessfulNotification();
+  }
+#else
+  assert(!connects);
+  runBatteryTimerWake(restVolts, battery::Level::Replace);
+  assert(g_consumedMah == chargeAfterTimer);
+  assertNoNetworkCalls();
+#endif
+  assert(wakeTrace.chargeAtFirstAdc == chargeAfterTimer);
+  assert(ledBlinks == blinksBeforeTimer);
+  assert(g_lastBatteryPct < pctBefore &&
+         batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assert(g_lockCycleCount == 7 && !lockSwitchClosed);
+
+  // The next press still alternates cleanly with no unexpected network calls.
+  network = StubNetwork();
+  doorSensorLevel = LOW;
+  assertNextLightPressStillWorks();
+}
+
 void testPowerCutMidPress() {
   // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
   resetFixture();
@@ -8106,6 +8195,12 @@ int main() {
   testTimerWakeReplaceCrossingDoorOpenThenLightPress(true);
 #endif
   testBatteryResetAfterReplaceCrossingLightPress();
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testLightPressCrossesIntoReplaceDoorOpen(true);
+  testLightPressCrossesIntoReplaceDoorOpen(false);
+#else
+  testLightPressCrossesIntoReplaceDoorOpen(false);
+#endif
   testTwoTimerWakesLowThenReplaceWithManualToggle(false, false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   // Wake 2 stays voltage-limited, so a successful notify charge would not move
