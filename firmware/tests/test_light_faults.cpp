@@ -7799,8 +7799,9 @@ void testLightPressCrossesIntoReplaceDoorOpen(bool connects) {
 
 // Light press that crosses the estimator into Replace while the door reads
 // open (GPIO35 low) (#512) with a manual rocker toggle landing mid-stroke
-// (#518). At 1699.875 mAh the fixture reads Low; the press charge (MAH_PER_LIGHT_PUSH, applied after the stroke) lifts the accumulator
-// to Replace. Mirrors testLightPressCrossesIntoReplaceDoorOpen(). Pins, in both
+// (#518). At 1699.875 mAh the fixture reads Low; the press charge
+// (MAH_PER_LIGHT_PUSH, applied after the stroke) lifts the accumulator to
+// Replace. Mirrors testLightPressCrossesIntoReplaceDoorOpen(). Pins, in both
 // notification configurations:
 //   - a hand toggle halfway through the outbound sweep does not abort the press:
 //     it completes once, the press adds no rocker change of its own (the
