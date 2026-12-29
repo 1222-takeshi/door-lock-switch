@@ -8103,6 +8103,141 @@ void testReplaceCrossingPressDoorClosesInStroke(bool connects) {
   }
 }
 
+// First-boot light press (no RTC state) whose battery estimate is already Low
+// (#525). The cold-booted RTC has zero charge, a 100% cache and the default
+// upper-first side; the fixture voltage (2240 mV) reads Low by itself, so the
+// first wake that measures moves the estimator from the cached Ok into Low.
+// Pins, for an upper-in and a lower-in rocker, in both notification
+// configurations:
+//   - the first press behaves as a first press: upper stroke from the RTC
+//     default, one attach, nothing measured, blinked or notified, the 100%
+//     cache survives and only MAH_PER_LIGHT_PUSH is charged after the stroke;
+//   - the next wake (timer, or latched door wake with or without a closing
+//     lock) surfaces Low: the ADC sees the press charge (plus lock charge),
+//     Low is 2 blinks (door wake) and the (configured) POST precedes
+//     MAH_PER_NOTIFY;
+//   - the following light press alternates to the lower side with no further
+//     notification.
+void testFirstBootLightPressCrossesIntoLow(bool viaDoor, bool lockCloses,
+                                           bool connects) {
+  for (const bool upperAlreadyIn : {false, true}) {
+    resetFixture();
+    batteryAdcMilliVolts = 2240;  // Rest voltage alone gives Low.
+    rockerUpperIn = upperAlreadyIn;
+    assert(PIN_DOOR_SENSOR == 35 && doorSensorLevel == LOW);
+    assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+    assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+    assert(g_bootCount == 0 && g_consumedMah == 0.0f &&
+           g_lastBatteryPct == 100.0f && g_lightNextUpper);
+    const float restVolts = fixtureRestVolts();
+    assert(batteryLevel(battery::estimatePercent(
+               activeProfile(), restVolts, -1.0f, MAH_PER_LIGHT_PUSH,
+               LOAD_CELL_MIN_V)) == battery::Level::Low);
+    assertNoNetworkCalls();
+
+    // Wake 1: the very first wake is a light press; no RTC state exists.
+    allowLockServo = false;  // The servo stub rejects any lock attach.
+    startLightWake();
+    assert(wakeExt1Status == lightWakeBit);
+    runLightWake(true);
+    assert(g_bootCount == 1);
+    assert(wakeTrace.lightAttachCount == 1);
+    assert(rockerUpperIn && rockerChanges == (upperAlreadyIn ? 0u : 1u));
+    assert(!g_lightNextUpper);
+    assert(wakeTrace.doorSensorReads == 0 && wakeTrace.lockAttachCount == 0 &&
+           wakeTrace.lockCommands.empty());
+    assert(g_lockCycleCount == 0 && !lockSwitchClosed);
+    assert(adcReads == 0 && ledBlinks == 0);
+    assert(wakeTrace.chargeAtFirstAdc < 0.0f);
+    assert(g_consumedMah == MAH_PER_LIGHT_PUSH);
+    assert(g_lastBatteryPct == 100.0f);
+    assert(wakeCause == 0 && wakeExt1Status == 0);
+    assertNoNetworkCalls();
+
+    // Wake 2: the first measurement surfaces Low.
+    const unsigned changesAfterPress = rockerChanges;
+    if (!viaDoor) {
+      const float chargeAtEstimate = MAH_PER_LIGHT_PUSH + MAH_PER_TIMER_WAKE;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+      // The estimate is voltage-limited here, so the notification charge does
+      // not move the percentage; the shared timer helper cannot be used.
+      const float expectedPct = battery::estimatePercent(
+          activeProfile(), restVolts, -1.0f, chargeAtEstimate, LOAD_CELL_MIN_V);
+      assert(batteryLevel(expectedPct) == battery::Level::Low);
+      expectNotification(battery::Level::Low, expectedPct, connects, connects,
+                         connects ? 200 : 0);
+      const int adcBeforeTimer = adcReads;
+      const uint32_t timerStartMs = nowMs;
+      wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+      wakeExt1Status = 0;
+      wakeDeadlineMs = timerStartMs + WIFI_TIMEOUT_MS + 200u;
+      runWake();
+      wakeDeadlineMs = 0;
+      assert(adcReads == adcBeforeTimer + 16);
+      assert(wakeTrace.chargeAtFirstAdc == chargeAtEstimate);
+      assert(wakeTrace.lightAttachCount == 0 && wakeTrace.lockAttachCount == 0);
+      assert(network.chargeAtWifiStart == chargeAtEstimate);
+      assert(network.cachedPctAtWifiStart == expectedPct);
+      if (connects) {
+        assertSuccessfulNotification();
+        assert(network.chargeAtPost == chargeAtEstimate);
+        assert(network.cachedPctAtPost == expectedPct);
+        assert(nowMs - timerStartMs < WIFI_TIMEOUT_MS);
+      } else {
+        assert(nowMs - timerStartMs >= WIFI_TIMEOUT_MS);
+      }
+      assert(g_lastBatteryPct == expectedPct);
+      assert(g_consumedMah ==
+             chargeAtEstimate + (connects ? MAH_PER_NOTIFY : 0.0f));
+#else
+      assert(!connects);
+      runBatteryTimerWake(restVolts, battery::Level::Low);
+      assert(g_consumedMah == chargeAtEstimate);
+      assertNoNetworkCalls();
+#endif
+      assert(ledBlinks == 0);
+    } else {
+      const int blinksBefore = ledBlinks;
+      modelDoorExt1Wake = true;
+      doorSensorLevel = HIGH;
+      wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+      wakeExt1Status = doorWakeBit;
+      runLatchedDoorLockWake(lockCloses, battery::Level::Low, connects,
+                             connects, connects ? 200 : 0);
+      assert(ledBlinks == blinksBefore + 2);
+      assert(g_lockCycleCount == (lockCloses ? 1u : 0u));
+      const float chargeAtEstimate =
+          MAH_PER_LIGHT_PUSH + (lockCloses ? MAH_PER_LOCK_CYCLE : 0.0f);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+      assert(network.chargeAtWifiStart == chargeAtEstimate);
+      if (connects) assertSuccessfulNotification();
+      assert(g_consumedMah ==
+             chargeAtEstimate + (connects ? MAH_PER_NOTIFY : 0.0f));
+#else
+      assert(g_consumedMah == chargeAtEstimate);
+      assertNoNetworkCalls();
+#endif
+    }
+    assert(g_lastBatteryPct < 100.0f &&
+           batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+    assert(rockerUpperIn && rockerChanges == changesAfterPress);
+    assert(!g_lightNextUpper);
+
+    // The following press alternates to the lower side, nothing notified.
+    allowLockServo = false;
+    const float chargeBeforeNext = g_consumedMah;
+    const float pctBeforeNext = g_lastBatteryPct;
+    network = StubNetwork();
+    startLightWake();
+    runLightWake(false);
+    assert(!rockerUpperIn && rockerChanges == changesAfterPress + 1u);
+    assert(g_lightNextUpper);
+    assert(g_consumedMah == chargeBeforeNext + MAH_PER_LIGHT_PUSH);
+    assert(g_lastBatteryPct == pctBeforeNext);
+    assertNoNetworkCalls();
+  }
+}
+
 // Light press that crosses the estimator into Low while GPIO33 stays held HIGH
 // through the same wake as a door-closed lock sequence (#514). Pins, in both
 // notification configurations:
@@ -8686,6 +8821,19 @@ int main() {
   testReplaceCrossingPressDoorClosesInStroke(false);
 #else
   testReplaceCrossingPressDoorClosesInStroke(false);
+#endif
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testFirstBootLightPressCrossesIntoLow(false, true, true);
+  testFirstBootLightPressCrossesIntoLow(false, true, false);
+  for (const bool lockCloses : {true, false}) {
+    testFirstBootLightPressCrossesIntoLow(true, lockCloses, true);
+    testFirstBootLightPressCrossesIntoLow(true, lockCloses, false);
+  }
+#else
+  testFirstBootLightPressCrossesIntoLow(false, true, false);
+  for (const bool lockCloses : {true, false}) {
+    testFirstBootLightPressCrossesIntoLow(true, lockCloses, false);
+  }
 #endif
   testTwoTimerWakesLowThenReplaceWithManualToggle(false, false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
