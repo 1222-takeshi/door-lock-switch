@@ -7624,6 +7624,149 @@ void testLockShortPressLowCrossingDoorClosedThenLightPress(bool connects) {
   assertNoNetworkCalls();  // Low is not re-notified by the light wake.
 }
 
+// Held lock button across wakes with the door closed (GPIO35 high) while the
+// estimator crosses into Low (#531). A first wake at the normal rest voltage
+// caches Ok; while the button is held the pack sags to 2240 mV, which the held
+// wakes cannot see because they never sample the ADC. Pins, in both
+// notification configurations:
+//   - wakes 1 and 2 run the full reset gesture (5020 ms poll, 5 flashes, 10 s
+//     release-wait cap), zero the charge, cache 100%, skip ADC/door/servo/Wi-Fi
+//     and re-wake immediately;
+//   - releaseDuringWait == false: wake 3 is released at 200 ms, before the
+//     reset completes, so it falls through to one lock whose MAH_PER_LOCK_CYCLE
+//     lifts the sagged rest reading to Low (loaded ADC sees the zero charge,
+//     rest ADC / blinks / Wi-Fi see the lock charge, notify charge last);
+//   - releaseDuringWait == true: wake 3 completes the reset and leaves the
+//     release wait early, so it still adds no charge or indication, and the
+//     door-only EXT1 wake 4 performs the lock and Low indication instead;
+//   - the following light press runs without ADC/Wi-Fi/LED indication and
+//     charges MAH_PER_LIGHT_PUSH only after the stroke.
+void testHeldLockButtonLowCrossingDoorClosed(bool connects,
+                                             bool releaseDuringWait) {
+  resetFixture();
+  doorSensorLevel = HIGH;
+  allowLockServo = true;
+  lockSwitchCloses = true;
+  lockSwitchClosed = false;
+  assert(PIN_DOOR_SENSOR == 35 && PIN_LOCK_BUTTON == 32);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+  g_lockCycleCount = 7;
+  runWake();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Ok);
+  assertNoNetworkCalls();
+
+  batteryAdcMilliVolts = 2240;  // Sag while the button is held.
+  const float restVolts = fixtureRestVolts();
+  const float loadedCellVolts = restVolts / cellCount();
+  assert(loadedCellVolts >= LOAD_CELL_MIN_V);
+  const float pctAtEstimate = battery::estimatePercent(
+      activeProfile(), restVolts, loadedCellVolts, MAH_PER_LOCK_CYCLE,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(pctAtEstimate) == battery::Level::Low);
+#if !LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(!connects);
+#endif
+
+  const uint32_t holdStartMs = nowMs;
+  const uint32_t bootBefore = g_bootCount;
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const unsigned changesBefore = rockerChanges;
+  const uint32_t wake3ReleaseOffsetMs =
+      releaseDuringWait ? kResetHoldPollMs + kResetBlinkMs + 2001u : 200u;
+  lockButtonReleaseMs =
+      holdStartMs + 2u * kHeldLockWakeMs + kWakeStartupMs + wake3ReleaseOffsetMs;
+  modelDoorExt1Wake = releaseDuringWait;
+  wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+  wakeExt1Status = releaseDuringWait ? (lockWakeBit | doorWakeBit) : lockWakeBit;
+  runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+  runHeldLockButtonResetWake(true, kHeldResetGestureMs);
+  assert(nowMs == holdStartMs + 2u * kHeldLockWakeMs);
+  assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+  assert(!lockSwitchClosed && g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+
+  int resetBlinks = 10;
+  if (releaseDuringWait) {
+    runHeldLockButtonResetWake(false, kResetHoldPollMs + kResetBlinkMs + 2020u);
+    resetBlinks = 15;
+    assert(g_bootCount == bootBefore + 3);
+    assert(g_consumedMah == 0.0f && g_lastBatteryPct == 100.0f);
+    assert(!lockSwitchClosed && g_lockCycleCount == 7 && adcReads == adcBefore);
+    assertNoNetworkCalls();
+    assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == doorWakeBit);
+  }
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  // Armed only now: held reset wakes must not touch the network.
+  expectNotification(battery::Level::Low, pctAtEstimate, connects, connects,
+                     connects ? 200 : 0);
+#endif
+  const uint32_t timeBefore = nowMs;
+  (void)timeBefore;  // Only the configured build checks Wi-Fi timing.
+  runWake();
+
+  const uint32_t lockWakeBoot = bootBefore + (releaseDuringWait ? 4u : 3u);
+  assert(g_bootCount == lockWakeBoot);
+  assert(digitalRead(PIN_LOCK_BUTTON) == LOW);
+  assert(wakeTrace.doorSensorReads == 1 && wakeTrace.lockAttachCount == 1);
+  assert(lockSwitchClosed && g_lockCycleCount == 8);
+  assert(wakeTrace.chargeAtFirstAdc == 0.0f);
+  assert(wakeTrace.chargeAtLoadedAdc == 0.0f);
+  assert(wakeTrace.chargeAtRestAdc == MAH_PER_LOCK_CYCLE);
+  assert(adcReads == adcBefore + 32);
+  assert(wakeTrace.chargeAtFirstLedBlink == MAH_PER_LOCK_CYCLE);
+  assert(wakeTrace.cachedPctAtFirstLedBlink == pctAtEstimate);
+  assert(ledBlinks == blinksBefore + resetBlinks + 2);
+  const float chargeAfterWake =
+      MAH_PER_LOCK_CYCLE + (connects ? MAH_PER_NOTIFY : 0.0f);
+  assert(g_consumedMah == chargeAfterWake);
+  assert(g_lastBatteryPct == pctAtEstimate &&
+         batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(network.chargeAtWifiStart == MAH_PER_LOCK_CYCLE);
+  assert(network.cachedPctAtWifiStart == pctAtEstimate);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + resetBlinks + 2);
+  if (connects) {
+    assertSuccessfulNotification();
+    assert(network.chargeAtPost == MAH_PER_LOCK_CYCLE);
+    assert(network.cachedPctAtPost == pctAtEstimate);
+    assert(nowMs - timeBefore < WIFI_TIMEOUT_MS);
+  } else {
+    assert(network.beginCalls == 1 && network.postCalls == 0);
+    assert(nowMs - timeBefore >= WIFI_TIMEOUT_MS);
+  }
+#else
+  assertNoNetworkCalls();
+#endif
+  assert(!powered && !attached && commands.empty());
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+
+  // Following light press behaves like any other press at Low.
+  allowLockServo = false;
+  modelDoorExt1Wake = false;
+  network = StubNetwork();
+  wakeCause = 0;
+  wakeExt1Status = 0;
+  const int adcBeforePress = adcReads;
+  startLightWake();
+  runLightWake(true);
+  assert(g_bootCount == lockWakeBoot + 1);
+  assert(adcReads == adcBeforePress &&
+         ledBlinks == blinksBefore + resetBlinks + 2);
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.doorSensorReads == 0);
+  assert(wakeTrace.chargeAtLightAttach == chargeAfterWake &&
+         wakeTrace.chargeAtLightPeak == chargeAfterWake &&
+         wakeTrace.chargeAtLightDetach == chargeAfterWake &&
+         wakeTrace.chargeAtLightPowerOff == chargeAfterWake);
+  assert(rockerChanges == changesBefore + 1);
+  assert(g_consumedMah == chargeAfterWake + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAtEstimate);
+  assert(g_lockCycleCount == 8 && lockSwitchClosed);
+  assertNoNetworkCalls();  // Low is not re-notified by the light wake.
+}
+
 // Battery reset right after a light press that crossed the estimator into
 // Replace (#506). At 1699.75 mAh the fixture reads Low; the press charge
 // (MAH_PER_LIGHT_PUSH, applied after the stroke) lifts the accumulator to
@@ -9031,6 +9174,12 @@ int main() {
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testLockShortPressLowCrossingDoorClosedThenLightPress(true);
 #endif
+  for (const bool releaseDuringWait : {false, true}) {
+    testHeldLockButtonLowCrossingDoorClosed(false, releaseDuringWait);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+    testHeldLockButtonLowCrossingDoorClosed(true, releaseDuringWait);
+#endif
+  }
   testBatteryResetAfterReplaceCrossingLightPress();
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testLightPressCrossesIntoReplaceDoorOpen(true);
