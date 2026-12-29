@@ -7797,6 +7797,111 @@ void testLightPressCrossesIntoReplaceDoorOpen(bool connects) {
   assertNextLightPressStillWorks();
 }
 
+// Light press that crosses the estimator into Low while GPIO33 stays held HIGH
+// through the same wake as a door-closed lock sequence (#514). Pins, in both
+// notification configurations:
+//   - the press runs exactly once, first, charging MAH_PER_LIGHT_PUSH only
+//     after the stroke, and never reads GPIO33 (held-button limitation #117);
+//   - the lock sequence then charges the lock cycle, estimates Low, blinks the
+//     Low indication, and only afterwards (configured, connected) charges
+//     MAH_PER_NOTIFY;
+//   - sleep entry re-latches the still-held button, and that re-wake presses
+//     the other side once, charges only MAH_PER_LIGHT_PUSH, and neither blinks
+//     nor notifies again.
+void testLightPressCrossesIntoLowHeldButton(bool connects) {
+  const float chargeBefore = 1199.875f;
+  resetFixture();
+  doorSensorLevel = HIGH;
+  allowLockServo = true;
+  lockSwitchCloses = true;
+  assert(PIN_LIGHT_BUTTON == 33 && PIN_DOOR_SENSOR == 35);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+  g_lockCycleCount = 7;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  const float pctBefore = g_lastBatteryPct;
+  assert(batteryLevel(pctBefore) == battery::Level::Ok);
+  assert(g_consumedMah == chargeBefore);
+  assertNoNetworkCalls();
+
+  const float chargeAfterLight = chargeBefore + MAH_PER_LIGHT_PUSH;
+  const float chargeBeforeEstimate = chargeAfterLight + MAH_PER_LOCK_CYCLE;
+  const float expectedPct = battery::estimatePercent(
+      activeProfile(), restVolts, restVolts / cellCount(), chargeBeforeEstimate,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(battery::estimatePercent(
+             activeProfile(), restVolts, -1.0f, chargeAfterLight,
+             LOAD_CELL_MIN_V)) == battery::Level::Low);
+  assert(batteryLevel(expectedPct) == battery::Level::Low);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  expectNotification(battery::Level::Low, expectedPct, connects, connects,
+                     connects ? 200 : 0);
+#else
+  assert(!connects);
+#endif
+
+  const int adcBefore = adcReads;
+  const int blinksBefore = ledBlinks;
+  const uint32_t bootBefore = g_bootCount;
+  const unsigned changesBefore = rockerChanges;
+  lightButtonHeld = true;
+  wakeCause = ESP_SLEEP_WAKEUP_EXT1;
+  wakeExt1Status = lightWakeBit | doorWakeBit;
+  runWake();
+
+  assert(g_bootCount == bootBefore + 1);
+  assert(wakeTrace.lightAttachCount == 1);
+  assert(wakeTrace.chargeAtLightPowerOff == chargeBefore);
+  assert(rockerUpperIn && rockerChanges == changesBefore + 1u &&
+         !g_lightNextUpper);
+  assert(wakeTrace.lightButtonReads == 0);
+  assert(wakeTrace.lockAttachCount == 1 && lockSwitchClosed);
+  assert(g_lockCycleCount == 8);
+  assert(wakeTrace.chargeAtLockAttach == chargeAfterLight);
+  assert(wakeTrace.cachedPctAtLockAttach == pctBefore);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAfterLight);
+  assert(wakeTrace.chargeAtRestAdc == chargeBeforeEstimate);
+  assert(adcReads == adcBefore + 32);
+  assert(wakeTrace.chargeAtFirstLedBlink == chargeBeforeEstimate);
+  assert(wakeTrace.cachedPctAtFirstLedBlink == expectedPct);
+  assert(ledBlinks == blinksBefore + 2);
+  const float chargeAfterWake =
+      chargeBeforeEstimate + (connects ? MAH_PER_NOTIFY : 0.0f);
+  assert(g_consumedMah == chargeAfterWake);
+  assert(g_lastBatteryPct == expectedPct &&
+         batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(network.chargeAtWifiStart == chargeBeforeEstimate);
+  assert(network.cachedPctAtWifiStart == expectedPct);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + 2);
+  if (connects) {
+    assert(network.chargeAtPost == chargeBeforeEstimate);
+    assertSuccessfulNotification();
+  }
+#else
+  assertNoNetworkCalls();
+#endif
+  // The held button re-latches; the door wake is not modelled as latched.
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+
+  // Wake 2: re-wake while still held presses the other side once; no
+  // classification, indication or notification.
+  network = StubNetwork();
+  doorSensorLevel = LOW;
+  const int blinksAfterWake1 = ledBlinks;
+  const float pctLow = g_lastBatteryPct;
+  runLightWake(false);
+  assert(g_bootCount == bootBefore + 2);
+  assert(!rockerUpperIn && rockerChanges == changesBefore + 2u &&
+         g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctLow && ledBlinks == blinksAfterWake1);
+  assert(g_lockCycleCount == 8);
+  assertNoNetworkCalls();
+  assert(wakeCause == ESP_SLEEP_WAKEUP_EXT1 && wakeExt1Status == lightWakeBit);
+}
+
 void testPowerCutMidPress() {
   // docs/LIGHT_SWITCH.md, an interrupted attempt leaves its side pending.
   resetFixture();
@@ -8211,6 +8316,10 @@ int main() {
   testTimerWakeLowCrossingHeldLightButtonChain(false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testTimerWakeLowCrossingHeldLightButtonChain(true);
+#endif
+  testLightPressCrossesIntoLowHeldButton(false);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testLightPressCrossesIntoLowHeldButton(true);
 #endif
   testPowerCutMidPress();
   std::printf("PASS: light fault scenario tests\n");
