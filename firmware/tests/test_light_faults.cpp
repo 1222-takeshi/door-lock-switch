@@ -7895,6 +7895,80 @@ void testLightPressCrossesIntoReplaceDoorOpenManualToggleInStroke(bool connects)
   assertNextLightPressStillWorks();
 }
 
+// Power loss during the stroke of a light press that would have crossed the
+// estimator into Replace (#520). At 1699.875 mAh the fixture reads Low; the
+// press charge is applied only after a completed stroke, so a cut press never
+// reaches Replace. Cut outbound (peak not reached) and returning (peak reached,
+// rocker already moved) in both notification configurations. Pins:
+//   - the interrupted press neither charges nor flips the pending side;
+//   - after the loss the RTC state defaults as documented (pending upper,
+//     zero charge, 100% cached, boot count 0), not the pre-loss lower/1699.875;
+//   - the first boot only measures and shows the level: no stroke, no lock path
+//     and no network call, even with a connectable stub;
+//   - the first tap misses at most once (only when the upper half is already
+//     in) and the following tap always toggles: re-convergence within one tap;
+//   - the Replace crossing is not notified (the charge was lost with the RTC).
+void testPowerLossDuringReplaceCrossingStroke(bool connects) {
+  for (const CutAt interruption : {CutAt::Outbound, CutAt::Returning}) {
+    const float chargeBefore = 1699.875f;
+    resetFixture();
+    assert(PIN_DOOR_SENSOR == 35 && doorSensorLevel == LOW);
+    assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+    assert(connects ? notifyConfigured() : true);
+    g_lockCycleCount = 7;
+    runWake();
+    tapLightButton(true);  // Upper in, lower pending (non-default state).
+    g_consumedMah = chargeBefore;
+    network = StubNetwork();
+    network.connects = connects;
+    network.httpBeginOk = connects;
+    network.postCode = connects ? 200 : 0;
+    assert(rockerUpperIn && !g_lightNextUpper);
+    assert(batteryLevel(battery::estimatePercent(
+               activeProfile(), fixtureRestVolts(), -1.0f, chargeBefore,
+               LOAD_CELL_MIN_V)) == battery::Level::Low);
+    assert(batteryLevel(battery::estimatePercent(
+               activeProfile(), fixtureRestVolts(), -1.0f,
+               chargeBefore + MAH_PER_LIGHT_PUSH, LOAD_CELL_MIN_V)) ==
+           battery::Level::Replace);
+
+    // The lower press is cut mid-stroke: nothing is charged or flipped.
+    const unsigned changesBefore = rockerChanges;
+    startLightWake();
+    runLightWake(false, interruption);
+    assert(g_consumedMah == chargeBefore && !g_lightNextUpper);
+    assert(rockerChanges == changesBefore + (interruption == CutAt::Returning ? 1u : 0u));
+    assert(rockerUpperIn == (interruption == CutAt::Outbound));
+    assertNoNetworkCalls();
+
+    // Power returns with RTC state lost: documented defaults, nothing else.
+    simulateColdBoot();
+    const unsigned changesAtLoss = rockerChanges;
+    const bool upperInAtLoss = rockerUpperIn;
+    runWake();
+    assert(g_lightNextUpper && g_consumedMah == 0.0f);
+    assert(g_bootCount == 1 && g_lockCycleCount == 0);
+    assert(wakeTrace.chargeAtFirstAdc == 0.0f);
+    assert(batteryLevel(g_lastBatteryPct) != battery::Level::Replace);
+    assert(!railEnabledThisWake && commands.empty());
+    assert(rockerChanges == changesAtLoss && rockerUpperIn == upperInAtLoss);
+    assertNoNetworkCalls();
+
+    // At most one harmless miss, then the next tap toggles.
+    const bool miss = upperInAtLoss;  // Default side is upper.
+    assert(miss == (interruption == CutAt::Outbound));
+    tapLightButton(!miss);
+    if (miss) {
+      assert(g_lightNextUpper == false && rockerUpperIn);
+      tapLightButton(true);
+    }
+    assert(g_lightNextUpper == !rockerUpperIn);
+    tapLightButton(true);  // Alternation continues cleanly.
+    assert(g_consumedMah == (miss ? 3.0f : 2.0f) * MAH_PER_LIGHT_PUSH);
+    assertNoNetworkCalls();
+  }
+}
+
 // Light press that crosses the estimator into Low while GPIO33 stays held HIGH
 // through the same wake as a door-closed lock sequence (#514). Pins, in both
 // notification configurations:
@@ -8466,6 +8540,12 @@ int main() {
   testLightPressCrossesIntoReplaceDoorOpenManualToggleInStroke(false);
 #else
   testLightPressCrossesIntoReplaceDoorOpenManualToggleInStroke(false);
+#endif
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testPowerLossDuringReplaceCrossingStroke(true);
+  testPowerLossDuringReplaceCrossingStroke(false);
+#else
+  testPowerLossDuringReplaceCrossingStroke(false);
 #endif
   testTwoTimerWakesLowThenReplaceWithManualToggle(false, false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
