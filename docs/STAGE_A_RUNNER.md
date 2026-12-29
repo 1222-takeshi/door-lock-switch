@@ -29,6 +29,13 @@ Choose one command for the situation.
 See [recovery](#recovery) before requesting a retry. There is no status
 command. The [bench tools index](BENCH_TOOLS.md) lists the standalone tools.
 
+## Stage A readiness results
+
+See the [Stage A readiness results in the session runbook](SESSION_RUNBOOK.md#stage-a-readiness-results)
+for the #496 verification (this runner and the bench helper against the current
+firmware behaviour, no mismatch found, full suite passed) and the #497 log
+contract checks (`tools/test_log_contract.py`). These are host-side results only.
+
 ## Goals and non-goals
 
 - One script runs the fixed U2 order: confirmations, port, preflight, toolchain
