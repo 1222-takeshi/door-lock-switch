@@ -97,6 +97,11 @@ handoff to the wall trial and battery operation.
   `[boot]` line was missed. If asked by the remote operator, hold BOOT when an
   upload stalls at "Connecting..." until the upload starts.)
 
+### Stage A readiness results
+
+- #496: the [Stage A runner](STAGE_A_RUNNER.md) and the bench helper were exercised against the current firmware behaviour with no mismatch found, and the full `tools/test_*.py` suite passed; this is host-side verification only and does not replace the real U2 capture or any operator observation.
+- [Firmware log contract checks (#497)](../tools/test_log_contract.py) records that host-side checks (`tools/test_log_contract.py`) pin the firmware boot banner, sleep line, and door-open timer-wake lines, so a firmware change to those lines fails on the host before it can break a real session observation.
+
 ### Exit evidence
 
 - U1: `tools/bench.sh doctor` (`doctor: OK`) and `tools/bench.sh u1`
