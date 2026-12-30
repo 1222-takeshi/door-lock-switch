@@ -91,6 +91,7 @@ uint32_t lightButtonReleaseMs = 0;
 uint32_t lockButtonReleaseMs = 0;
 bool modelDoorExt1Wake = false;
 int batteryAdcMilliVolts = 2700;
+int loadedBatteryAdcMilliVolts = -1;
 int adcReads = 0;
 int ledBlinks = 0;
 
@@ -116,6 +117,16 @@ struct StubNetwork {
   std::string expectedPassword;
   std::string expectedUrl;
   std::string expectedPayload;
+  // Opt-in for a wake that legitimately attempts a notification twice (a
+  // timer wake that then runs the lock sequence). Attempt 2 expects its own
+  // payload; attempt 1's observation points are kept separately.
+  bool expectSecondAttempt = false;
+  std::string expectedPayload2;
+  float firstChargeAtWifiStart = 0.0f;
+  float firstCachedPctAtWifiStart = 0.0f;
+  int firstLedBlinksAtWifiStart = 0;
+  float firstChargeAtPost = 0.0f;
+  float firstCachedPctAtPost = 0.0f;
   int modeStaCalls = 0;
   int modeOffCalls = 0;
   int beginCalls = 0;
@@ -212,7 +223,8 @@ struct StubWiFi {
     ++network.beginCalls;
   }
   int status() {
-    assert(network.expectCalls && network.staMode && network.beginCalls == 1);
+    assert(network.expectCalls && network.staMode &&
+           network.beginCalls == network.modeStaCalls);
     ++network.statusCalls;
     return network.connects ? WL_CONNECTED : WL_DISCONNECTED;
   }
@@ -226,7 +238,7 @@ struct StubWiFi {
 struct WiFiClientSecure {
   void setInsecure() {
     assert(network.expectCalls && network.connects && network.staMode);
-    assert(!network.clientInsecure);
+    assert(!network.clientInsecure || network.expectSecondAttempt);
     network.clientInsecure = true;
     ++network.insecureCalls;
   }
@@ -284,11 +296,17 @@ void StubWiFi::mode(int mode) {
   assert(network.expectCalls);
   if (mode == WIFI_STA) {
     assert(!network.staMode);
+    assert(network.modeStaCalls == 0 || network.expectSecondAttempt);
     network.staMode = true;
     ++network.modeStaCalls;
     network.chargeAtWifiStart = g_consumedMah;
     network.cachedPctAtWifiStart = g_lastBatteryPct;
     network.ledBlinksAtWifiStart = ledBlinks;
+    if (network.modeStaCalls == 1) {
+      network.firstChargeAtWifiStart = g_consumedMah;
+      network.firstCachedPctAtWifiStart = g_lastBatteryPct;
+      network.firstLedBlinksAtWifiStart = ledBlinks;
+    }
   } else {
     assert(mode == WIFI_OFF && network.staMode);
     network.staMode = false;
@@ -299,10 +317,16 @@ void StubWiFi::mode(int mode) {
 int HTTPClient::POST(String payload) {
   assert(network.expectCalls && network.httpStarted);
   assert(!powered && !attached);
-  assert(std::string(payload.c_str()) == network.expectedPayload);
+  assert(std::string(payload.c_str()) ==
+         (network.modeStaCalls == 1 ? network.expectedPayload
+                                    : network.expectedPayload2));
   ++network.postCalls;
   network.chargeAtPost = g_consumedMah;
   network.cachedPctAtPost = g_lastBatteryPct;
+  if (network.modeStaCalls == 1) {
+    network.firstChargeAtPost = g_consumedMah;
+    network.firstCachedPctAtPost = g_lastBatteryPct;
+  }
   return network.postCode;
 }
 
@@ -314,6 +338,7 @@ int analogReadMilliVolts(int) {
   if (attached && attachedServoPin == PIN_LOCK_SERVO) {
     if (wakeTrace.chargeAtLoadedAdc < 0.0f) wakeTrace.chargeAtLoadedAdc = g_consumedMah;
     assert(wakeTrace.chargeAtLoadedAdc == g_consumedMah);
+    if (loadedBatteryAdcMilliVolts >= 0) return loadedBatteryAdcMilliVolts;
   } else if (wakeTrace.lockAttachCount > 0) {
     if (wakeTrace.chargeAtRestAdc < 0.0f) wakeTrace.chargeAtRestAdc = g_consumedMah;
     assert(wakeTrace.chargeAtRestAdc == g_consumedMah);
@@ -538,6 +563,7 @@ void resetFixture() {
   doorSensorLevel = LOW;
   doorSensorReads = 0;
   batteryAdcMilliVolts = 2700;
+  loadedBatteryAdcMilliVolts = -1;
   adcReads = 0;
   ledBlinks = 0;
   rockerUpperIn = false;
@@ -8435,6 +8461,216 @@ void testDoorOpensBetweenReplaceTimerWakes(bool wake1Connects,
   assertNoNetworkCalls();
 }
 
+// Door closing between two Replace-level timer wakes (#541). At 1699.75 mAh
+// the fixture reads Low, so wake 1's own MAH_PER_TIMER_WAKE crosses into
+// Replace and wake 2 starts and ends at Replace. Wake 1 runs with the door
+// open and the lock released; before wake 2 the door is closed by hand (the
+// door model raises no EXT1 wake, so wake 2 stays a timer wake). Pins, in both
+// notification configurations:
+//   - wake 1 charges MAH_PER_TIMER_WAKE before its first ADC sample, reads the
+//     open door once after any notification, skips the lock path (no servo
+//     attach, no rail, no LED blink) and, when configured, attempts its
+//     Replace notification, charging MAH_PER_NOTIFY only if the stub connects;
+//     the shipped disabled default makes no network call;
+//   - wake 2 charges its own MAH_PER_TIMER_WAKE before its first ADC sample
+//     and, when configured, attempts its own notification (not suppressed by
+//     wake 1's) BEFORE the door read; it then reads the door closed, finds the
+//     lock released and runs one lock cycle: the mid-sweep loaded ADC sees the
+//     pre-lock charge, MAH_PER_LOCK_CYCLE lands before the post-lock rest ADC,
+//     three Replace blinks follow, and (when configured) the post-lock
+//     indication makes a second notification attempt carrying the post-lock
+//     percentage; MAH_PER_NOTIFY is charged per connected attempt only;
+//   - the light state and rocker are untouched by either wake, and the
+//     following taps still re-converge from the default.
+void testDoorClosesBetweenReplaceTimerWakes(bool wake1Connects,
+                                            bool wake2Connects) {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+#if !LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(!wake1Connects && !wake2Connects);
+#endif
+  g_lockCycleCount = 7;
+  const float chargeBefore = 1699.75f;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+  assert(batteryLevel(pctBefore) == battery::Level::Low);
+  assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+  assert(!rockerUpperIn && rockerChanges == 0);
+  assertNoNetworkCalls();
+
+  const uint32_t bootAfterCold = g_bootCount;
+  const int blinksBefore = ledBlinks;
+
+  // Wake 1: door open, lock released; the timer charge crosses Low -> Replace.
+  // The lock servo is not allowed, so any lock attempt would fail the run.
+  assert(doorSensorLevel == LOW && !lockSwitchClosed && !allowLockServo);
+  const float chargeAtWake1 = chargeBefore + MAH_PER_TIMER_WAKE;
+  float chargeAfterWake1 = chargeAtWake1;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Replace, wake1Connects,
+                               wake1Connects, wake1Connects ? 200 : 0);
+  if (wake1Connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake1 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  runBatteryTimerWake(restVolts, battery::Level::Replace);
+  assertNoNetworkCalls();
+#endif
+  const float pctAfterWake1 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake1);
+  assert(wakeTrace.doorSensorReads == 1 && doorSensorLevel == LOW);
+  assert(g_consumedMah == chargeAfterWake1);
+  assert(pctAfterWake1 < pctBefore &&
+         batteryLevel(pctAfterWake1) == battery::Level::Replace);
+  assert(wakeTrace.lockAttachCount == 0 && !railEnabledThisWake &&
+         commands.empty() && ledBlinks == blinksBefore);
+  assert(!lockSwitchClosed && g_lockCycleCount == 7);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+
+  // Between the wakes: the door is closed by hand. Nothing is latched and no
+  // firmware state changes.
+  network = StubNetwork();
+  doorSensorLevel = HIGH;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_consumedMah == chargeAfterWake1 && g_lastBatteryPct == pctAfterWake1);
+
+  // Wake 2: door closed, lock released. Timer charge and notification first,
+  // then the lock cycle, then the post-lock indication and notification.
+  const float chargeAtWake2 = chargeAfterWake1 + MAH_PER_TIMER_WAKE;
+  const float pct1 = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeAtWake2, LOAD_CELL_MIN_V);
+  assert(batteryLevel(pct1) == battery::Level::Replace);
+  assert(pct1 <= pctAfterWake1);
+  const float notify1 =
+      (LIGHT_FAULTS_NOTIFY_CONFIGURED && wake2Connects) ? MAH_PER_NOTIFY : 0.0f;
+  const float chargeAtDoorRead = chargeAtWake2 + notify1;
+  const float chargeAfterLock = chargeAtDoorRead + MAH_PER_LOCK_CYCLE;
+  // Sag under lock load makes the two Replace percentages distinct even
+  // after rounding for the notification payload.
+  loadedBatteryAdcMilliVolts = 1700;
+  const float loadedCellVolts =
+      loadedBatteryAdcMilliVolts / 1000.0f * DIVIDER_RATIO * ADC_CAL / cellCount();
+  assert(loadedCellVolts < LOAD_CELL_MIN_V);
+  const float pct2 = battery::estimatePercent(
+      activeProfile(), restVolts, loadedCellVolts, chargeAfterLock,
+      LOAD_CELL_MIN_V);
+  assert(batteryLevel(pct2) == battery::Level::Replace);
+  const float notify2 = notify1;
+  const float chargeAfterWake2 = chargeAfterLock + notify2;
+
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  expectNotification(battery::Level::Replace, pct2, wake2Connects,
+                     wake2Connects, wake2Connects ? 200 : 0);
+  const std::string payload2 = network.expectedPayload;
+  expectNotification(battery::Level::Replace, pct1, wake2Connects,
+                     wake2Connects, wake2Connects ? 200 : 0);
+  assert(payload2 != network.expectedPayload);
+  network.expectSecondAttempt = true;
+  network.expectedPayload2 = payload2;
+#endif
+
+  allowLockServo = true;
+  lockSwitchCloses = true;
+  const int adcBefore = adcReads;
+  const uint32_t wakeStartMs = nowMs;
+  wakeCause = ESP_SLEEP_WAKEUP_TIMER;
+  wakeExt1Status = 0;
+  wakeDeadlineMs = wakeStartMs + 60000u + 2u * WIFI_TIMEOUT_MS;
+  runWake();
+  wakeDeadlineMs = 0;
+
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(wakeTrace.lightButtonReads == 0 && wakeTrace.lockButtonReads == 0);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake2);
+  // The door is read once, after the first notification attempt and before
+  // any servo work.
+  assert(wakeTrace.doorSensorReads == 1 && doorSensorLevel == HIGH);
+  assert(wakeTrace.chargeAtDoorSensorRead == chargeAtDoorRead);
+  assert(wakeTrace.cachedPctAtDoorSensorRead == pct1);
+  assert(wakeTrace.adcReadsAtDoorSensorRead == adcBefore + 16);
+  assert(wakeTrace.wifiOffCallsAtDoorSensorRead ==
+         (LIGHT_FAULTS_NOTIFY_CONFIGURED ? 1 : 0));
+  // One lock cycle on the closed, released door.
+  assert(wakeTrace.lockAttachCount == 1);
+  assert(wakeTrace.chargeAtLockAttach == chargeAtDoorRead);
+  assert(wakeTrace.cachedPctAtLockAttach == pct1);
+  assert(wakeTrace.adcReadsAtLockAttach == adcBefore + 16);
+  assert(wakeTrace.ledBlinksAtLockAttach == blinksBefore);
+  assert(!wakeTrace.lockCommands.empty() &&
+         wakeTrace.lockCommands.front().angle == LOCK_SERVO_PARK_ANGLE &&
+         wakeTrace.lockCommands.back().angle == LOCK_SERVO_PARK_ANGLE);
+  assert(lockSwitchClosed && g_lockCycleCount == 8);
+  // Charge order: loaded ADC before MAH_PER_LOCK_CYCLE, rest ADC after it.
+  assert(wakeTrace.chargeAtLoadedAdc == chargeAtDoorRead);
+  assert(wakeTrace.chargeAtRestAdc == chargeAfterLock);
+  assert(adcReads == adcBefore + 48);
+  assert(wakeTrace.chargeAtFirstLedBlink == chargeAfterLock);
+  assert(wakeTrace.cachedPctAtFirstLedBlink == pct2);
+  assert(ledBlinks == blinksBefore + 3);
+  assert(g_consumedMah == chargeAfterWake2);
+  assert(g_lastBatteryPct == pct2);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Replace);
+  assert(!powered && !attached && commands.empty());
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
+  assert(rtcPulldownMask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(ext1Mode == ESP_EXT1_WAKEUP_ANY_HIGH);
+  assert(ext1Mask == ((1ULL << 32) | (1ULL << 33) | (1ULL << 35)));
+  assert(timerWakeUs == TIMER_WAKEUP_US);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  // Attempt 1 precedes the door read and lock; attempt 2 follows the blinks.
+  assert(network.modeStaCalls == 2 && network.modeOffCalls == 2);
+  assert(network.beginCalls == 2);
+  assert(network.firstChargeAtWifiStart == chargeAtWake2);
+  assert(network.firstCachedPctAtWifiStart == pct1);
+  assert(network.firstLedBlinksAtWifiStart == blinksBefore);
+  assert(network.chargeAtWifiStart == chargeAfterLock);
+  assert(network.cachedPctAtWifiStart == pct2);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + 3);
+  if (wake2Connects) {
+    assert(network.statusCalls == 4 && network.disconnectCalls == 2);
+    assert(network.insecureCalls == 2 && network.httpBeginCalls == 2);
+    assert(network.headerCalls == 2 && network.postCalls == 2);
+    assert(network.endCalls == 2);
+    assert(!network.staMode && !network.httpStarted && network.clientInsecure);
+    assert(network.firstChargeAtPost == chargeAtWake2);
+    assert(network.firstCachedPctAtPost == pct1);
+    assert(network.chargeAtPost == chargeAfterLock);
+    assert(network.cachedPctAtPost == pct2);
+  } else {
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  assertNoNetworkCalls();
+#endif
+
+  // The light path is unaffected: first tap is upper, next is lower.
+  allowLockServo = false;
+  network = StubNetwork();
+  tapLightButton(true);
+  assert(rockerUpperIn && rockerChanges == 1u && !g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake2 + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pct2);
+  assertNoNetworkCalls();
+  tapLightButton(true);
+  assert(g_consumedMah == chargeAfterWake2 + 2 * MAH_PER_LIGHT_PUSH);
+  assert(g_lockCycleCount == 8 && ledBlinks == blinksBefore + 3);
+  assertNoNetworkCalls();
+}
+
 // Timer wake that crosses Ok -> Low on its own charge while the light button
 // (GPIO33) is held HIGH through the wake and the following re-wakes (#510).
 // Pins, in both notification configurations:
@@ -9709,6 +9945,12 @@ int main() {
   testDoorOpensBetweenReplaceTimerWakes(true, true);
   testDoorOpensBetweenReplaceTimerWakes(true, false);
   testDoorOpensBetweenReplaceTimerWakes(false, true);
+#endif
+  testDoorClosesBetweenReplaceTimerWakes(false, false);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testDoorClosesBetweenReplaceTimerWakes(true, true);
+  testDoorClosesBetweenReplaceTimerWakes(true, false);
+  testDoorClosesBetweenReplaceTimerWakes(false, true);
 #endif
   testTimerWakeLowCrossingHeldLightButtonChain(false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
