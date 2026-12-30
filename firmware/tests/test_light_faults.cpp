@@ -9549,8 +9549,9 @@ void testPowerLossBetweenLowTimerWakes(bool wake1Connects) {
 //   - the door opening itself wakes nothing: GPIO35 falling is not an EXT1
 //     ANY_HIGH wake source, so boot count, charge, cached percentage, ADC reads
 //     and LED state are unchanged;
-//   - wake 2 (timer, still Low) charges its own MAH_PER_TIMER_WAKE, reads the
-//     door open once, skips the lock sequence, and makes its own Low
+//   - wake 2 (timer, still Low, bolt retracted) charges its own
+//     MAH_PER_TIMER_WAKE, reads the door open once, skips the lock sequence
+//     (no servo attach even though the lock is unlatched), and makes its own Low
 //     notification attempt (not suppressed by wake 1) when configured.
 void testDoorOpensBetweenLowTimerWakes(bool wake1Connects, bool wake2Connects) {
   resetFixture();
@@ -9611,6 +9612,8 @@ void testDoorOpensBetweenLowTimerWakes(bool wake1Connects, bool wake2Connects) {
   const int adcAfterWake1 = adcReads;
   const int readsAfterWake1 = doorSensorReads;
   doorSensorLevel = LOW;
+  lockSwitchClosed = false;  // Opening the door means the bolt was retracted,
+                             // so a lock attempt on wake 2 would be visible.
   assert(wakeCause == 0 && wakeExt1Status == 0);
   assert(g_bootCount == bootAfterCold + 1 && adcReads == adcAfterWake1);
   assert(doorSensorReads == readsAfterWake1);
@@ -9647,7 +9650,7 @@ void testDoorOpensBetweenLowTimerWakes(bool wake1Connects, bool wake2Connects) {
   assert(g_lastBatteryPct == pctAtWake2);
   assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lockCommands.empty() &&
          !railEnabledThisWake && commands.empty() && ledBlinks == blinksBefore);
-  assert(g_lockCycleCount == 7 && lockSwitchClosed);
+  assert(g_lockCycleCount == 7 && !lockSwitchClosed);
   assert(wakeCause == 0 && wakeExt1Status == 0);
 }
 
