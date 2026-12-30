@@ -9172,6 +9172,139 @@ void testLockPressBetweenReplaceTimerWakes(bool wake1Connects,
   assertNoNetworkCalls();
 }
 
+// Manual light toggle between two Low-level timer wakes (#551). At 1400 mAh
+// the fixture reads Low with margin, so both wakes start and end at Low (no
+// level crossing). Run for both initial physical rocker positions, in both
+// notification configurations. Pins:
+//   - each wake charges MAH_PER_TIMER_WAKE before its first ADC sample, reads
+//     the door once, skips lock/servo/rail/LED work, and when configured
+//     attempts its own Low notification (wake 2 is not suppressed by wake 1;
+//     MAH_PER_NOTIFY only if the stub connects); the shipped disabled default
+//     makes no network call;
+//   - the manual toggle changes no estimator state (charge, cached percentage,
+//     boot count) and leaves g_lightNextUpper untouched;
+//   - the next light press behaves per docs/LIGHT_SWITCH.md: a miss that flips
+//     the tracked side when the toggle left the pending half already in, a
+//     clean toggle otherwise, and the following press converges.
+void testManualToggleBetweenLowTimerWakes(bool upperAlreadyIn,
+                                          bool wake1Connects,
+                                          bool wake2Connects) {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(digitalRead(PIN_LOCK_STATE) == HIGH);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+#if !LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(!wake1Connects && !wake2Connects);
+#endif
+  rockerUpperIn = upperAlreadyIn;
+  g_lockCycleCount = 7;
+  const float chargeBefore = 1400.0f;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  const float pctBefore = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeBefore, LOAD_CELL_MIN_V);
+  assert(g_consumedMah == chargeBefore && g_lastBatteryPct == pctBefore);
+  assert(batteryLevel(pctBefore) == battery::Level::Low);
+  assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+  assert(rockerUpperIn == upperAlreadyIn && rockerChanges == 0);
+  assertNoNetworkCalls();
+
+  const uint32_t bootAfterCold = g_bootCount;
+  const int blinksBefore = ledBlinks;
+
+  // Wake 1 (timer, Low).
+  const float chargeAtWake1 = chargeBefore + MAH_PER_TIMER_WAKE;
+  float chargeAfterWake1 = chargeAtWake1;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Low, wake1Connects,
+                               wake1Connects, wake1Connects ? 200 : 0);
+  if (wake1Connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake1 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  runBatteryTimerWake(restVolts, battery::Level::Low);
+  assertNoNetworkCalls();
+#endif
+  const float pctAfterWake1 = g_lastBatteryPct;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake1);
+  assert(wakeTrace.doorSensorReads == 1 && doorSensorLevel == LOW);
+  assert(g_consumedMah == chargeAfterWake1);
+  assert(pctAfterWake1 < pctBefore &&
+         batteryLevel(pctAfterWake1) == battery::Level::Low);
+  assert(wakeTrace.lockAttachCount == 0 && !railEnabledThisWake &&
+         commands.empty() && ledBlinks == blinksBefore);
+  assert(g_lockCycleCount == 7 && g_lightNextUpper);
+  assert(rockerUpperIn == upperAlreadyIn && rockerChanges == 0);
+
+  // Manual toggle: moves only the rocker.
+  network = StubNetwork();
+  const int adcAfterWake1 = adcReads;
+  toggleRockerByHand();
+  assert(rockerUpperIn == !upperAlreadyIn && rockerChanges == 1u);
+  assert(g_bootCount == bootAfterCold + 1 && adcReads == adcAfterWake1);
+  assert(wakeCause == 0 && wakeExt1Status == 0);
+  assert(g_consumedMah == chargeAfterWake1 && g_lastBatteryPct == pctAfterWake1);
+  assert(g_lightNextUpper && g_lockCycleCount == 7 && ledBlinks == blinksBefore);
+  assertNoNetworkCalls();
+
+  // Wake 2 (timer, still Low): own timer charge and own notification.
+  const float chargeAtWake2 = chargeAfterWake1 + MAH_PER_TIMER_WAKE;
+  const float pctAtWake2 = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeAtWake2, LOAD_CELL_MIN_V);
+  assert(batteryLevel(pctAtWake2) == battery::Level::Low);
+  assert(pctAtWake2 < pctAfterWake1);
+  float chargeAfterWake2 = chargeAtWake2;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Low, wake2Connects,
+                               wake2Connects, wake2Connects ? 200 : 0);
+  if (wake2Connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake2 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  runBatteryTimerWake(restVolts, battery::Level::Low);
+  assertNoNetworkCalls();
+#endif
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake2);
+  assert(wakeTrace.doorSensorReads == 1 && doorSensorLevel == LOW);
+  assert(g_consumedMah == chargeAfterWake2);
+  assert(g_lastBatteryPct == pctAtWake2);
+  assert(wakeTrace.lockAttachCount == 0 && wakeTrace.lightAttachCount == 0 &&
+         !railEnabledThisWake && commands.empty() && ledBlinks == blinksBefore);
+  assert(g_lockCycleCount == 7 && g_lightNextUpper);
+  assert(rockerUpperIn == !upperAlreadyIn && rockerChanges == 1u);
+
+  // Press 1 is an upper press: misses if the toggle put upper in, else toggles.
+  network = StubNetwork();
+  tapLightButton(upperAlreadyIn);
+  assert(g_bootCount == bootAfterCold + 3);
+  assert(rockerUpperIn && rockerChanges == (upperAlreadyIn ? 2u : 1u));
+  assert(!g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake2 + MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAtWake2 && ledBlinks == blinksBefore);
+  assertNoNetworkCalls();
+
+  // Press 2 always toggles on the lower side: converged.
+  tapLightButton(true);
+  assert(!rockerUpperIn && rockerChanges == (upperAlreadyIn ? 3u : 2u));
+  assert(g_lightNextUpper);
+  assert(g_consumedMah == chargeAfterWake2 + 2 * MAH_PER_LIGHT_PUSH);
+  assert(g_lastBatteryPct == pctAtWake2 && g_lockCycleCount == 7);
+  assertNoNetworkCalls();
+}
+
 // Timer wake that crosses Ok -> Low on its own charge while the light button
 // (GPIO33) is held HIGH through the wake and the following re-wakes (#510).
 // Pins, in both notification configurations:
@@ -10465,6 +10598,14 @@ int main() {
   testLightPressBetweenReplaceTimerWakes(true, false);
   testLightPressBetweenReplaceTimerWakes(false, true);
 #endif
+  for (const bool upperAlreadyIn : {false, true}) {
+    testManualToggleBetweenLowTimerWakes(upperAlreadyIn, false, false);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+    testManualToggleBetweenLowTimerWakes(upperAlreadyIn, true, true);
+    testManualToggleBetweenLowTimerWakes(upperAlreadyIn, true, false);
+    testManualToggleBetweenLowTimerWakes(upperAlreadyIn, false, true);
+#endif
+  }
   testLockPressBetweenReplaceTimerWakes(false, false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testLockPressBetweenReplaceTimerWakes(true, true);
