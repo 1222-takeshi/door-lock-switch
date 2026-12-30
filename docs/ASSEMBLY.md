@@ -30,13 +30,16 @@ recommended for loaded servo tests (USB alone can brown out).
 The wall bracket doubles as the rig mount. On the bench board:
 
 1. Draw a vertical centre line for the dummy rocker. Screw the dummy
-   box down with its paddle centre on the line; the paddle face is
-   the "wall plane" reference (Y = 0 for the layout below).
-2. The bracket's shaft must sit 37 mm in front of that plane at the
-   paddle centre's height, with the pads covering X = 10..21 mm to
-   the right of the centre line. In practice: butt the bracket pad's
-   back face against a straight batten fixed parallel to the paddle
-   face, and set the pad's left edge 38 mm right of the centre line,
+   box down with its paddle centre on the line. The paddle face sits
+   9 mm proud of the real wall, so the "wall plane" (Y = 0 for the
+   layout below) is 9 mm behind the paddle face.
+2. The bracket's shaft must sit 37 mm in front of the wall plane
+   (28 mm in front of the paddle face) at the paddle centre's height,
+   with the pads covering X = 10..21 mm to the right of the centre
+   line. In practice: fix a straight batten parallel to the paddle
+   face with its front edge on the wall plane (9 mm behind the paddle
+   face), butt the bracket pad's back face against it, and set the
+   pad's left edge 38 mm right of the centre line,
    its vertical centre on the paddle centre height. Screw the pad
    down through its four holes.
 3. Sanity check before powering: turn the arm by hand through its
