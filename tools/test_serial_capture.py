@@ -5,6 +5,8 @@ A stub arduino-cli on PATH records its arguments and prints canned output; the
 uploaded, and the stub refuses every subcommand except 'monitor'."""
 
 import os
+import pty
+import tty
 from pathlib import Path
 import re
 import shutil
@@ -151,6 +153,19 @@ class SerialCaptureTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("exit 5", out)
         self.assertIn("one", self.out.read_text())
+
+    def test_tty_port_is_read_directly_without_arduino_cli(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        tty.setraw(slave)  # as a real adapter: no CR/NL translation
+        os.write(master, b"one\r\n[boot] x\npart")
+        rc, out, calls = self.run_tool("--port", os.ttyname(slave), "--out", self.out, "--seconds", "0.5",
+                                       path="/usr/bin:/bin")  # no arduino-cli at all
+        self.assertEqual((rc, calls), (0, []), out)
+        self.assertEqual([LINE.fullmatch(l).group(1) for l in self.out.read_text().splitlines()],
+                         ["one", "[boot] x", "part"])
+        self.assertIn("3 line(s)", out)
 
 
 if __name__ == "__main__":
