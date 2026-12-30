@@ -9417,6 +9417,124 @@ void testBatteryResetBetweenLowTimerWakes(bool wake1Connects) {
   assertNoNetworkCalls();
 }
 
+// Power loss between two Low-level timer wakes (#555). At 1400 mAh the fixture
+// reads Low with margin. A light press first moves the tracked side off its
+// default. Run in both notification configurations. Pins:
+//   - wake 1 (timer, Low) charges MAH_PER_TIMER_WAKE before its first ADC
+//     sample, reads the door once, skips lock/servo/rail/LED work, and when
+//     configured attempts its own Low notification (MAH_PER_NOTIFY only if the
+//     stub connects); the shipped disabled default makes no network call;
+//   - after the power loss (RTC state lost) the cold-boot wake has boot count
+//     1, no charge before its first ADC sample, no carried-over consumption,
+//     and reads Ok with no notification even though wake 1 was Low;
+//   - the following timer wake runs on the restarted estimator: only
+//     MAH_PER_TIMER_WAKE from zero, Ok, no notification in either configuration;
+//   - the light state returns to the documented upper default
+//     (docs/LIGHT_SWITCH.md) while the physical rocker stays in, so the first
+//     press afterwards is an upper press that misses and the next converges.
+void testPowerLossBetweenLowTimerWakes(bool wake1Connects) {
+  resetFixture();
+  assert(PIN_DOOR_SENSOR == 35 && digitalRead(PIN_DOOR_SENSOR) == LOW);
+  assert(notifyConfigured() == (LIGHT_FAULTS_NOTIFY_CONFIGURED != 0));
+#if !LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(!wake1Connects);
+#endif
+  g_lockCycleCount = 7;
+  const float chargeBefore = 1400.0f;
+  g_consumedMah = chargeBefore;
+  runWake();
+  const float restVolts = fixtureRestVolts();
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(g_lightNextUpper == powerOnNextUpper && g_lightNextUpper);
+  assertNoNetworkCalls();
+
+  // Move the tracked side off the default so the later default is observable.
+  const uint32_t bootAfterCold = g_bootCount;
+  startLightWake();
+  runLightWake(true);
+  const float chargeAfterPress = chargeBefore + MAH_PER_LIGHT_PUSH;
+  assert(g_bootCount == bootAfterCold + 1);
+  assert(g_consumedMah == chargeAfterPress);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assertNoNetworkCalls();
+
+  // Wake 1: timer wake at Low.
+  const int blinksBefore = ledBlinks;
+  const float chargeAtWake1 = chargeAfterPress + MAH_PER_TIMER_WAKE;
+  float chargeAfterWake1 = chargeAtWake1;
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  runTimerWakeWithNotification(battery::Level::Low, wake1Connects,
+                               wake1Connects, wake1Connects ? 200 : 0);
+  if (wake1Connects) {
+    assertSuccessfulNotification();
+    chargeAfterWake1 += MAH_PER_NOTIFY;
+  } else {
+    assert(network.modeStaCalls == 1 && network.modeOffCalls == 1);
+    assert(network.beginCalls == 1);
+    assert(network.disconnectCalls == 0 && network.postCalls == 0);
+  }
+#else
+  runBatteryTimerWake(restVolts, battery::Level::Low);
+  assertNoNetworkCalls();
+#endif
+  assert(g_bootCount == bootAfterCold + 2);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake1);
+  assert(wakeTrace.doorSensorReads == 1 && doorSensorLevel == LOW);
+  assert(g_consumedMah == chargeAfterWake1);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Low);
+  assert(wakeTrace.lockAttachCount == 0 && !railEnabledThisWake &&
+         commands.empty() && ledBlinks == blinksBefore);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assert(g_lockCycleCount == 7);
+
+  // Power loss: RTC state returns to power-on values; the rocker stays in.
+  network = StubNetwork();
+  simulateColdBoot();
+  assert(g_bootCount == 0 && g_consumedMah == 0.0f &&
+         g_lastBatteryPct == 100.0f && g_lockCycleCount == 0);
+  assert(g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+
+  // Cold-boot wake: fresh estimator, Ok, no notification.
+  runWake();
+  assert(g_bootCount == 1 && wakeTrace.chargeAtFirstAdc == 0.0f);
+  assert(g_consumedMah == 0.0f);
+  assert(batteryLevel(g_lastBatteryPct) == battery::Level::Ok);
+  assert(g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assert(g_lockCycleCount == 0);
+  assert(wakeTrace.lockAttachCount == 0 && !railEnabledThisWake &&
+         commands.empty() && ledBlinks == blinksBefore + 1);  // One Ok blink.
+  assertNoNetworkCalls();
+
+  // Following timer wake: only its own charge from zero, Ok, no notification.
+  const int blinksAfterBoot = ledBlinks;
+  const float chargeAtWake2 = MAH_PER_TIMER_WAKE;
+  const float pctAtWake2 = battery::estimatePercent(
+      activeProfile(), restVolts, -1.0f, chargeAtWake2, LOAD_CELL_MIN_V);
+  assert(batteryLevel(pctAtWake2) == battery::Level::Ok);
+  runBatteryTimerWake(restVolts, battery::Level::Ok);
+  assert(g_bootCount == 2);
+  assert(wakeTrace.chargeAtFirstAdc == chargeAtWake2);
+  assert(g_consumedMah == chargeAtWake2 && g_lastBatteryPct == pctAtWake2);
+  assert(wakeTrace.doorSensorReads == 1 && doorSensorLevel == LOW);
+  assert(wakeTrace.lockAttachCount == 0 && !railEnabledThisWake &&
+         commands.empty() && ledBlinks == blinksAfterBoot);
+  assert(g_lightNextUpper && g_lockCycleCount == 0);
+  assert(rockerUpperIn && rockerChanges == 1);
+  assertNoNetworkCalls();
+
+  // First press is upper: misses on the half already in; the next toggles.
+  startLightWake();
+  runLightWake(true);
+  assert(g_consumedMah == chargeAtWake2 + MAH_PER_LIGHT_PUSH);
+  assert(!g_lightNextUpper && rockerUpperIn && rockerChanges == 1);
+  assertNoNetworkCalls();
+  startLightWake();
+  runLightWake(false);
+  assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 2);
+  assert(g_consumedMah == chargeAtWake2 + 2 * MAH_PER_LIGHT_PUSH);
+  assertNoNetworkCalls();
+}
+
 // Timer wake that crosses Ok -> Low on its own charge while the light button
 // (GPIO33) is held HIGH through the wake and the following re-wakes (#510).
 // Pins, in both notification configurations:
@@ -10721,6 +10839,10 @@ int main() {
   testBatteryResetBetweenLowTimerWakes(false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
   testBatteryResetBetweenLowTimerWakes(true);
+#endif
+  testPowerLossBetweenLowTimerWakes(false);
+#if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  testPowerLossBetweenLowTimerWakes(true);
 #endif
   testLockPressBetweenReplaceTimerWakes(false, false);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
