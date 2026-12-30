@@ -8985,7 +8985,7 @@ void testLightPressBetweenReplaceTimerWakes(bool wake1Connects,
 //   - the following timer wake still behaves as documented at Replace: own
 //     MAH_PER_TIMER_WAKE before its first ADC sample on top of everything
 //     before it, own notification (not suppressed) when configured, one door
-//     read, no lock path and no lock cycle;
+//     read and an already-engaged lock, with no servo actuation or lock charge;
 //   - the light path is unaffected by the lock press.
 void testLockPressBetweenReplaceTimerWakes(bool wake1Connects,
                                            bool wake2Connects) {
@@ -9080,10 +9080,15 @@ void testLockPressBetweenReplaceTimerWakes(bool wake1Connects,
   assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
   assert(wakeCause == 0 && wakeExt1Status == 0);
 #if LIGHT_FAULTS_NOTIFY_CONFIGURED
+  assert(wakeTrace.wifiOffCallsAtDoorSensorRead == 1);
   assert(network.modeStaCalls == 2 && network.modeOffCalls == 2);
   assert(network.beginCalls == 2);
   assert(network.firstChargeAtWifiStart == chargeAtWake1);
+  assert(network.firstCachedPctAtWifiStart == pct1);
+  assert(network.firstLedBlinksAtWifiStart == blinksBefore);
   assert(network.chargeAtWifiStart == chargeAfterLock);
+  assert(network.cachedPctAtWifiStart == pct2);
+  assert(network.ledBlinksAtWifiStart == blinksBefore + 3);
   if (wake1Connects) {
     assert(network.postCalls == 2 && network.disconnectCalls == 2);
   } else {
