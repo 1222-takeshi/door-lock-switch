@@ -91,6 +91,7 @@ uint32_t lightButtonReleaseMs = 0;
 uint32_t lockButtonReleaseMs = 0;
 bool modelDoorExt1Wake = false;
 int batteryAdcMilliVolts = 2700;
+int loadedBatteryAdcMilliVolts = -1;
 int adcReads = 0;
 int ledBlinks = 0;
 
@@ -337,6 +338,7 @@ int analogReadMilliVolts(int) {
   if (attached && attachedServoPin == PIN_LOCK_SERVO) {
     if (wakeTrace.chargeAtLoadedAdc < 0.0f) wakeTrace.chargeAtLoadedAdc = g_consumedMah;
     assert(wakeTrace.chargeAtLoadedAdc == g_consumedMah);
+    if (loadedBatteryAdcMilliVolts >= 0) return loadedBatteryAdcMilliVolts;
   } else if (wakeTrace.lockAttachCount > 0) {
     if (wakeTrace.chargeAtRestAdc < 0.0f) wakeTrace.chargeAtRestAdc = g_consumedMah;
     assert(wakeTrace.chargeAtRestAdc == g_consumedMah);
@@ -561,6 +563,7 @@ void resetFixture() {
   doorSensorLevel = LOW;
   doorSensorReads = 0;
   batteryAdcMilliVolts = 2700;
+  loadedBatteryAdcMilliVolts = -1;
   adcReads = 0;
   ledBlinks = 0;
   rockerUpperIn = false;
@@ -8555,8 +8558,12 @@ void testDoorClosesBetweenReplaceTimerWakes(bool wake1Connects,
       (LIGHT_FAULTS_NOTIFY_CONFIGURED && wake2Connects) ? MAH_PER_NOTIFY : 0.0f;
   const float chargeAtDoorRead = chargeAtWake2 + notify1;
   const float chargeAfterLock = chargeAtDoorRead + MAH_PER_LOCK_CYCLE;
-  const float loadedCellVolts = restVolts / cellCount();
-  assert(loadedCellVolts >= LOAD_CELL_MIN_V);
+  // Sag under lock load makes the two Replace percentages distinct even
+  // after rounding for the notification payload.
+  loadedBatteryAdcMilliVolts = 1700;
+  const float loadedCellVolts =
+      loadedBatteryAdcMilliVolts / 1000.0f * DIVIDER_RATIO * ADC_CAL / cellCount();
+  assert(loadedCellVolts < LOAD_CELL_MIN_V);
   const float pct2 = battery::estimatePercent(
       activeProfile(), restVolts, loadedCellVolts, chargeAfterLock,
       LOAD_CELL_MIN_V);
@@ -8570,6 +8577,7 @@ void testDoorClosesBetweenReplaceTimerWakes(bool wake1Connects,
   const std::string payload2 = network.expectedPayload;
   expectNotification(battery::Level::Replace, pct1, wake2Connects,
                      wake2Connects, wake2Connects ? 200 : 0);
+  assert(payload2 != network.expectedPayload);
   network.expectSecondAttempt = true;
   network.expectedPayload2 = payload2;
 #endif
