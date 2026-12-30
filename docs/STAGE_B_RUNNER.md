@@ -131,6 +131,9 @@ connect external 5 V to ESP32 5V, VIN or 3V3, and never feed the servo from 3.3 
 All captures use `serial_capture.py` with a new file under `--run-dir`, named
 `u3-<segment>-<attempt>.txt`. One child runs at a time. A capture never starts
 during an upload. The runner waits for the previous child and its CLI to exit.
+The `boot` and `cycle` captures request an ESP32 auto-reset while the servo
+supply is off. Tap captures omit the reset pulse to preserve the alternating
+tap sequence.
 
 | Id | Step | Servo 5 V | Done when |
 |---|---|---|---|
@@ -345,6 +348,5 @@ pass or stop criteria. The test file is listed in `firmware/README.md` and
 - Re-uploading production in b4 stays mandatory, as in the quickstart.
 - Servo power off during the USB cycle is a precaution, not a criterion.
 - Partial files only feed STOP detection; the runner parses no analyzer text.
-- Implementation check, decided: `serial_capture.py` prints nothing when a
-  capture starts (only a summary line at the end), so the tap prompt tells the
-  operator to wait about 3 s after launch. The tool is not changed for this.
+- The tap prompt tells the operator to wait about 3 s after launch because
+  `serial_capture.py` has no capture-ready message for taps.

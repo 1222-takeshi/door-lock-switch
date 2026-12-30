@@ -270,10 +270,9 @@ class Stages:
         self.check_port(step)
         if os.path.lexists(path):
             raise Halt(3, f"Capture path already exists: {path}")
-        if step == "s3":
-            print("If needed, press EN/reset once after capture starts.")
+        print("If auto-reset is unavailable, press EN/reset once after capture starts.")
         argv = [sys.executable, str(TOOLS / "serial_capture.py"), "--port", self.port,
-                "--out", path, "--seconds", str(seconds)]
+                "--out", path, "--seconds", str(seconds), "--reset"]
         self.journal.append(step, "capture_started", path=path, attempt=attempt, seconds=seconds,
                             observation_only=observation_only, restore_pending=self.restore_pending)
         try:

@@ -631,6 +631,8 @@ class RunnerTest(unittest.TestCase):
         commands = [r["argv"] for r in journal if r["event"] == "child_started"]
         captures = [c for c in commands if c[-1] != "doctor" and any(a.endswith("serial_capture.py") for a in c)]
         self.assertEqual(len(captures), 7)
+        self.assertEqual(["--reset" in argv for argv in captures],
+                         [True, False, False, False, False, True, False])
         for argv in captures:
             self.assertEqual(argv[argv.index("--seconds") + 1], "1")
             self.assertEqual(argv[argv.index("--port") + 1], str(self.port))
