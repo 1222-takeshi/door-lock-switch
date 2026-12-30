@@ -147,8 +147,9 @@ The seconds are the quickstart's suggested procedure, not criteria. They are
 constants in the runner. The operator may shorten them but not extend them, and
 the runner's ceiling is 600 s, below `serial_capture.py`'s 3600 s limit. One
 capture runs at a time. The runner must wait for the previous child and its
-CLI to exit before starting another capture or upload. Before s3 the runner
-prints that the EN/reset button may be pressed once after the capture starts.
+CLI to exit before starting another capture or upload. Both s3 and s5 ask
+the capture tool to auto-reset the ESP32 after opening the port. If the tool
+reports that auto-reset failed, press EN/reset once after the capture starts.
 
 A nonempty capture with exit `0` or early EOF (`1`) goes to the analyzer.
 An early log can still be complete or show a STOP. After incomplete analysis

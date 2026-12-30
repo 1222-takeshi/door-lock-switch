@@ -4,9 +4,9 @@ Reads PORT for a bounded time and writes each line as '[YYYY-MM-DD HH:MM:SS.mmm]
 format bench_log.py reads) to a NEW file. The port is never guessed, an
 existing output file is never overwritten, and nothing is uploaded.
 
-A serial device is read directly (standard library only): 115200 8N1 raw, after
-the usual DTR/RTS auto-reset pulse so the board restarts and prints its boot
-log. This replaces 'arduino-cli monitor', which exited at once with no output
+A serial device is read directly (standard library only) at 115200 8N1 raw.
+Use --reset to pulse ESP32 EN via RTS and capture a fresh boot log.
+This replaces 'arduino-cli monitor', which exited at once with no output
 in the 2026-12-30 Stage A session. A port that is not a terminal device (a plain
 file, as in the stub tests) still goes through 'arduino-cli monitor -p PORT -c
 baudrate=115200'."""
@@ -18,6 +18,8 @@ import os
 import queue
 import select
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import termios
@@ -53,82 +55,63 @@ def pump(stream, lines):
     lines.put(None)
 
 
-def is_tty(path):
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
-    except OSError:
-        return False
-    try:
-        return os.isatty(fd)
-    finally:
-        os.close(fd)
+def configure_serial(fd):
+    attrs = termios.tcgetattr(fd)
+    attrs[0] = 0  # iflag: no translation, no flow control
+    attrs[1] = 0  # oflag
+    attrs[2] &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.CRTSCTS | termios.HUPCL)
+    attrs[2] |= termios.CS8 | termios.CREAD | termios.CLOCAL
+    attrs[3] = 0  # lflag: raw
+    attrs[4] = attrs[5] = termios.B115200
+    attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 0, 0
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
 
 
-def open_serial(path):
-    """Open a tty raw at 115200 8N1 without becoming its controlling terminal."""
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        attrs = termios.tcgetattr(fd)
-        attrs[0] = 0  # iflag: no translation, no flow control
-        attrs[1] = 0  # oflag
-        attrs[2] = (attrs[2] & ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.CRTSCTS)
-                    | termios.CS8 | termios.CREAD | termios.CLOCAL)
-        attrs[3] = 0  # lflag: raw
-        attrs[4] = attrs[5] = termios.B115200
-        attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 0, 0
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
+def prepare_modem_lines(fd, reset):
+    released = struct.pack("i", termios.TIOCM_RTS | termios.TIOCM_DTR)
+    if reset:
+        # Set RTS and release DTR together so GPIO0 is high when EN is released.
+        fcntl.ioctl(fd, termios.TIOCMSET, struct.pack("i", termios.TIOCM_RTS))
+        try:
+            time.sleep(0.1)
+        finally:
+            fcntl.ioctl(fd, termios.TIOCMBIC, released)
+    else:
+        fcntl.ioctl(fd, termios.TIOCMBIC, released)
 
 
-def modem(fd, set_bits=0, clear_bits=0):
-    for request, bits in ((termios.TIOCMBIC, clear_bits), (termios.TIOCMBIS, set_bits)):
-        if bits:
-            fcntl.ioctl(fd, request, bits.to_bytes(4, "little"))
-
-
-def reset_pulse(fd):
-    """Standard ESP32 auto-reset: EN low via RTS (DTR released), then run."""
-    try:
-        modem(fd, set_bits=termios.TIOCM_RTS, clear_bits=termios.TIOCM_DTR)
-        time.sleep(0.1)
-        modem(fd, clear_bits=termios.TIOCM_RTS | termios.TIOCM_DTR)
-    except OSError:
-        pass  # pty or adapter without modem lines: just read
-
-
-def read_serial(path, seconds, out):
+def read_serial(fd, seconds, out, reset):
     """Write timestamped lines for 'seconds'; returns (line count, error or None)."""
     count, pending, error = 0, b"", None
-    fd = open_serial(path)
+    configure_serial(fd)
     try:
-        reset_pulse(fd)
-        deadline = time.monotonic() + seconds
-        while (remaining := deadline - time.monotonic()) > 0:
+        prepare_modem_lines(fd, reset)
+    except OSError as exc:
+        if reset:
+            print(f"serial_capture: auto-reset failed ({exc}); press EN/reset once now to capture boot",
+                  file=sys.stderr, flush=True)
+    deadline = time.monotonic() + seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
             if not select.select([fd], [], [], remaining)[0]:
                 break
-            try:
-                chunk = os.read(fd, 4096)
-            except BlockingIOError:
-                continue
-            except OSError as exc:  # e.g. adapter unplugged
-                error = exc
-                break
-            if not chunk:
-                error = OSError("port closed")
-                break
-            moment, pending = datetime.now(), pending + chunk
-            *done, pending = pending.split(b"\n")
-            for raw in done:
-                out.write(f"{stamp(moment)} {raw.decode('utf-8', errors='replace').rstrip(chr(13))}\n")
-                count += 1
-        if pending:  # final partial line
-            out.write(f"{stamp(datetime.now())} {pending.decode('utf-8', errors='replace').rstrip(chr(13))}\n")
+            chunk = os.read(fd, 4096)
+        except BlockingIOError:
+            continue
+        except OSError as exc:  # e.g. adapter unplugged
+            error = exc
+            break
+        if not chunk:
+            error = OSError("port closed")
+            break
+        moment, pending = datetime.now(), pending + chunk
+        *done, pending = pending.split(b"\n")
+        for raw in done:
+            out.write(f"{stamp(moment)} {raw.decode('utf-8', errors='replace').rstrip(chr(13))}\n")
             count += 1
-    finally:
-        os.close(fd)
+    if pending:  # final partial line
+        out.write(f"{stamp(datetime.now())} {pending.decode('utf-8', errors='replace').rstrip(chr(13))}\n")
+        count += 1
     return count, error
 
 
@@ -137,30 +120,52 @@ def main(argv=None):
     parser.add_argument("--port", required=True, help="existing serial port, named explicitly (see 'tools/bench.sh ports')")
     parser.add_argument("--out", required=True, help="new output file (refused if it already exists)")
     parser.add_argument("--seconds", required=True, type=duration, help=f"capture length, above 0 and at most {MAX_SECONDS}")
+    parser.add_argument("--reset", action="store_true", help="pulse ESP32 EN on a direct serial port to capture boot")
     args = parser.parse_args(argv)
     if args.port.startswith("-"):
         parser.error(f"port must not start with '-' (looks like an option): {args.port}")
-    if not os.path.exists(args.port):
+    try:
+        port_mode = os.stat(args.port).st_mode
+    except OSError:
         parser.error(f"port not found: {args.port} (list: tools/bench.sh ports)")
-    direct = is_tty(args.port)
-    cli = None if direct else find_cli()
-    if cli is None and not direct:
+    if os.path.lexists(args.out):
+        parser.error(f"cannot create {args.out}: file already exists")
+    fd = None
+    if stat.S_ISCHR(port_mode):
+        try:
+            fd = os.open(args.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except OSError as exc:
+            print(f"serial_capture: cannot open {args.port}: {exc}", file=sys.stderr)
+            return 1
+        if not os.isatty(fd):
+            os.close(fd)
+            fd = None
+    cli = None if fd is not None else find_cli()
+    if cli is None and fd is None:
         parser.error("arduino-cli not found; this tool installs nothing (see firmware/README.md)")
     try:
         out = open(args.out, "x", encoding="utf-8", newline="\n")  # 'x': never overwrite
     except OSError as error:
+        if fd is not None:
+            os.close(fd)
         parser.error(f"cannot create {args.out}: {error}")
 
-    if direct:
-        with out:
-            try:
-                count, error = read_serial(args.port, args.seconds, out)
-            except OSError as exc:
-                print(f"serial_capture: cannot read {args.port}: {exc}", file=sys.stderr)
-                return 1
+    if fd is not None:
+        try:
+            with out:
+                count, error = read_serial(fd, args.seconds, out, args.reset)
+        except (OSError, termios.error) as exc:
+            print(f"serial_capture: cannot read {args.port}: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            os.close(fd)
         if error:
             print(f"serial_capture: port failed ({error}) after {count} line(s); "
                   f"partial capture kept: {args.out}", file=sys.stderr)
+            return 1
+        if not count:
+            print(f"serial_capture: no serial data in {args.seconds:g} s; empty capture kept: {args.out}",
+                  file=sys.stderr)
             return 1
         print(f"serial_capture: {count} line(s) in {args.seconds:g} s saved to {args.out}")
         return 0

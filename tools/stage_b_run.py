@@ -541,9 +541,11 @@ class Session:
                   f"{TAP_RULES}")
         else:
             print(f"{segment}: capture runs {seconds} s with the servo supply off. "
-                  "If needed, press EN/reset once after capture starts.")
+                  "If auto-reset is unavailable, press EN/reset once after capture starts.")
         argv = python_tool("serial_capture.py", "--port", self.port, "--out", str(path),
                            "--seconds", str(seconds))
+        if segment not in TAP_SEGMENTS:
+            argv.append("--reset")
         try:
             status = self.child(step, argv, capture=True, stdin=subprocess.DEVNULL)
         except KeyboardInterrupt:

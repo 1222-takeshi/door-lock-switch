@@ -532,8 +532,9 @@ else:
         self.assertEqual([r["returncode"] for r in self.records("analysis_done")], [1, 0, 1, 0])
         self.assertEqual([r["answer"] for r in self.records("observation")],
                          (["no"] * 4 + ["60.2 s"]) * 2 + ["no"] * 8)
-        self.assertEqual([r["argv"][-1] for r in self.records("child_started")
-                          if "serial_capture.py" in r["argv"][1]], ["10", "10", "5", "5"])
+        captures = [r["argv"] for r in self.records("child_started") if "serial_capture.py" in r["argv"][1]]
+        self.assertEqual([argv[argv.index("--seconds") + 1] for argv in captures], ["10", "10", "5", "5"])
+        self.assertTrue(all("--reset" in argv for argv in captures))
         self.assertEqual([r["path"] for r in self.records("capture_started")],
                          [r["path"] for r in self.records("capture_done")])
         for record in self.records("capture_done"):
@@ -617,8 +618,8 @@ else:
         self.observe(s)
         self.upload(s, "s4")
         self.assert_pending(s, 3)
-        self.assertEqual([r["argv"][-1] for r in self.records("child_started")
-                          if "serial_capture.py" in r["argv"][1]], ["180", "30"])
+        captures = [r["argv"] for r in self.records("child_started") if "serial_capture.py" in r["argv"][1]]
+        self.assertEqual([argv[argv.index("--seconds") + 1] for argv in captures], ["180", "30"])
         self.assertEqual([r["returncode"] for r in self.records("analysis_done")], [0, 3])
 
     def test_stop_observations_and_missing_answer(self):

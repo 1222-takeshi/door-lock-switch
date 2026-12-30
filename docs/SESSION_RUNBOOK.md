@@ -90,11 +90,11 @@ handoff to the wall trial and battery operation.
   ./tools/build_check.sh
   tools/bench.sh ports
   tools/bench.sh u2 PORT
-  python3 tools/serial_capture.py --port PORT --out u2-capture.txt --seconds 180
+  python3 tools/serial_capture.py --port PORT --out u2-capture.txt --seconds 180 --reset
   python3 tools/bench_log.py u2 u2-capture.txt
   ```
-  (Press the board's EN/reset button once after starting capture if the initial
-  `[boot]` line was missed. If asked by the remote operator, hold BOOT when an
+  (Press the board's EN/reset button once after starting capture if the tool
+  reports that auto-reset failed. If asked by the remote operator, hold BOOT when an
   upload stalls at "Connecting..." until the upload starts.)
 
 ### Stage A readiness results
@@ -168,7 +168,7 @@ handoff to the wall trial and battery operation.
 - **Standalone alternative:**
   ```sh
   tools/bench.sh flash-main PORT
-  python3 tools/serial_capture.py --port PORT --out restore-capture.txt --seconds 30
+  python3 tools/serial_capture.py --port PORT --out restore-capture.txt --seconds 30 --reset
   python3 tools/restore_log.py restore-capture.txt
   ```
 - **Optional U2 + restore packet** (hand-written UTF-8 `meta.json` with
@@ -318,7 +318,8 @@ handoff to the wall trial and battery operation.
   Flash production with `tools/bench.sh flash-main PORT`. Tap GPIO33 for
   under a second and wait for `[sleep]` between taps. Do four taps, power-cycle
   the board over USB, then tap once more. Split the `tools/serial_capture.py` captures
-  at the USB cycle and retain the post-cycle `[boot]` and `[sleep]`. Combine
+  at the USB cycle. Use `--reset` when opening the post-cycle capture and
+  retain its `[boot]` and `[sleep]`. Combine
   copies in a new file as described in
   [BENCH_QUICKSTART.md](BENCH_QUICKSTART.md#analyze-a-saved-u2-or-u3-serial-log),
   then run `python3 tools/bench_log.py u3 u3-combined.txt`.
@@ -634,7 +635,7 @@ after STOP.
   tools/bench.sh monitor PORT   # serial keys: a/b single press, +/- swing 2 deg, r report
   # Save a press boot log for the record. To use this capture helper,
   # first close the monitor and use a fresh output file.
-  python3 tools/serial_capture.py --port PORT --out press-serial.txt --seconds 30
+  python3 tools/serial_capture.py --port PORT --out press-serial.txt --seconds 30 --reset
 
   # Stop the bench sketch and close the monitor or capture before restoring.
   # Restore after U6 or after a STOP once the bench is safe:

@@ -183,21 +183,21 @@ nothing and checks nothing. Notes that apply to every use below:
   and do not run an upload while a capture is running.
 - `--out` must be a new file (an existing file is refused, never overwritten);
   use a fresh name for each run.
-- Start the capture after the upload finishes. The board may already have
-  booted by then, so the `[boot]` line can be missing; press the board's EN/reset
-  button once after the capture starts if you need it.
+- Start capture after the upload. Use `--reset` to capture a fresh boot. If it
+  fails, press EN/reset once after capture starts. Omit `--reset` between taps
+  to preserve board state. USB serial drivers can still toggle lines on open.
 - The `--seconds` values below are only a suggested procedure so that the
   capture covers the steps, not a pass criterion. Judge the result from the
   log with `bench_log.py` and your own observation.
 
 ```sh
 # U2: after "tools/bench.sh u2 PORT". Two timer wakes take about 130 s; allow margin.
-python3 tools/serial_capture.py --port PORT --out u2-capture.txt --seconds 180
+python3 tools/serial_capture.py --port PORT --out u2-capture.txt --seconds 180 --reset
 python3 tools/bench_log.py u2 u2-capture.txt
 
 # After U2: restore the real build, then confirm [boot] ... [sleep].
 tools/bench.sh flash-main PORT
-python3 tools/serial_capture.py --port PORT --out restore-capture.txt --seconds 30
+python3 tools/serial_capture.py --port PORT --out restore-capture.txt --seconds 30 --reset
 python3 tools/restore_log.py restore-capture.txt
 
 # U3: start before the first tap, then do the taps and the USB power cycle by hand.
@@ -207,7 +207,7 @@ python3 tools/bench_log.py u3 u3-capture.txt
 
 For U3 the USB cable is unplugged during the power cycle. The monitor will
 probably end early then (exit `1`, partial file kept). Start a second capture
-with another file name after re-plugging. Neither part alone is expected to
+with another file name and `--reset` after re-plugging. Neither part alone is expected to
 complete `bench_log.py u3`: the first lacks the post-power-cycle `[boot]` and
 `[sleep]`, and the second lacks the taps. Keep both originals unchanged, then
 make a new analysis file from copies, in capture order, and analyze that:
