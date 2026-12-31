@@ -10149,11 +10149,10 @@ void testDoorOpensBetweenLowTimerWakes(bool wake1Connects, bool wake2Connects) {
   assert(wakeCause == 0 && wakeExt1Status == 0);
 }
 
-// Door closing between two Low-level timer wakes (#567). At 1409.5 mAh the
-// fixture reads Low with margin, so both wakes start and end at Low (no level
-// crossing). Wake 1 runs with the door open (GPIO35 LOW) and the bolt
-// retracted; the door is then closed by hand (the door model raises no EXT1
-// wake, so wake 2 stays a timer wake). The bolt is deliberately left
+// Door closing between two Low-level timer wakes (#567). The fixture reads
+// Low throughout both wakes. Wake 1 runs with the door open (GPIO35 LOW) and
+// the bolt retracted. The door is then closed by hand with door EXT1 wake
+// modeling disabled, so wake 2 stays a timer wake. The bolt is deliberately left
 // retracted so that a lock attempt on either wake would be visible. Run in
 // both notification configurations. Pins:
 //   - wake 1 (timer, Low, door open) charges MAH_PER_TIMER_WAKE before its first
@@ -10237,11 +10236,13 @@ void testDoorClosesBetweenLowTimerWakes(bool wake1Connects,
   assert(!lockSwitchClosed && g_lockCycleCount == 7);
   assert(g_lightNextUpper && !rockerUpperIn && rockerChanges == 0);
 
-  // The door closes: nothing wakes, nothing is charged or sampled.
+  // Close the door while asleep and evaluate the armed inputs. Door EXT1
+  // wake modeling is disabled for this timer-only scenario.
   network = StubNetwork();
   const int adcAfterWake1 = adcReads;
   const int readsAfterWake1 = doorSensorReads;
   doorSensorLevel = HIGH;
+  latchExt1WakeFromInputs();
   assert(wakeCause == 0 && wakeExt1Status == 0);
   assert(g_bootCount == bootAfterCold + 1 && adcReads == adcAfterWake1);
   assert(doorSensorReads == readsAfterWake1);
